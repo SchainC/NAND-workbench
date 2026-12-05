@@ -7,59 +7,61 @@
        条目复制到窗口资源根，页面统一使用 DynamicResource 引用。
        ============================================================ -->
   <ResourceDictionary x:Key="Theme.Light">
-    <SolidColorBrush x:Key="Brush.Canvas" Color="#F4F5F7"/>
+    <SolidColorBrush x:Key="Brush.Canvas" Color="#F7F7F9"/>
+    <SolidColorBrush x:Key="Brush.Sidebar" Color="#EBEBEF"/>
     <SolidColorBrush x:Key="Brush.Surface" Color="#FFFFFF"/>
-    <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#F8FAFC"/>
-    <SolidColorBrush x:Key="Brush.SurfaceSubtle" Color="#EEF1F5"/>
-    <SolidColorBrush x:Key="Brush.Border" Color="#D8DEE8"/>
-    <SolidColorBrush x:Key="Brush.Line" Color="#E5E9F0"/>
-    <SolidColorBrush x:Key="Brush.Text" Color="#0F172A"/>
-    <SolidColorBrush x:Key="Brush.TextMuted" Color="#64748B"/>
-    <SolidColorBrush x:Key="Brush.Accent" Color="#1D4ED8"/>
-    <SolidColorBrush x:Key="Brush.AccentHover" Color="#1E40AF"/>
-    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#E8F0FF"/>
-    <SolidColorBrush x:Key="Brush.Red" Color="#DC2626"/>
-    <SolidColorBrush x:Key="Brush.RedSoft" Color="#FEF2F2"/>
-    <SolidColorBrush x:Key="Brush.Orange" Color="#D97706"/>
-    <SolidColorBrush x:Key="Brush.OrangeSoft" Color="#FFFBEB"/>
-    <SolidColorBrush x:Key="Brush.Green" Color="#15803D"/>
-    <SolidColorBrush x:Key="Brush.GreenSoft" Color="#F0FDF4"/>
-    <SolidColorBrush x:Key="Brush.Done" Color="#94A3B8"/>
-    <SolidColorBrush x:Key="Brush.WarnBg" Color="#FFFBEB"/>
-    <SolidColorBrush x:Key="Brush.NavSelected" Color="#E8F0FF"/>
-    <SolidColorBrush x:Key="Brush.GridAlt" Color="#FAFBFC"/>
-    <SolidColorBrush x:Key="Brush.WindowBorder" Color="#C9D2E0"/>
-    <SolidColorBrush x:Key="Brush.White" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#F4F4F6"/>
+    <SolidColorBrush x:Key="Brush.SurfaceSubtle" Color="#E8E8ED"/>
+    <SolidColorBrush x:Key="Brush.Border" Color="#DADAE0"/>
+    <SolidColorBrush x:Key="Brush.Line" Color="#E5E5E9"/>
+    <SolidColorBrush x:Key="Brush.Text" Color="#1D1D1F"/>
+    <SolidColorBrush x:Key="Brush.TextMuted" Color="#5D5D66"/>
+    <SolidColorBrush x:Key="Brush.Accent" Color="#005FCA"/>
+    <SolidColorBrush x:Key="Brush.AccentHover" Color="#004FA8"/>
+    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#E4F0FF"/>
+    <SolidColorBrush x:Key="Brush.Red" Color="#C72932"/>
+    <SolidColorBrush x:Key="Brush.RedSoft" Color="#FDECEE"/>
+    <SolidColorBrush x:Key="Brush.Orange" Color="#965300"/>
+    <SolidColorBrush x:Key="Brush.OrangeSoft" Color="#FFF1DB"/>
+    <SolidColorBrush x:Key="Brush.Green" Color="#18753B"/>
+    <SolidColorBrush x:Key="Brush.GreenSoft" Color="#E8F7ED"/>
+    <SolidColorBrush x:Key="Brush.Done" Color="#6D6D77"/>
+    <SolidColorBrush x:Key="Brush.WarnBg" Color="#FFF5E5"/>
+    <SolidColorBrush x:Key="Brush.NavSelected" Color="#DCE9FA"/>
+    <SolidColorBrush x:Key="Brush.GridAlt" Color="#FAFAFC"/>
+    <SolidColorBrush x:Key="Brush.WindowBorder" Color="#C7C7CF"/>
+    <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF"/>
   </ResourceDictionary>
 
   <ResourceDictionary x:Key="Theme.Dark">
-    <SolidColorBrush x:Key="Brush.Canvas" Color="#0E1116"/>
-    <SolidColorBrush x:Key="Brush.Surface" Color="#161B23"/>
-    <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#1B222C"/>
-    <SolidColorBrush x:Key="Brush.SurfaceSubtle" Color="#202832"/>
-    <SolidColorBrush x:Key="Brush.Border" Color="#27303D"/>
-    <SolidColorBrush x:Key="Brush.Line" Color="#232B36"/>
-    <SolidColorBrush x:Key="Brush.Text" Color="#E6EDF7"/>
-    <SolidColorBrush x:Key="Brush.TextMuted" Color="#8FA0B5"/>
-    <SolidColorBrush x:Key="Brush.Accent" Color="#4F8CFF"/>
-    <SolidColorBrush x:Key="Brush.AccentHover" Color="#6BA3FF"/>
-    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#1C2A44"/>
-    <SolidColorBrush x:Key="Brush.Red" Color="#F87171"/>
-    <SolidColorBrush x:Key="Brush.RedSoft" Color="#3A1D22"/>
-    <SolidColorBrush x:Key="Brush.Orange" Color="#FBBF24"/>
-    <SolidColorBrush x:Key="Brush.OrangeSoft" Color="#362B14"/>
-    <SolidColorBrush x:Key="Brush.Green" Color="#4ADE80"/>
-    <SolidColorBrush x:Key="Brush.GreenSoft" Color="#14301F"/>
-    <SolidColorBrush x:Key="Brush.Done" Color="#64748B"/>
-    <SolidColorBrush x:Key="Brush.WarnBg" Color="#362B14"/>
-    <SolidColorBrush x:Key="Brush.NavSelected" Color="#1C2A44"/>
-    <SolidColorBrush x:Key="Brush.GridAlt" Color="#191F28"/>
-    <SolidColorBrush x:Key="Brush.WindowBorder" Color="#2C3645"/>
-    <SolidColorBrush x:Key="Brush.White" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Brush.Canvas" Color="#1E1E21"/>
+    <SolidColorBrush x:Key="Brush.Sidebar" Color="#27272B"/>
+    <SolidColorBrush x:Key="Brush.Surface" Color="#29292E"/>
+    <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#313137"/>
+    <SolidColorBrush x:Key="Brush.SurfaceSubtle" Color="#38383F"/>
+    <SolidColorBrush x:Key="Brush.Border" Color="#44444D"/>
+    <SolidColorBrush x:Key="Brush.Line" Color="#38383F"/>
+    <SolidColorBrush x:Key="Brush.Text" Color="#F2F2F5"/>
+    <SolidColorBrush x:Key="Brush.TextMuted" Color="#B0B0B9"/>
+    <SolidColorBrush x:Key="Brush.Accent" Color="#75B4FF"/>
+    <SolidColorBrush x:Key="Brush.AccentHover" Color="#9BCCFF"/>
+    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#273D56"/>
+    <SolidColorBrush x:Key="Brush.Red" Color="#FF8589"/>
+    <SolidColorBrush x:Key="Brush.RedSoft" Color="#492A30"/>
+    <SolidColorBrush x:Key="Brush.Orange" Color="#FFB766"/>
+    <SolidColorBrush x:Key="Brush.OrangeSoft" Color="#443321"/>
+    <SolidColorBrush x:Key="Brush.Green" Color="#67D58A"/>
+    <SolidColorBrush x:Key="Brush.GreenSoft" Color="#253D30"/>
+    <SolidColorBrush x:Key="Brush.Done" Color="#A2A2AD"/>
+    <SolidColorBrush x:Key="Brush.WarnBg" Color="#3C3024"/>
+    <SolidColorBrush x:Key="Brush.NavSelected" Color="#283D56"/>
+    <SolidColorBrush x:Key="Brush.GridAlt" Color="#2D2D32"/>
+    <SolidColorBrush x:Key="Brush.WindowBorder" Color="#4A4A53"/>
+    <SolidColorBrush x:Key="Brush.OnAccent" Color="#141417"/>
   </ResourceDictionary>
 
-  <FontFamily x:Key="Font.UI">Segoe UI, Microsoft YaHei UI</FontFamily>
-  <FontFamily x:Key="Font.Mono">Consolas, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.UI">./fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.Mono">Consolas, ./fonts/#HarmonyOS Sans SC, Microsoft YaHei UI</FontFamily>
 
   <!-- ============================ 文字 ============================ -->
   <Style x:Key="Text.Body" TargetType="{x:Type TextBlock}">
@@ -76,21 +78,20 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
   </Style>
   <Style x:Key="Text.H1" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
-    <Setter Property="FontSize" Value="20"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontSize" Value="24"/>
+    <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.H2" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
     <Setter Property="FontSize" Value="15"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.Section" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
     <Setter Property="FontSize" Value="12.5"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.Kpi" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
-    <Setter Property="FontSize" Value="26"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
-    <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+    <Setter Property="FontSize" Value="29"/>
+    <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.Metric" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
     <Setter Property="FontSize" Value="18"/>
@@ -111,7 +112,7 @@
     <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
     <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="CornerRadius" Value="8"/>
     <Setter Property="Padding" Value="12"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
   </Style>
@@ -142,7 +143,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4" SnapsToDevicePixels="True">
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="True"/>
           </Border>
@@ -174,8 +175,8 @@
     <Setter Property="Padding" Value="14,0"/>
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
     <Setter Property="FontSize" Value="12"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
-    <Setter Property="Foreground" Value="{DynamicResource Brush.White}"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}"/>
     <Setter Property="Background" Value="{DynamicResource Brush.Accent}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
     <Setter Property="BorderThickness" Value="1"/>
@@ -184,7 +185,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7">
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="True"/>
           </Border>
@@ -195,6 +196,9 @@
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentHover}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.OnAccent}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
@@ -236,44 +240,65 @@
   </Style>
 
   <Style x:Key="Button.Nav" TargetType="{x:Type RadioButton}">
-    <Setter Property="Height" Value="42"/>
+    <Setter Property="Height" Value="38"/>
     <Setter Property="Margin" Value="0,2"/>
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
     <Setter Property="FontSize" Value="12.5"/>
-    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type RadioButton}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" SnapsToDevicePixels="True">
-            <Grid>
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderThickness="1" SnapsToDevicePixels="True">
+            <Grid Margin="9,0,8,0">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="3"/>
-                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="32"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="10"/>
               </Grid.ColumnDefinitions>
-              <Border x:Name="Bar" Grid.Column="0" Width="3" Background="{DynamicResource Brush.Accent}" CornerRadius="2"
-                      Visibility="Collapsed" VerticalAlignment="Stretch" Margin="0,8"/>
-              <ContentPresenter Grid.Column="2" Grid.ColumnSpan="2" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+              <Border x:Name="IconTile" Width="23" Height="23" CornerRadius="6" Background="{DynamicResource Brush.SurfaceSubtle}"
+                      HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+                <TextBlock x:Name="Icon" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ContentPresenter Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
             </Grid>
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="Tag" Value="Overview">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE80F;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Nand">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE916;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Bake">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE9CA;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.OrangeSoft}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Todo">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE73A;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.GreenSoft}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Settings">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE713;"/>
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.NavSelected}"/>
-              <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
               <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter Property="FontWeight" Value="SemiBold"/>
+              <Setter Property="FontWeight" Value="Medium"/>
             </Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True">
               <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
-              <Setter TargetName="Bd" Property="BorderThickness" Value="1"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -282,32 +307,34 @@
   </Style>
 
   <Style x:Key="Button.Tab" TargetType="{x:Type RadioButton}">
-    <Setter Property="Height" Value="32"/>
-    <Setter Property="Padding" Value="16,0"/>
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Padding" Value="14,0"/>
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
     <Setter Property="FontSize" Value="12"/>
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
-    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="Margin" Value="0,0,6,0"/>
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type RadioButton}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
             <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.Surface}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+              <Setter Property="FontWeight" Value="Medium"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
               <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
-              <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter Property="FontWeight" Value="SemiBold"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -316,27 +343,31 @@
   </Style>
 
   <Style x:Key="Button.Window" TargetType="{x:Type Button}">
-    <Setter Property="Width" Value="44"/>
-    <Setter Property="Height" Value="44"/>
+    <Setter Property="Width" Value="23"/>
+    <Setter Property="Height" Value="30"/>
     <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
-    <Setter Property="FontSize" Value="12"/>
-    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="FontSize" Value="7"/>
+    <Setter Property="Foreground" Value="#202024"/>
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Border>
+          <Grid Background="Transparent">
+            <Border x:Name="Dot" Width="14" Height="14" CornerRadius="7" Background="{TemplateBinding Background}"
+                    BorderBrush="#30000000" BorderThickness="1"/>
+            <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+              <Setter TargetName="Glyph" Property="Opacity" Value="1"/>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+              <Setter TargetName="Dot" Property="Opacity" Value="0.72"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Glyph" Property="Opacity" Value="1"/>
+              <Setter TargetName="Dot" Property="BorderBrush" Value="{DynamicResource Brush.Text}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -356,6 +387,16 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CaretBrush" Value="{DynamicResource Brush.Text}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type TextBox}">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7">
+            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
     <Style.Triggers>
       <Trigger Property="IsKeyboardFocused" Value="True">
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
@@ -522,7 +563,7 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
     <Setter Property="FontSize" Value="11.5"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontWeight" Value="Medium"/>
     <Setter Property="Height" Value="32"/>
     <Setter Property="Padding" Value="8,0"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>

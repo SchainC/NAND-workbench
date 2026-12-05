@@ -5,7 +5,7 @@
         x:Name="MainWindow" Title="个人工作台" Width="1320" Height="860" MinWidth="1020" MinHeight="660"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
         Background="{DynamicResource Brush.Canvas}" Foreground="{DynamicResource Brush.Text}"
-        FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12" UseLayoutRounding="True" SnapsToDevicePixels="True">
+        FontFamily="{DynamicResource Font.UI}" FontSize="12" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="44" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
   </WindowChrome.WindowChrome>
@@ -27,61 +27,57 @@
       </Grid.RowDefinitions>
 
       <!-- ==================== 自定义标题栏 ==================== -->
-      <Border x:Name="TitleBar" Grid.Row="0" Background="{DynamicResource Brush.Surface}"
+      <Border x:Name="TitleBar" Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
               BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1">
         <Grid>
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="200"/>
             <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="200"/>
           </Grid.ColumnDefinitions>
-          <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
-            <Border Width="26" Height="26" Background="{DynamicResource Brush.Accent}" CornerRadius="4">
-              <TextBlock Text="P" Foreground="{DynamicResource Brush.White}" FontFamily="Segoe UI" FontSize="14"
-                         FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <TextBlock Text="个人工作台" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0"/>
-            <TextBlock Text="WORKBENCH" Style="{StaticResource Text.Caption}" FontFamily="Segoe UI" FontSize="9"
-                       VerticalAlignment="Center" Margin="10,1,0,0"/>
+          <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0">
+            <Button x:Name="WinClose" Content="&#xE8BB;" Background="#FF5F57" Style="{StaticResource Button.Window}"
+                    ToolTip="关闭" AutomationProperties.Name="关闭"/>
+            <Button x:Name="WinMinimize" Content="&#xE921;" Background="#FEBC2E" Style="{StaticResource Button.Window}"
+                    ToolTip="最小化" AutomationProperties.Name="最小化"/>
+            <Button x:Name="WinMaximize" Content="&#xE922;" Background="#28C840" Style="{StaticResource Button.Window}"
+                    ToolTip="最大化 / 还原" AutomationProperties.Name="最大化 / 还原"/>
           </StackPanel>
-          <TextBlock Grid.Column="1" x:Name="TitleBarHint" Text="" Style="{StaticResource Text.Caption}"
+          <TextBlock Grid.Column="1" Text="个人工作台" FontSize="13" FontWeight="Medium"
                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="WinMinimize" Content="&#xE921;" Style="{StaticResource Button.Window}" ToolTip="最小化"/>
-            <Button x:Name="WinMaximize" Content="&#xE922;" Style="{StaticResource Button.Window}" FontSize="14" ToolTip="最大化 / 还原"/>
-            <Button x:Name="WinClose" Content="&#xE8BB;" Style="{StaticResource Button.Window}" ToolTip="关闭"/>
-          </StackPanel>
+          <TextBlock Grid.Column="2" x:Name="TitleBarHint" Text="" Style="{StaticResource Text.Caption}"
+                     HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0,16,0" TextTrimming="CharacterEllipsis"/>
         </Grid>
       </Border>
 
       <!-- ==================== 主区域 ==================== -->
       <Grid Grid.Row="1">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="196"/>
+          <ColumnDefinition Width="200"/>
           <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
         <!-- 左侧导航 -->
-        <Border Grid.Column="0" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,1,0">
+        <Border Grid.Column="0" Background="{DynamicResource Brush.Sidebar}" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,1,0">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="*"/>
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <StackPanel Grid.Row="0" Margin="18,18,14,10">
-              <TextBlock Text="工作区" Style="{StaticResource Text.Caption}" FontSize="10" Margin="2,0,0,6"/>
+            <StackPanel Grid.Row="0" Margin="12,20,12,10">
+              <TextBlock Text="工作区" Style="{StaticResource Text.Caption}" FontWeight="Medium" Margin="10,0,0,6"/>
               <StackPanel>
-                <RadioButton x:Name="NavOverview" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Overview">
+                <RadioButton x:Name="NavOverview" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Overview" AutomationProperties.Name="总览">
                   <TextBlock Text="总览" FontSize="12.5"/>
                 </RadioButton>
-                <RadioButton x:Name="NavNand" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Nand">
+                <RadioButton x:Name="NavNand" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Nand" AutomationProperties.Name="NAND 计时">
                   <TextBlock Text="NAND 计时" FontSize="12.5"/>
                 </RadioButton>
-                <RadioButton x:Name="NavBake" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Bake">
+                <RadioButton x:Name="NavBake" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Bake" AutomationProperties.Name="Bake 取样">
                   <TextBlock Text="Bake 取样" FontSize="12.5"/>
                 </RadioButton>
-                <RadioButton x:Name="NavTodo" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Todo">
+                <RadioButton x:Name="NavTodo" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Todo" AutomationProperties.Name="待办">
                   <Grid>
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*"/>
@@ -89,17 +85,17 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="待办" FontSize="12.5" VerticalAlignment="Center"/>
                     <Border x:Name="NavTodoBadge" Grid.Column="1" Style="{StaticResource Chip}" Visibility="Collapsed" Margin="0,0,4,0">
-                      <TextBlock x:Name="NavTodoBadgeText" Text="0" FontSize="10.5" FontWeight="SemiBold"
-                                 Foreground="{DynamicResource Brush.White}"/>
+                      <TextBlock x:Name="NavTodoBadgeText" Text="0" FontSize="10.5" FontWeight="Medium"
+                                 Foreground="{DynamicResource Brush.OnAccent}"/>
                     </Border>
                   </Grid>
                 </RadioButton>
-                <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings">
+                <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings" AutomationProperties.Name="设置">
                   <TextBlock Text="设置" FontSize="12.5"/>
                 </RadioButton>
               </StackPanel>
             </StackPanel>
-            <StackPanel Grid.Row="2" Margin="18,0,14,14">
+            <StackPanel Grid.Row="2" Margin="12,0,12,14">
               <Button x:Name="ThemeToggle" Content="深色主题" Style="{StaticResource Button.Ghost}" HorizontalAlignment="Left" MinWidth="86"/>
               <TextBlock Text="本地模式 · 自动保存" Style="{StaticResource Text.Caption}" FontSize="10" Margin="4,8,0,0"/>
             </StackPanel>
@@ -133,7 +129,7 @@
           <Grid Grid.Row="1">
 
             <!-- ==================== 总览 ==================== -->
-            <Grid x:Name="PageOverview" Visibility="Visible" Margin="20,16,20,16">
+            <Grid x:Name="PageOverview" Visibility="Visible" Margin="24,18,24,16">
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="104"/>
@@ -165,12 +161,13 @@
                 <Border x:Name="KpiTodayCard" Grid.Column="0" Style="{StaticResource KpiCard}" Tag="Today" Margin="0,0,10,0">
                   <Grid>
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="4"/>
+                      <ColumnDefinition Width="28"/>
                       <ColumnDefinition Width="*"/>
-                      <ColumnDefinition Width="24"/>
+                      <ColumnDefinition Width="34"/>
                     </Grid.ColumnDefinitions>
-                    <Border Grid.Column="0" Background="{DynamicResource Brush.Accent}" CornerRadius="6,0,0,6"/>
-                    <StackPanel Grid.Column="1" Margin="14,10,6,8">
+                    <Border Grid.Column="0" Background="{DynamicResource Brush.Accent}" CornerRadius="4" Width="7" Height="7"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,6,0"/>
+                    <StackPanel Grid.Column="1" Margin="4,11,6,8">
                       <TextBlock Text="本日待办" Style="{StaticResource Text.Caption}"/>
                       <TextBlock x:Name="KpiToday" Text="0" Style="{StaticResource Text.Kpi}" Margin="0,0,0,0"/>
                     </StackPanel>
@@ -181,12 +178,13 @@
                 <Border x:Name="KpiWeekCard" Grid.Column="1" Style="{StaticResource KpiCard}" Tag="Week" Margin="0,0,10,0">
                   <Grid>
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="4"/>
+                      <ColumnDefinition Width="28"/>
                       <ColumnDefinition Width="*"/>
-                      <ColumnDefinition Width="24"/>
+                      <ColumnDefinition Width="34"/>
                     </Grid.ColumnDefinitions>
-                    <Border Grid.Column="0" Background="{DynamicResource Brush.TextMuted}" CornerRadius="6,0,0,6"/>
-                    <StackPanel Grid.Column="1" Margin="14,10,6,8">
+                    <Border Grid.Column="0" Background="{DynamicResource Brush.TextMuted}" CornerRadius="4" Width="7" Height="7"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,6,0"/>
+                    <StackPanel Grid.Column="1" Margin="4,11,6,8">
                       <TextBlock Text="本周待办（含本日）" Style="{StaticResource Text.Caption}"/>
                       <TextBlock x:Name="KpiWeek" Text="0" Style="{StaticResource Text.Kpi}"/>
                     </StackPanel>
@@ -197,12 +195,13 @@
                 <Border x:Name="KpiOverdueCard" Grid.Column="2" Style="{StaticResource KpiCard}" Tag="Overdue">
                   <Grid>
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="4"/>
+                      <ColumnDefinition Width="28"/>
                       <ColumnDefinition Width="*"/>
-                      <ColumnDefinition Width="24"/>
+                      <ColumnDefinition Width="34"/>
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="KpiOverdueBar" Grid.Column="0" Background="{DynamicResource Brush.TextMuted}" CornerRadius="6,0,0,6"/>
-                    <StackPanel Grid.Column="1" Margin="14,10,6,8">
+                    <Border x:Name="KpiOverdueBar" Grid.Column="0" Background="{DynamicResource Brush.TextMuted}" CornerRadius="4" Width="7" Height="7"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,6,0"/>
+                    <StackPanel Grid.Column="1" Margin="4,11,6,8">
                       <TextBlock Text="逾期" Style="{StaticResource Text.Caption}"/>
                       <TextBlock x:Name="KpiOverdue" Text="0" Style="{StaticResource Text.Kpi}"/>
                     </StackPanel>
@@ -287,7 +286,7 @@
             </Grid>
 
             <!-- ==================== NAND 计时 ==================== -->
-            <Grid x:Name="PageNand" Visibility="Collapsed" Margin="20,16,20,16">
+            <Grid x:Name="PageNand" Visibility="Collapsed" Margin="24,18,24,16">
               <Grid.RowDefinitions>
                 <RowDefinition Height="56"/>
                 <RowDefinition Height="Auto"/>
@@ -356,20 +355,20 @@
                     <DataGrid x:Name="NandSessionGrid" Grid.Column="0" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="#" Width="30" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                        <DataGridTextColumn Header="文件名" Width="*" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="文件名" Width="3*" MinWidth="52" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         <DataGridTextColumn Header="Die" Width="46" Binding="{Binding Die}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="脚本" Width="120" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="状态" Width="160" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="脚本" Width="2*" MinWidth="60" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="状态" Width="3*" MinWidth="64" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         <DataGridTextColumn Header="预计结束 (ETA)" Width="112" Binding="{Binding Eta}" ElementStyle="{StaticResource DataGrid.Text}"/>
                       </DataGrid.Columns>
                     </DataGrid>
                     <DataGrid x:Name="NandSessionGrid2" Grid.Column="2" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="#" Width="30" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                        <DataGridTextColumn Header="文件名" Width="*" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="文件名" Width="3*" MinWidth="52" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         <DataGridTextColumn Header="Die" Width="46" Binding="{Binding Die}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="脚本" Width="120" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="状态" Width="160" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="脚本" Width="2*" MinWidth="60" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="状态" Width="3*" MinWidth="64" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         <DataGridTextColumn Header="预计结束 (ETA)" Width="112" Binding="{Binding Eta}" ElementStyle="{StaticResource DataGrid.Text}"/>
                       </DataGrid.Columns>
                     </DataGrid>
@@ -494,7 +493,7 @@
             </Grid>
 
             <!-- ==================== Bake 取样 ==================== -->
-            <Grid x:Name="PageBake" Visibility="Collapsed" Margin="20,16,20,16">
+            <Grid x:Name="PageBake" Visibility="Collapsed" Margin="24,18,24,16">
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="42"/>
@@ -504,10 +503,13 @@
                 <TextBlock Text="Bake 取样" Style="{StaticResource Text.H1}"/>
                 <TextBlock Text="按累计条件换算，或按预设和固定时长生成取样提醒" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
               </StackPanel>
-              <StackPanel Grid.Row="1" Orientation="Horizontal">
-                <RadioButton x:Name="BakeTabStage" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="累计条件换算（阿伦尼乌斯）" IsChecked="True"/>
-                <RadioButton x:Name="BakeTabFixed" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="预设 / 固定时长"/>
-              </StackPanel>
+              <Border Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top" Padding="2" CornerRadius="8"
+                      Background="{DynamicResource Brush.SurfaceSubtle}">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="BakeTabStage" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="累计条件换算（阿伦尼乌斯）" IsChecked="True"/>
+                  <RadioButton x:Name="BakeTabFixed" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="预设 / 固定时长"/>
+                </StackPanel>
+              </Border>
               <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="56*"/>
@@ -675,7 +677,7 @@
             </Grid>
 
             <!-- ==================== 待办 ==================== -->
-            <Grid x:Name="PageTodo" Visibility="Collapsed" Margin="20,16,20,16">
+            <Grid x:Name="PageTodo" Visibility="Collapsed" Margin="24,18,24,16">
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="40"/>
@@ -799,7 +801,7 @@
             </Grid>
 
             <!-- ==================== 设置 ==================== -->
-            <Grid x:Name="PageSettings" Visibility="Collapsed" Margin="20,16,20,16">
+            <Grid x:Name="PageSettings" Visibility="Collapsed" Margin="24,18,24,16">
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="*"/>
@@ -810,6 +812,8 @@
               </StackPanel>
               <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
+                  <TextBlock Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
+                             Style="{StaticResource Text.Wrap}" Margin="0,0,0,10"/>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>
                       <TextBlock Text="JSON 脚本目录" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
@@ -890,7 +894,7 @@
       </Grid>
 
       <Border Grid.Row="2" Background="{DynamicResource Brush.Line}"/>
-      <Border Grid.Row="3" Background="{DynamicResource Brush.Surface}">
+      <Border Grid.Row="3" Background="{DynamicResource Brush.Sidebar}">
         <Grid Margin="20,0,14,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>

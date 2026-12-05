@@ -18,10 +18,11 @@ $script:appProc = $null
 
 function Wait-Window([string]$Name, [int]$TimeoutMs = 15000) {
     $end = [datetime]::Now.AddMilliseconds($TimeoutMs)
+    $process = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $script:appProc.Id)
     do {
         $cName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
         $cType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
-        $c = New-Object System.Windows.Automation.AndCondition($cName, $cType)
+        $c = New-Object System.Windows.Automation.AndCondition($cName, $cType, $process)
         $w = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
         if ($w) { return $w }
         Start-Sleep -Milliseconds 150

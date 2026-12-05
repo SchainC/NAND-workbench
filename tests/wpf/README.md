@@ -19,6 +19,9 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-bat.ps1') -Repo 
 
 # 诊断文字主题回归：有诊断内容时浅→深→浅，两种尺寸，像素计数与结果保留断言
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\theme-test.ps1') -Repo $repo -TempRoot $temp
+
+# 检查标题和正文的实际字形是否来自工作台随附的 Medium 和 Regular 字体文件
+powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\font-test.ps1') -Repo $repo
 ```
 
 每个脚本都会打印证据目录，并在同目录写入 `results.json`、`ui-results.json` 或 `bat-results.json`；失败时退出码为 `1`。

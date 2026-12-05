@@ -32,12 +32,13 @@ if ([IO.File]::Exists($jsonPath)) {
     if ($entries.Count -ne 6) { $failures.Add("回归条目 $($entries.Count) != 6") }
     foreach ($e in $entries) {
         if (-not $e.ResultRetained) { $failures.Add("$($e.Size)/$($e.Step) 主题切换后结果未保留") }
+        if (-not $e.ForegroundMatchesTheme) { $failures.Add("$($e.Size)/$($e.Step) 诊断文字颜色没有跟随主题") }
         if ($e.Step -eq 'Dark') {
-            if ($e.LightTextPixels -ne 0) { $failures.Add("$($e.Size)/Dark 仍有浅色文字像素 $($e.LightTextPixels)") }
             if ($e.DarkTextPixels -le 0) { $failures.Add("$($e.Size)/Dark 没有深色文字像素") }
+            if ($e.DarkBackgroundPixels -le $e.LightBackgroundPixels) { $failures.Add("$($e.Size)/Dark 深色背景未生效") }
         } else {
             if ($e.LightTextPixels -le 0) { $failures.Add("$($e.Size)/$($e.Step) 没有浅色文字像素") }
-            if ($e.DarkTextPixels -ne 0) { $failures.Add("$($e.Size)/$($e.Step) 出现深色文字像素 $($e.DarkTextPixels)") }
+            if ($e.LightBackgroundPixels -le $e.DarkBackgroundPixels) { $failures.Add("$($e.Size)/$($e.Step) 浅色背景未生效") }
         }
         if ($e.DpiX -le 0 -or $e.DpiY -le 0) { $failures.Add("$($e.Size)/$($e.Step) DPI 无效") }
         if (-not [IO.File]::Exists((Join-Path $shots $e.File))) { $failures.Add("缺少截图 $($e.File)") }

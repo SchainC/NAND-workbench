@@ -246,7 +246,7 @@ function Update-Overview {
     $rows = @()
     foreach ($t in $v.Active) {
         $b = Get-WbBucket $t $now
-        if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $t); $brush = Get-Brush 'Brush.Red'; $weight = 'Bold' }
+        if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $t); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
         elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $t).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
         else { $st = Get-DueText $t; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
         $kind = $(if ($t.kind -eq 'Bake') { 'Bake' } elseif ($t.kind -eq 'NandEta') { 'NAND' } else { '个人' })
@@ -354,7 +354,7 @@ function Update-Todo {
         $active = ($key -eq $script:Filter -and -not $script:ShowArchive)
         $button.Background = $(if ($active) { Get-Brush 'Brush.AccentSoft' } else { Get-Brush 'Brush.Surface' })
         Set-DynamicForeground $button $(if ($active) { 'Brush.Accent' } else { 'Brush.Text' })
-        $button.FontWeight = $(if ($active) { 'SemiBold' } else { 'Normal' })
+        $button.FontWeight = $(if ($active) { 'Medium' } else { 'Normal' })
     }
     $script:Ui.TodoArchiveBanner.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
     $script:Ui.TodoTestTitle.Text = "测试项目 ($($rows.Test.Count))"
@@ -1987,6 +1987,10 @@ function Get-ElementRectInRoot($Element, $Root) {
     return @{ X = $x; Y = $y; W = $w; H = $h }
 }
 function Get-ColorCounts($Bitmap, $LogicalRect, [int]$DpiX, [int]$DpiY) {
+    $light = $script:Window.Resources['Theme.Light']
+    $dark = $script:Window.Resources['Theme.Dark']
+    $lightFg = $light['Brush.Text'].Color; $darkFg = $dark['Brush.Text'].Color
+    $lightSurface = $light['Brush.Surface'].Color; $darkSurface = $dark['Brush.Surface'].Color
     $x0 = [int][Math]::Max(0, [Math]::Floor($LogicalRect.X * $DpiX / 96.0))
     $y0 = [int][Math]::Max(0, [Math]::Floor($LogicalRect.Y * $DpiY / 96.0))
     $x1 = [int][Math]::Min($Bitmap.PixelWidth, [Math]::Ceiling(($LogicalRect.X + $LogicalRect.W) * $DpiX / 96.0))
@@ -2001,10 +2005,10 @@ function Get-ColorCounts($Bitmap, $LogicalRect, [int]$DpiX, [int]$DpiY) {
         for ($x = $x0; $x -lt $x1; $x++) {
             $i = $row + $x * 4
             $b = [int]$all[$i]; $g = [int]$all[$i + 1]; $r = [int]$all[$i + 2]
-            if ([Math]::Abs($r - 15) -le 6 -and [Math]::Abs($g - 23) -le 6 -and [Math]::Abs($b - 42) -le 6) { $lightText++ }
-            elseif ([Math]::Abs($r - 230) -le 6 -and [Math]::Abs($g - 237) -le 6 -and [Math]::Abs($b - 247) -le 6) { $darkText++ }
-            elseif ([Math]::Abs($r - 22) -le 2 -and [Math]::Abs($g - 27) -le 2 -and [Math]::Abs($b - 35) -le 2) { $darkBg++ }
-            elseif ($r -ge 250 -and $g -ge 250 -and $b -ge 250) { $lightBg++ }
+            if ([Math]::Abs($r - $lightFg.R) -le 6 -and [Math]::Abs($g - $lightFg.G) -le 6 -and [Math]::Abs($b - $lightFg.B) -le 6) { $lightText++ }
+            elseif ([Math]::Abs($r - $darkFg.R) -le 6 -and [Math]::Abs($g - $darkFg.G) -le 6 -and [Math]::Abs($b - $darkFg.B) -le 6) { $darkText++ }
+            elseif ([Math]::Abs($r - $darkSurface.R) -le 2 -and [Math]::Abs($g - $darkSurface.G) -le 2 -and [Math]::Abs($b - $darkSurface.B) -le 2) { $darkBg++ }
+            elseif ([Math]::Abs($r - $lightSurface.R) -le 2 -and [Math]::Abs($g - $lightSurface.G) -le 2 -and [Math]::Abs($b - $lightSurface.B) -le 2) { $lightBg++ }
         }
     }
     return @{ LightText = $lightText; DarkText = $darkText; DarkBg = $darkBg; LightBg = $lightBg; Pixels = (($x1 - $x0) * ($y1 - $y0)) }
@@ -2061,18 +2065,22 @@ function Run-ThemeRegression {
             $rows = $script:Ui.NandStageGrid.Items.Count
             $detail = [string]$script:Ui.NandDetail.Text
             $retained = ($eta -eq $baseEta -and $rows -eq $baseRows -and $detail -eq $baseDetail)
-            $pass = $retained
-            if ($step -eq 'Dark') { $pass = $pass -and $colors.LightText -eq 0 -and $colors.DarkText -gt 0 }
-            else { $pass = $pass -and $colors.LightText -gt 0 -and $colors.DarkText -eq 0 }
+            $expected = $script:Window.Resources['Theme.' + $script:Theme]['Brush.Text'].Color
+            # Antialiased pixels can resemble the other theme; check the actual brush and the rendered foreground/background.
+            $foregroundMatches = ($script:Ui.NandDetail.Foreground.Color -eq $expected)
+            $pass = $retained -and $foregroundMatches
+            if ($step -eq 'Dark') { $pass = $pass -and $colors.DarkText -gt 0 -and $colors.DarkBg -gt $colors.LightBg }
+            else { $pass = $pass -and $colors.LightText -gt 0 -and $colors.LightBg -gt $colors.DarkBg }
             $entry = @{
                 Size = $size; Step = $step; Theme = $script:Theme; File = $name; DpiX = $dpi.X; DpiY = $dpi.Y
                 Pixels = $render.Pixels; Logical = "$($rw)x$($rh)"; DiagnosticRect = $rect
                 LightTextPixels = $colors.LightText; DarkTextPixels = $colors.DarkText
                 DarkBackgroundPixels = $colors.DarkBg; LightBackgroundPixels = $colors.LightBg
+                ForegroundMatchesTheme = $foregroundMatches
                 Eta = $eta; StageRows = $rows; DetailLength = $detail.Length; ResultRetained = $retained; Passed = $pass
             }
             $entries += $entry
-            if (-not $pass) { $failures += "$size/$step：浅色文字 $($colors.LightText)px，深色文字 $($colors.DarkText)px，结果保留=$retained" }
+            if (-not $pass) { $failures += "$size/$step：浅色文字 $($colors.LightText)px，深色文字 $($colors.DarkText)px，前景色匹配=$foregroundMatches，结果保留=$retained" }
         }
     }
     $result = @{ Passed = ($failures.Count -eq 0); Errors = @($failures); CapturedAt = [datetimeoffset]::Now.ToString('o'); Entries = $entries }

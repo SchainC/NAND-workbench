@@ -11,7 +11,7 @@
 
   <!-- ==================== 新建 / 编辑待办 ==================== -->
   <Border x:Name="TaskDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
-          BorderThickness="1" CornerRadius="6" Padding="18" Width="520">
+          BorderThickness="1" CornerRadius="8" Padding="18" Width="520">
     <StackPanel>
       <TextBlock x:Name="TaskDialogHeading" Text="新建待办" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
       <TextBlock Text="标题" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
@@ -46,7 +46,7 @@
 
   <!-- ==================== 追加续跑段 ==================== -->
   <Border x:Name="ResumeDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
-          BorderThickness="1" CornerRadius="6" Padding="18" Width="640">
+          BorderThickness="1" CornerRadius="8" Padding="18" Width="640">
     <StackPanel>
       <TextBlock Text="追加续跑段" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
       <TextBlock Text="session 文件" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
@@ -84,7 +84,7 @@
 
   <!-- ==================== ETA 转待办选项 ==================== -->
   <Border x:Name="EtaDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
-          BorderThickness="1" CornerRadius="6" Padding="18" Width="560">
+          BorderThickness="1" CornerRadius="8" Padding="18" Width="560">
     <StackPanel>
       <TextBlock Text="确认并转待办" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
       <TextBlock Text="标题" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
