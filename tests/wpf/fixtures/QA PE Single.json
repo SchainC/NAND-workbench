@@ -1,0 +1,21 @@
+{
+    "parameter_":  {
+                       "TaskID":  "QA PE Cycle"
+                   },
+    "root":  {
+                 "program_01":  {
+                                    "folder":  "QA_PE_phase_01",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  150,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                }
+             }
+}

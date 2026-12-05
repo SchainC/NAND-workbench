@@ -1,0 +1,91 @@
+﻿param(
+    [string]$Repo = '',
+    [string]$TempRoot = (Join-Path $env:TEMP 'wb-wpf-smoke'),
+    [int]$AutoCloseSeconds = 2
+)
+$ErrorActionPreference = 'Stop'
+if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
+$app = Join-Path $Repo 'app\WorkbenchWpf.ps1'
+$seed = Join-Path $Repo 'tests\wpf\seed.ps1'
+$fixtures = Join-Path $Repo 'tests\wpf\fixtures'
+$run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
+[void][IO.Directory]::CreateDirectory($run)
+$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
+$rows = @()
+
+function Get-SmokeSpec([string]$Case) {
+    switch ($Case) {
+        'archive' { return @{ Smoke = 'Todo|||archive'; Page = 'Todo' } }
+        'click' { return @{ Smoke = 'Overview|||click'; Page = 'Overview' } }
+        'nand-single' { return @{ Smoke = 'Nand|' + (Join-Path $fixtures 'session100000.dat') + '|' + (Join-Path $fixtures 'QA PE Single.json'); Page = 'Nand' } }
+        'nand-multi' { return @{ Smoke = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' + (Join-Path $fixtures 'multi-session120000.dat') + '|' + (Join-Path $fixtures 'QA PE Multi.json'); Page = 'Nand' } }
+        'estimate' { return @{ Smoke = 'Nand|' + (Join-Path $fixtures 'estimate-session.dat') + '|' + (Join-Path $fixtures 'QA PE Estimate.json') + '|estimate'; Page = 'Nand' } }
+        'recovery' { return @{ Smoke = 'Settings'; Page = 'Settings' } }
+        default { return @{ Smoke = $Case; Page = $Case } }
+    }
+}
+
+foreach ($case in $cases) {
+    $dir = Join-Path $run $case
+    [void][IO.Directory]::CreateDirectory($dir)
+    $state = Join-Path $dir 'state'
+    $marker = Join-Path $dir 'marker.json'
+    $diag = Join-Path $dir 'diag.log'
+    & powershell.exe -NoProfile -File $seed -StateDir $state | Out-Null
+    if ($case -eq 'recovery') {
+        Copy-Item -LiteralPath (Join-Path $state 'state.json') -Destination (Join-Path $state 'state.backup.json') -Force
+        [IO.File]::WriteAllText((Join-Path $state 'state.json'), '{broken', (New-Object Text.UTF8Encoding($false)))
+    }
+    $spec = Get-SmokeSpec $case
+    $env:PERSONAL_WORKBENCH_STATE_DIR = $state
+    $env:WB_WPF_DIAG = $diag
+    $env:WB_SMOKE = $spec.Smoke
+    $log = Join-Path $dir 'stdout.log'
+    & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log
+    $exit = $LASTEXITCODE
+    $fail = New-Object System.Collections.Generic.List[string]
+    if ($exit -ne 0) { $fail.Add("退出码 $exit") }
+    $m = $null
+    if (-not [IO.File]::Exists($marker)) { $fail.Add('缺少 marker.json') }
+    else {
+        try { $m = [IO.File]::ReadAllText($marker, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $fail.Add('marker JSON 无法解析') }
+    }
+    if ($m) {
+        if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空：' + $m.SmokeError) }
+        if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
+        if ([string]$m.Page -ne $spec.Page) { $fail.Add("目标页 $($m.Page) != $($spec.Page)") }
+        if ($m.Pages -ne 5) { $fail.Add("Pages=$($m.Pages)") }
+        if ($case -eq 'archive') {
+            $a = $m.ArchiveTest
+            if ($a.InitialRows -ne 2 -or $a.AfterDoneRows -ne 2 -or $a.ArchivedAfterDone -ne 0 -or $a.AfterArchiveRows -ne 0 -or $a.ArchiveRows -ne 2 -or $a.AfterRestoreRows -ne 1 -or $a.FinalNormalRows -ne 1 -or $a.ArchivedCount -ne 1) { $fail.Add('归档计数与预期不符：' + ($a | ConvertTo-Json -Compress)) }
+        }
+        if ($case -eq 'click') {
+            if (-not $m.ClickDone) { $fail.Add('ClickDone 不是 true') }
+            if ($m.OvRows -ge 10) { $fail.Add("点击完成后 OvRows=$($m.OvRows) 未减少") }
+        }
+        if ($case -eq 'nand-single') {
+            if ($m.NandResultCount -ne 1 -or (@($m.NandResultDies) -join ',') -ne '85') { $fail.Add('单日志结果不符') }
+            if ((@($m.NandItems) -join ' ') -notmatch '12-03 10:15:30') { $fail.Add('单日志 ETA 不符') }
+        }
+        if ($case -eq 'nand-multi') {
+            if ($m.NandResultCount -ne 2 -or (@($m.NandResultDies) -join ',') -ne '85,12') { $fail.Add('多日志结果不符') }
+            if ($m.NandRows -ne 8) { $fail.Add("多日志阶段行 $($m.NandRows) != 8") }
+            if ((@($m.NandItems) -join ' ') -notmatch '12-03 10:22:44' -or (@($m.NandItems) -join ' ') -notmatch '12-03 12:44:44') { $fail.Add('多日志 ETA 不符') }
+        }
+        if ($case -eq 'estimate') {
+            if (-not $m.EstimateTest -or $m.EstimateTest.Status -ne 'UserEstimate' -or $m.EstimateTest.Remaining -ne 420) { $fail.Add('手填预计时长未生效：' + ($m.EstimateTest | ConvertTo-Json -Compress)) }
+        }
+        if ($case -eq 'recovery') {
+            if (-not $m.Recovered) { $fail.Add('未标记从备份恢复') }
+            if ([string]$m.Strip -notmatch '备份') { $fail.Add('顶部未提示备份恢复：' + $m.Strip) }
+        }
+    }
+    $rows += [pscustomobject]@{ Case = $case; ExitCode = $exit; Passed = ($fail.Count -eq 0); Failures = @($fail.ToArray()); Marker = $m; Directory = $dir }
+}
+$resultsPath = Join-Path $run 'results.json'
+[IO.File]::WriteAllText($resultsPath, (ConvertTo-Json -InputObject $rows -Depth 8), (New-Object Text.UTF8Encoding($false)))
+"WPF smoke evidence: $run"
+$rows | ForEach-Object { [pscustomobject]@{ Case = $_.Case; Exit = $_.ExitCode; Passed = $_.Passed; Failures = ($_.Failures -join '；'); Page = $_.Marker.Page; Form = $_.Marker.Form; Theme = $_.Marker.Theme } } | Format-Table -AutoSize
+$failed = @($rows | Where-Object { -not $_.Passed }).Count
+"FAILED=$failed"
+if ($failed -gt 0) { exit 1 }

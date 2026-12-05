@@ -1,0 +1,119 @@
+{
+    "parameter_":  {
+                       "TaskID":  "QA PE Cycle"
+                   },
+    "root":  {
+                 "program_01":  {
+                                    "folder":  "QA_PE_phase_01",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  150,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_02":  {
+                                    "folder":  "QA_PE_phase_02",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_03":  {
+                                    "folder":  "QA_PE_phase_03",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_04":  {
+                                    "folder":  "QA_PE_phase_04",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_05":  {
+                                    "folder":  "QA_PE_phase_05",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_06":  {
+                                    "folder":  "QA_PE_phase_06",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_07":  {
+                                    "folder":  "QA_PE_phase_07",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                },
+                 "program_08":  {
+                                    "folder":  "QA_PE_phase_08",
+                                    "specifiedblock":  [
+                                                           "100",
+                                                           "101",
+                                                           "102",
+                                                           "103",
+                                                           "104",
+                                                           "105"
+                                                       ],
+                                    "duplication":  10,
+                                    "delay(ms)":  200,
+                                    "Loginterval":  10
+                                }
+             }
+}
