@@ -28,7 +28,9 @@ function Read-SkillMeta([string]$SkillDir) {
 
 function Get-SkillHash([string]$SkillDir) {
     if (-not [System.IO.Directory]::Exists($SkillDir)) { return '' }
-    $root = (Resolve-Path -LiteralPath $SkillDir).Path.TrimEnd('\')
+    # 用 Get-Item 而非 Resolve-Path：后者在 8.3 短路径（如 %TEMP%）下会返回 WINDOW~1 形式，
+    # 与 Get-ChildItem 返回的长路径前缀不一致，导致相对路径切片错位、同一目录哈希漂移。
+    $root = (Get-Item -LiteralPath $SkillDir -Force).FullName.TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -notmatch '__pycache__' } | Sort-Object FullName)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
@@ -44,7 +46,8 @@ function Get-SkillHash([string]$SkillDir) {
 
 function Copy-SmSkillDir([string]$Src, [string]$Dest) {
     [void][System.IO.Directory]::CreateDirectory($Dest)
-    $root = (Resolve-Path -LiteralPath $Src).Path.TrimEnd('\')
+    # 同上：统一用长路径做前缀，避免短路径下相对路径切片错位导致文件复制到错误位置。
+    $root = (Get-Item -LiteralPath $Src -Force).FullName.TrimEnd('\')
     $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -notmatch '__pycache__' })
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($root.Length + 1)
