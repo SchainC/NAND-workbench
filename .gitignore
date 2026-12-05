@@ -26,6 +26,7 @@ temp/
 *.pem
 secrets/
 *.pfx
+data/
 
 # 编辑器 / 系统
 .vs/
@@ -38,3 +39,6 @@ desktop.ini
 *.zip
 *.7z
 *.exe.tmp
+
+# 工作区内的整目录副本（勿提交）
+/个人工作台/
