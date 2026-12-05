@@ -64,22 +64,36 @@ function Get-WbStepRecord($Session, $Step, $Plan) {
     return @{ Record = $g; How = $how; Name = $name }
 }
 
+function Get-WbStepMode([string]$Folder) {
+    # 单次读的 ON/OFF 直接影响耗时，取 folder 末尾的 _ON / _OFF 作为模式
+    $m = [regex]::Match([string]$Folder, '(?i)(?:^|[_ -])(on|off)$')
+    if ($m.Success) { return $m.Groups[1].Value.ToUpperInvariant() }
+    return ''
+}
 function Find-WbFallbackStage($Stages, [int]$Index, $Step, [string]$Kind, [string]$Use) {
     # Use = 'Rate'：借用循环速率；Use = 'Observed'：借用单次阶段的观测时长
+    if ($Use -eq 'Rate') {
+        for ($k = $Index - 1; $k -ge 0; $k--) {
+            $s = $Stages[$k]
+            if ($s.Kind -ne $Kind -or $s.Prefix -ne $Step.Prefix) { continue }
+            if ($null -ne $s.RateSeconds -and $null -ne $s.Evidence) { return $s }
+        }
+        return $null
+    }
+    # 单次阶段：优先同 folder，其次同 ON/OFF 模式，最后回退到最近一个可比阶段
+    $targetMode = Get-WbStepMode $Step.Folder
+    $firstDone = $null; $sameMode = $null
     for ($k = $Index - 1; $k -ge 0; $k--) {
         $s = $Stages[$k]
         if ($s.Kind -ne $Kind -or $s.Prefix -ne $Step.Prefix) { continue }
-        # 单次阶段的总时长与组数有关；PE 速率已归一到每 Block 每轮，可跨组数沿用。
-        if ($Use -eq 'Observed' -and $null -ne $s.GroupCount -and $null -ne $Step.GroupCount -and $s.GroupCount -ne $Step.GroupCount) { continue }
-        if ($Use -eq 'Observed' -and $Step.Prefix -eq 'readrawdata') {
-            $targetMode = [regex]::Match($Step.Folder, '(?i)(?:^|[_ -])raw[_ -]+(on|off)(?:$|[_ -])').Groups[1].Value
-            $sampleMode = [regex]::Match($s.Folder, '(?i)(?:^|[_ -])raw[_ -]+(on|off)(?:$|[_ -])').Groups[1].Value
-            if ($targetMode -ne $sampleMode) { continue }
-        }
-        if ($Use -eq 'Rate' -and $null -ne $s.RateSeconds -and $null -ne $s.Evidence) { return $s }
-        if ($Use -eq 'Observed' -and $s.Status -eq 'Done' -and $s.ObservedSeconds -gt 0) { return $s }
+        if ($null -ne $s.GroupCount -and $null -ne $Step.GroupCount -and $s.GroupCount -ne $Step.GroupCount) { continue }
+        if ($s.Status -ne 'Done' -or -not ($s.ObservedSeconds -gt 0)) { continue }
+        if ([string]$s.Folder -eq [string]$Step.Folder) { return $s }
+        if ($targetMode -and -not $sameMode -and (Get-WbStepMode $s.Folder) -eq $targetMode) { $sameMode = $s }
+        if (-not $firstDone) { $firstDone = $s }
     }
-    return $null
+    if ($sameMode) { return $sameMode }
+    return $firstDone
 }
 
 function Get-WbTiming {
@@ -141,6 +155,7 @@ function Get-WbTiming {
             if (-not $index.Records.ContainsKey($step.Key)) { continue }
             $record = $index.Records[$step.Key]
             $info = @{ Segment = $seg; First = $record.First; Last = $record.Last; Count = $record.Count; How = $record.How; Rate = $null; Evidence = $null; N = $step.GroupCount; Full = @(); MaxSeen = $null; PartialCycles = 0; Cycles = 0 }
+            $info.FirstProgress = $record.FirstProgress; $info.LastProgress = $record.LastProgress
             if ($step.Kind -eq 'Cycle') {
                 $cp = $index.Cycles[$step.Key]
                 if ($null -eq $cp) { $cp = Get-WbCycleProgress $null }
@@ -201,6 +216,7 @@ function Get-WbTiming {
         [void]$allInfos.Add($infos)
         [void]$stageList.Add(@{
                 Index = $step.Index; Key = $step.Key; Folder = $step.Folder; Kind = $step.Kind; Prefix = $step.Prefix
+                FixedSeconds = $step.FixedSeconds; DoneOnRecord = $step.DoneOnRecord
                 Duplication = $step.Duplication; GroupCount = $step.GroupCount; DelayMs = $step.DelayMs; N = $step.GroupCount
                 ObservedFirst = $null; ObservedLast = $null; ObservedSeconds = 0.0; Progress = $null; ProgressMax = $null
                 RateSeconds = $null; RateSource = $null; Checkpoints = @(); RemainingSeconds = $null; Evidence = $null
@@ -215,6 +231,14 @@ function Get-WbTiming {
         $infos = $allInfos[$i]
         $stepCycleAllowed = Test-WbCycleStepAllowed $st
         if ($infos.Count -eq 0) {
+            if ($null -ne $st.FixedSeconds) {
+                $st.RemainingSeconds = [double]$st.FixedSeconds; $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
+                continue
+            }
+            if ($st.DoneOnRecord) {
+                $st.RemainingSeconds = 0.0; $st.Status = 'Estimated'; $st.RateSource = 'loop 控制步骤'
+                continue
+            }
             if ($st.Kind -eq 'Once') {
                 $fb = Find-WbFallbackStage $stageList $i $st 'Once' 'Observed'
                 if ($fb) {
@@ -324,7 +348,17 @@ function Get-WbTiming {
             }
         }
         else {
-            if ($laterStarted) { $st.Status = 'Done'; $st.RemainingSeconds = 0.0 }
+            if ($st.Prefix -eq 'pagerd' -and -not $laterStarted -and $infos[-1].LastProgress -gt $infos[-1].FirstProgress) {
+                $percent = [double]$infos[-1].LastProgress
+                $st.Progress = $percent; $st.ProgressMax = 100
+                $st.RemainingSeconds = [math]::Max(0, (100 - $percent) * ($infos[-1].Last - $infos[-1].First).TotalSeconds / ($percent - $infos[-1].FirstProgress))
+                $st.Status = 'Estimated'; $st.RateSource = '本轮 pagerd Progress 百分比的实测推进速度'
+            }
+            elseif ($st.DoneOnRecord -or $laterStarted) { $st.Status = 'Done'; $st.RemainingSeconds = 0.0 }
+            elseif ($null -ne $st.FixedSeconds) {
+                $st.RemainingSeconds = [math]::Max(0, [double]$st.FixedSeconds - $st.ObservedSeconds)
+                $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
+            }
             elseif ($infos[$infos.Count - 1].RawGroupsCovered) {
                 $st.Status = 'Done'; $st.RemainingSeconds = 0.0
                 $st.Note = "单次 RAW 读：本段日志已覆盖 JSON 中全部 $($st.GroupCount) 个计划组（按组首 Block 去重核对）"
@@ -370,6 +404,9 @@ function Get-WbTiming {
     $lastEvent = $lastChainSeg.Session.LastEventTime
     $wall = 0.0
     if ($null -ne $chain[0].Session.FirstEventTime -and $null -ne $lastEvent) { $wall = ($lastEvent - $chain[0].Session.FirstEventTime).TotalSeconds }
+    # 总时长起点：包括前段在内的最早一条有效日志，用于“首条记录 → 预计结束”
+    $firstEvent = $null
+    foreach ($seg in $Segments) { if ($null -ne $seg.Session.FirstEventTime) { $firstEvent = $seg.Session.FirstEventTime; break } }
 
     foreach ($seg in $chain) {
         if ($seg.Session.PartialLines -gt 0) { [void]$diag.Add("$($seg.Session.Name)：末尾有 1 条记录不完整，已忽略") }
@@ -411,7 +448,7 @@ function Get-WbTiming {
         KnownSeconds = $known; RemainingSeconds = $(if ($complete -or $known -gt 0) { $known } else { $null })
         ObservedSeconds = $observed; WallSeconds = $wall; Gaps = @($gaps)
         ExternalWaitSeconds = $external; ExternalWaitLabel = $ExternalWaitLabel
-        LastEventTime = $lastEvent; LatestSessionName = $lastChainSeg.Session.Name; HoursSinceLastEvent = $hours
+        FirstEventTime = $firstEvent; LastEventTime = $lastEvent; LatestSessionName = $lastChainSeg.Session.Name; HoursSinceLastEvent = $hours
         Unknown = @($unknown | ForEach-Object { $_.Key }); Diagnostics = @($diag)
     }
 }

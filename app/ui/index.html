@@ -1,0 +1,2544 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>个人工作台 · Precision Lab Bench</title>
+<style>
+  :root {
+    --bg-canvas: #F4F5F7;
+    --bg-sidebar: #ECEEF2;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #F8F9FB;
+    --bg-hover: #F1F3F6;
+    --bg-active-nav: #FFFFFF;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text-primary: #111827;
+    --text-secondary: #4B5563;
+    --text-muted: #7C8594;
+    --accent: #1D4ED8;
+    --accent-hover: #1E40AF;
+    --accent-soft: #EFF6FF;
+    --accent-text: #1D4ED8;
+    --red: #C81E1E;
+    --red-bg: #FEF2F2;
+    --red-border: rgba(200, 30, 30, 0.22);
+    --amber: #B45309;
+    --amber-bg: #FFFBEB;
+    --amber-border: rgba(180, 83, 9, 0.25);
+    --green: #15803D;
+    --green-bg: #F0FDF4;
+    --green-border: rgba(21, 128, 61, 0.22);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 12px;
+    --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    color-scheme: light;
+  }
+
+  html[data-theme="dark"] {
+    --bg-canvas: #0E1116;
+    --bg-sidebar: #12161D;
+    --bg-surface: #161B23;
+    --bg-subtle: #1C222D;
+    --bg-hover: #212836;
+    --bg-active-nav: #1E2532;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #E6EDF3;
+    --text-secondary: #9CA8B8;
+    --text-muted: #6B7788;
+    --accent: #4F8CFF;
+    --accent-hover: #3B7BFF;
+    --accent-soft: rgba(79, 140, 255, 0.14);
+    --accent-text: #7AA8FF;
+    --red: #F87171;
+    --red-bg: rgba(239, 68, 68, 0.14);
+    --red-border: rgba(248, 113, 113, 0.28);
+    --amber: #FBBF24;
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --amber-border: rgba(251, 191, 36, 0.28);
+    --green: #34D399;
+    --green-bg: rgba(16, 185, 129, 0.14);
+    --green-border: rgba(52, 211, 153, 0.26);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-primary);
+    background: var(--bg-canvas);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .num { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+  /* App Shell */
+  .app-shell {
+    display: grid;
+    grid-template-columns: 224px 1fr;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 16px 12px 12px;
+    user-select: none;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 8px 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .brand-title { font-size: 14px; font-weight: 650; letter-spacing: -0.01em; color: var(--text-primary); }
+  .brand-sub { font-size: 11px; color: var(--text-muted); }
+
+  .nav-group { display: flex; flex-direction: column; gap: 3px; flex: 1; }
+
+  .nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .nav-item.active {
+    background: var(--bg-active-nav);
+    color: var(--text-primary);
+    font-weight: 600;
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  .nav-item.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+
+  .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
+  .nav-item.active svg { color: var(--accent-text); opacity: 1; }
+  .nav-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .nav-badge {
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .nav-badge.danger { background: var(--red); color: #fff; }
+  .nav-badge.info { background: var(--accent); color: #fff; }
+  .nav-badge.hidden { display: none; }
+
+  .sidebar-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sync-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--green);
+    flex-shrink: 0;
+    box-shadow: 0 0 0 3px var(--green-bg);
+  }
+
+  .theme-row {
+    display: flex;
+    align-items: center;
+    padding: 0 2px;
+  }
+
+  .theme-btn {
+    width: 100%;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .theme-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  /* Main Area */
+  .main-wrap {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    height: 100vh;
+  }
+
+  .notice-strip {
+    display: none;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 24px;
+    background: var(--amber-bg);
+    border-bottom: 1px solid var(--amber-border);
+    color: var(--amber);
+    font-size: 12.5px;
+  }
+  .notice-strip.open { display: flex; }
+  .notice-strip .notice-text { flex: 1; font-weight: 500; }
+
+  .page-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .page { display: none; flex-direction: column; gap: 14px; min-height: 0; flex: 1; }
+  .page.active { display: flex; }
+
+  /* Page Header */
+  .page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 44px;
+  }
+  .page-head-titles { min-width: 0; }
+  .page-title-row { display: flex; align-items: center; gap: 10px; }
+  .page-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--text-primary);
+    line-height: 1.25;
+  }
+  .proto-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .page-sub {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+  /* Buttons */
+  .btn {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 550;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 80ms ease;
+  }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .btn:active:not(:disabled) { transform: translateY(0.5px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .btn-danger {
+    color: var(--red);
+    border-color: var(--red-border);
+    background: var(--bg-surface);
+  }
+  .btn-danger:hover:not(:disabled) { background: var(--red-bg); }
+
+  .btn-subtle {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+  .btn-subtle:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+
+  .btn-sm { height: 27px; padding: 0 9px; font-size: 12px; }
+
+  /* Inputs */
+  .input, .select, .textarea {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .input:focus, .select:focus, .textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .input:disabled, .select:disabled {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    cursor: not-allowed;
+  }
+  .textarea { height: auto; padding: 8px 10px; resize: vertical; }
+
+  /* Card */
+  .card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+  }
+  .card-pad { padding: 14px 16px; }
+
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .section-title {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .count-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Badges */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .pill-blue { background: var(--accent-soft); color: var(--accent-text); border-color: rgba(29, 78, 216, 0.18); }
+  .pill-green { background: var(--green-bg); color: var(--green); border-color: var(--green-border); }
+  .pill-amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+  .pill-red { background: var(--red-bg); color: var(--red); border-color: var(--red-border); }
+  .pill-neutral { background: var(--bg-subtle); color: var(--text-secondary); border-color: var(--border); }
+
+  /* Overview KPI Row */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kpi-card {
+    position: relative;
+    padding: 12px 16px 12px 18px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+    overflow: hidden;
+  }
+  .kpi-card:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
+  .kpi-card::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: var(--text-muted);
+  }
+  .kpi-card.tone-blue::before { background: var(--accent); }
+  .kpi-card.tone-red::before { background: var(--red); }
+  .kpi-card.tone-slate::before { background: var(--text-muted); }
+
+  .kpi-label { font-size: 12px; font-weight: 550; color: var(--text-secondary); }
+  .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+  .kpi-val { font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .kpi-card.tone-blue .kpi-val { color: var(--accent-text); }
+  .kpi-card.tone-red .kpi-val { color: var(--red); }
+
+  /* Tables */
+  .table-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .table-scroll { overflow: auto; flex: 1; min-height: 0; }
+
+  table.grid {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  table.grid thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  table.grid thead th.r, table.grid tbody td.r { text-align: right; }
+  table.grid thead th.c, table.grid tbody td.c { text-align: center; }
+
+  table.grid tbody tr {
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background-color 110ms ease;
+  }
+  table.grid tbody tr:last-child { border-bottom: none; }
+  table.grid tbody tr:hover { background: var(--bg-hover); }
+  table.grid tbody tr.selected { background: var(--accent-soft); }
+  table.grid tbody tr.done-row { color: var(--text-muted); }
+  table.grid tbody tr.done-row .task-title { text-decoration: line-through; color: var(--text-muted); }
+
+  table.grid tbody td {
+    padding: 7px 12px;
+    font-size: 12.5px;
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .empty-row td {
+    padding: 26px 12px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  /* Custom Checkbox */
+  .chk {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--bg-surface);
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+    vertical-align: middle;
+  }
+  .chk:hover { border-color: var(--accent); }
+  .chk.checked { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chk svg { width: 11px; height: 11px; display: none; }
+  .chk.checked svg { display: block; }
+
+  /* Progress cell inside NAND table */
+  .prog-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .prog-track {
+    flex: 1;
+    min-width: 44px;
+    max-width: 90px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 220ms ease;
+  }
+  .prog-fill.done { background: var(--green); }
+  .prog-fill.warn { background: var(--amber); }
+
+  .est-input {
+    width: 68px;
+    height: 24px;
+    padding: 0 7px;
+    text-align: right;
+    border-radius: 5px;
+    border: 1px solid rgba(29, 78, 216, 0.28);
+    background: var(--accent-soft);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+  }
+  .est-input::placeholder { color: var(--text-muted); font-size: 11px; }
+  .est-input:focus { border-color: var(--accent); background: var(--bg-surface); }
+
+  /* Overview Split Panels */
+  .overview-panels {
+    display: grid;
+    grid-template-rows: minmax(210px, 1.15fr) minmax(150px, 0.85fr);
+    gap: 12px;
+    min-height: 0;
+    flex: 1;
+  }
+  .panel-wrap { display: flex; flex-direction: column; min-height: 0; }
+
+  /* NAND Page Specifics */
+  .nand-config {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    flex-wrap: wrap;
+  }
+  .cfg-lbl { font-size: 12px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+  .nand-json-box { flex: 1; min-width: 240px; }
+
+  .nand-summary {
+    display: grid;
+    grid-template-columns: 1.25fr 0.9fr 1fr 1.05fr auto;
+    align-items: center;
+    gap: 14px;
+    padding: 11px 16px;
+  }
+  .metric-block { min-width: 0; }
+  .metric-label { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+  .metric-value {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .metric-value.eta-main { font-size: 19px; color: var(--accent-text); }
+  .metric-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .summary-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+
+  .diag-box {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    max-height: 145px;
+    overflow-y: auto;
+  }
+  .diag-box.collapsed { display: none; }
+
+  /* Segmented Control */
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .seg-btn {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .seg-btn:hover { color: var(--text-primary); }
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-weight: 650;
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* Bake Two-Column Layout */
+  .bake-grid {
+    display: grid;
+    grid-template-columns: 1.24fr 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: 126px 1fr;
+    gap: 11px 12px;
+    align-items: center;
+  }
+  .form-lbl { font-size: 12.5px; font-weight: 550; color: var(--text-secondary); }
+  .req-star { color: var(--red); margin-left: 2px; }
+  .row-inline { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+  .row-inline .grow { flex: 1; min-width: 0; }
+  .unit-txt { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+
+  .bake-result-hero {
+    padding: 14px 16px;
+    border-radius: 9px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+  }
+  .bake-due-big {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--accent-text);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    margin-top: 4px;
+  }
+  .bake-dur-line {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-top: 6px;
+  }
+  .bake-detail-line {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-top: 6px;
+    line-height: 1.5;
+  }
+  .bake-ratio-track {
+    margin-top: 10px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+  }
+  .bake-ratio-credited { background: var(--green); height: 100%; }
+  .bake-ratio-remain { background: var(--accent); height: 100%; }
+
+  .alert-box {
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .alert-box svg { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
+  .alert-amber { background: var(--amber-bg); border: 1px solid var(--amber-border); color: var(--amber); }
+  .alert-info { background: var(--accent-soft); border: 1px solid rgba(29, 78, 216, 0.2); color: var(--accent-text); }
+  .alert-muted { background: var(--bg-subtle); border: 1px solid var(--border); color: var(--text-secondary); }
+
+  /* Todo Page */
+  .todo-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .search-wrap { position: relative; width: 230px; }
+  .search-wrap svg {
+    position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+    width: 14px; height: 14px; color: var(--text-muted); pointer-events: none;
+  }
+  .search-wrap .input { width: 100%; padding-left: 28px; }
+
+  .todo-panels {
+    display: grid;
+    grid-template-rows: minmax(160px, 0.9fr) minmax(170px, 1.1fr);
+    gap: 12px;
+    min-height: 0;
+    flex: 1;
+  }
+
+  /* Settings */
+  .settings-stack { display: flex; flex-direction: column; gap: 12px; max-width: 980px; }
+  .settings-card-title { font-size: 13.5px; font-weight: 650; margin: 0 0 10px; color: var(--text-primary); }
+  .status-line { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-secondary); }
+  .dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+  .dot-green { background: var(--green); }
+  .dot-amber { background: var(--amber); }
+  .dot-gray { background: var(--text-muted); }
+
+  /* Status Bar */
+  .statusbar {
+    height: 30px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .kbd {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-subtle);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(2px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%;
+    max-width: 540px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-title { margin: 0; font-size: 14.5px; font-weight: 650; }
+  .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .modal-foot {
+    padding: 12px 18px;
+    background: var(--bg-subtle);
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Toast */
+  .toast-wrap {
+    position: fixed;
+    right: 20px;
+    bottom: 42px;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast {
+    padding: 9px 14px;
+    border-radius: 8px;
+    background: var(--text-primary);
+    color: var(--bg-surface);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow-md);
+  }
+
+  @media (max-width: 1120px) {
+    .app-shell { grid-template-columns: 196px 1fr; }
+    .nand-summary { grid-template-columns: 1fr 1fr; }
+    .summary-actions { grid-column: 1 / -1; flex-direction: row; }
+    .bake-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="7" y="7" width="10" height="10" rx="2"></rect>
+          <path d="M12 3v4M12 17v4M3 12h4M17 12h4M8.5 3v2M15.5 3v2M8.5 19v2M15.5 19v2"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">个人工作台</div>
+        <div class="brand-sub">LAB WORKBENCH</div>
+      </div>
+    </div>
+
+    <nav class="nav-group" aria-label="主导航">
+      <button class="nav-item active" data-page="overview" onclick="showPage('overview')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span class="nav-label">总览</span>
+      </button>
+      <button class="nav-item" data-page="nand" onclick="showPage('nand')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 3h6"/></svg>
+        <span class="nav-label">NAND 计时</span>
+      </button>
+      <button class="nav-item" data-page="bake" onclick="showPage('bake')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0Z"/></svg>
+        <span class="nav-label">Bake 取样</span>
+      </button>
+      <button class="nav-item" data-page="todo" onclick="showPage('todo')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span class="nav-label">待办</span>
+        <span class="nav-badge danger" id="nav-todo-badge">0</span>
+      </button>
+      <button class="nav-item" data-page="settings" onclick="showPage('settings')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74-.02-1.25.4-1.51 1Z"/></svg>
+        <span class="nav-label">设置</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="sync-pill">
+        <span class="pulse-dot"></span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">本地存储 · 自动保存</span>
+      </div>
+      <div class="theme-row">
+        <button class="theme-btn" id="theme-toggle-btn" onclick="toggleTheme()">
+          <svg id="theme-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">切换深色模式</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Right Workspace -->
+  <div class="main-wrap">
+    <div class="notice-strip" id="notice-strip">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <span class="notice-text" id="notice-text">有 2 项测试提醒已逾期，建议尽快核查或更新截止时间。</span>
+      <button class="btn btn-sm" onclick="showPage('todo'); setTodoFilter('Overdue'); hideNotice();">查看待办</button>
+      <button class="btn btn-sm btn-subtle" onclick="hideNotice()">知道了</button>
+    </div>
+
+    <div class="page-scroll">
+      <!-- ==================== OVERVIEW ==================== -->
+      <section class="page active" id="page-overview">
+        <div class="page-head">
+          <div class="page-head-titles">
+            <div class="page-title-row">
+              <h1 class="page-title" id="ov-date-title">周五 12 月 4 日</h1>
+            </div>
+            <p class="page-sub">集中查看今日安排、测试进度与到期提醒</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn" onclick="toggleNoticeDemo()">演示通知条</button>
+            <button class="btn" onclick="triggerManualSync()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              立即检查
+            </button>
+            <button class="btn btn-primary" onclick="openTaskModal(null)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              新建待办
+            </button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <button class="kpi-card tone-blue" onclick="jumpTodoFilter('Today')">
+            <div>
+              <div class="kpi-label">本日待办</div>
+              <div class="kpi-sub">今日 23:59 前到期</div>
+            </div>
+            <div class="kpi-val" id="kpi-today">0</div>
+          </button>
+          <button class="kpi-card tone-slate" onclick="jumpTodoFilter('Week')">
+            <div>
+              <div class="kpi-label">本周待办（含本日）</div>
+              <div class="kpi-sub">未来 7 日内待跟进</div>
+            </div>
+            <div class="kpi-val" id="kpi-week">0</div>
+          </button>
+          <button class="kpi-card tone-red" id="kpi-overdue-card" onclick="jumpTodoFilter('Overdue')">
+            <div>
+              <div class="kpi-label">已逾期</div>
+              <div class="kpi-sub">需优先处理或延期</div>
+            </div>
+            <div class="kpi-val" id="kpi-overdue">0</div>
+          </button>
+        </div>
+
+        <div class="overview-panels">
+          <div class="panel-wrap">
+            <div class="section-bar">
+              <div class="section-title">优先处理 <span class="count-chip" id="ov-priority-count">0</span></div>
+              <span style="font-size:11.5px;color:var(--text-muted)">双击行编辑或查看详情</span>
+            </div>
+            <div class="table-card" style="flex:1">
+              <div class="table-scroll">
+                <table class="grid">
+                  <colgroup>
+                    <col style="width:54px" />
+                    <col style="width:88px" />
+                    <col />
+                    <col style="width:168px" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th class="c">完成</th>
+                      <th>类型</th>
+                      <th>标题</th>
+                      <th class="r">截止时间</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ov-priority-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-wrap">
+            <div class="section-bar">
+              <div class="section-title">测试提醒 <span class="count-chip" id="ov-test-count">0</span></div>
+              <span style="font-size:11.5px;color:var(--text-muted)">NAND 计时与 Bake 取样集中跟踪</span>
+            </div>
+            <div class="table-card" style="flex:1">
+              <div class="table-scroll">
+                <table class="grid">
+                  <colgroup>
+                    <col style="width:118px" />
+                    <col style="width:210px" />
+                    <col style="width:128px" />
+                    <col />
+                    <col style="width:146px" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>类型 / Die</th>
+                      <th>项目 / 样品</th>
+                      <th class="r">截止 (ETA)</th>
+                      <th>检查点 / 条件</th>
+                      <th>同步与提示</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ov-test-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== NAND ==================== -->
+      <section class="page" id="page-nand">
+        <div class="page-head">
+          <div class="page-head-titles">
+            <div class="page-title-row">
+              <h1 class="page-title">NAND 计时</h1>
+            </div>
+            <p class="page-sub">导入 session 日志与测试 JSON，横向对比多 Die 进度并自动换算 ETA</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn" onclick="toast('演示模式：请点击下方 Session 列表切换或手填未知阶段')">选择 session…</button>
+            <button class="btn" onclick="openModal('modal-resume')">追加续跑段…</button>
+            <button class="btn btn-primary" onclick="recalcNand(true)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              重新计算
+            </button>
+          </div>
+        </div>
+
+        <div class="card nand-config">
+          <span class="cfg-lbl">测试 JSON</span>
+          <input class="input mono nand-json-box" id="nand-json-path" value="D:\TestPlans\PE_Cycle_12stages.json" />
+          <button class="btn btn-sm" onclick="toast('已定位测试 JSON：PE_Cycle_12stages.json')">浏览…</button>
+          <span class="cfg-lbl" style="margin-left:8px" title="用于统计外部 Bake / 换温等非机台有效观测时段">计划外等待</span>
+          <input class="input num" id="nand-wait-min" type="number" min="0" value="0" style="width:76px;text-align:right" oninput="recalcNand(false)" />
+          <span class="unit-txt">分钟</span>
+        </div>
+
+        <div class="panel-wrap" style="flex:0 0 auto">
+          <div class="section-bar">
+            <div class="section-title" id="nand-sess-title">Session 列表 <span class="count-chip">2 项 · 1 项已得出 ETA</span></div>
+            <div class="head-actions">
+              <button class="btn btn-sm" onclick="removeSelectedSession()">移除选中</button>
+              <button class="btn btn-sm btn-subtle" onclick="clearSessions()">清空</button>
+            </div>
+          </div>
+          <div class="table-card" style="max-height:132px">
+            <div class="table-scroll">
+              <table class="grid">
+                <colgroup>
+                  <col style="width:42px" />
+                  <col style="width:170px" />
+                  <col style="width:74px" />
+                  <col />
+                  <col style="width:118px" />
+                  <col style="width:142px" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th class="c">#</th>
+                    <th>文件名</th>
+                    <th class="r">Die</th>
+                    <th>脚本</th>
+                    <th>状态</th>
+                    <th class="r">预计结束 (ETA)</th>
+                  </tr>
+                </thead>
+                <tbody id="nand-sess-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 精密仪器主读数条 -->
+        <div class="card nand-summary">
+          <div class="metric-block">
+            <div class="metric-label">预计结束 (ETA)</div>
+            <div class="metric-value eta-main" id="ns-eta">—</div>
+            <div class="metric-sub" id="ns-eta-sub">—</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-label">Die / 流程</div>
+            <div class="metric-value" id="ns-die">—</div>
+            <div class="metric-sub" id="ns-flow">—</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-label">机台有效观测</div>
+            <div class="metric-value" id="ns-obs">—</div>
+            <div class="metric-sub" id="ns-span">—</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-label">最后记录</div>
+            <div class="metric-value" id="ns-last">—</div>
+            <div class="metric-sub" id="ns-file">—</div>
+          </div>
+          <div class="summary-actions">
+            <button class="btn btn-primary btn-sm" id="btn-quick-bind" onclick="quickBindNand()">一键转待办</button>
+            <button class="btn btn-sm" onclick="openEtaModal()">确认并转待办…</button>
+          </div>
+        </div>
+
+        <!-- 阶段进度表 + 诊断区 -->
+        <div class="panel-wrap" style="flex:1">
+          <div class="section-bar">
+            <div class="section-title">阶段进度明细 <span class="count-chip" id="nand-stage-count">0 阶段</span></div>
+            <button class="btn btn-sm" id="btn-toggle-diag" onclick="toggleDiag()">收起诊断</button>
+          </div>
+          <div class="table-card" style="flex:1">
+            <div class="table-scroll">
+              <table class="grid">
+                <colgroup>
+                  <col style="width:40px" />
+                  <col style="width:170px" />
+                  <col style="width:74px" />
+                  <col style="width:176px" />
+                  <col style="width:155px" />
+                  <col style="width:105px" />
+                  <col style="width:105px" />
+                  <col style="width:108px" />
+                  <col style="width:94px" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th class="c">#</th>
+                    <th>阶段</th>
+                    <th>类型</th>
+                    <th class="r">完成 / 目标</th>
+                    <th>观测起止</th>
+                    <th class="r">已观测</th>
+                    <th class="r">剩余</th>
+                    <th>状态</th>
+                    <th class="r">预计(分)</th>
+                  </tr>
+                </thead>
+                <tbody id="nand-stage-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="diag-box" id="nand-diag-box"></div>
+        </div>
+      </section>
+
+      <!-- ==================== BAKE ==================== -->
+      <section class="page" id="page-bake">
+        <div class="page-head">
+          <div class="page-head-titles">
+            <div class="page-title-row">
+              <h1 class="page-title">Bake 取样</h1>
+            </div>
+            <p class="page-sub">支持跨温等效换算与预设/固定时长，自动检测非工作时段取样风险</p>
+          </div>
+          <div class="head-actions">
+            <div class="seg" role="tablist">
+              <button class="seg-btn active" id="tab-bake-cum" onclick="setBakeMode('cum')">累计条件换算（阿伦尼乌斯）</button>
+              <button class="seg-btn" id="tab-bake-preset" onclick="setBakeMode('preset')">预设 / 固定时长</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bake-grid">
+          <!-- Left Form -->
+          <div class="card card-pad">
+            <div class="section-bar" style="margin-bottom:14px">
+              <div class="section-title" id="bake-form-title">取样参数</div>
+              <span style="font-size:11.5px;color:var(--text-muted)">切换模式保留样品与放入时间</span>
+            </div>
+            <div class="form-grid">
+              <label class="form-lbl">样品 / 批次<span class="req-star">*</span></label>
+              <input class="input" id="bake-sample" placeholder="例如：LOT-2026A-D85" oninput="updateBakePreview()" />
+
+              <label class="form-lbl">放入时间</label>
+              <div class="row-inline">
+                <input class="input num grow" id="bake-putin" type="datetime-local" oninput="updateBakePreview()" />
+                <button class="btn btn-sm" type="button" onclick="setBakeNow()">此刻</button>
+              </div>
+            </div>
+
+            <div style="height:1px;background:var(--border);margin:14px 0"></div>
+
+            <!-- Cumulative Mode Fields -->
+            <div class="form-grid" id="bake-panel-cum">
+              <label class="form-lbl">本次烘烤温度</label>
+              <div class="row-inline">
+                <input class="input num" id="bake-temp" value="125" style="width:96px;text-align:right" oninput="updateBakePreview()" />
+                <span class="unit-txt">°C</span>
+                <label class="form-lbl" style="margin-left:16px">活化能 Ea</label>
+                <input class="input num" id="bake-ea" value="1.0" style="width:84px;text-align:right" oninput="updateBakePreview()" />
+                <span class="unit-txt">eV</span>
+              </div>
+
+              <label class="form-lbl">此次累计目标</label>
+              <div class="row-inline">
+                <input class="input num" id="bake-tgt-temp" value="40" style="width:76px;text-align:right" oninput="updateBakePreview()" />
+                <span class="unit-txt">°C ×</span>
+                <input class="input num" id="bake-tgt-dur" value="1" style="width:76px;text-align:right" oninput="updateBakePreview()" />
+                <select class="select" id="bake-tgt-unit" style="width:82px" onchange="updateBakePreview()">
+                  <option value="分钟">分钟</option>
+                  <option value="小时">小时</option>
+                  <option value="天">天</option>
+                  <option value="年" selected>年</option>
+                </select>
+              </div>
+
+              <span></span>
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px">
+                <input type="checkbox" id="bake-deduct" onchange="toggleDeduct(); updateBakePreview()" />
+                扣除已完成的累计 Bake
+              </label>
+
+              <label class="form-lbl">上次累计条件</label>
+              <div class="row-inline">
+                <input class="input num" id="bake-prev-temp" value="125" style="width:76px;text-align:right" disabled oninput="updateBakePreview()" />
+                <span class="unit-txt">°C ×</span>
+                <input class="input num" id="bake-prev-dur" value="1.5" style="width:76px;text-align:right" disabled oninput="updateBakePreview()" />
+                <select class="select" id="bake-prev-unit" style="width:82px" disabled onchange="updateBakePreview()">
+                  <option value="分钟">分钟</option>
+                  <option value="小时" selected>小时</option>
+                  <option value="天">天</option>
+                  <option value="年">年</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Preset Mode Fields -->
+            <div class="form-grid" id="bake-panel-preset" style="display:none">
+              <label class="form-lbl">烘烤温度</label>
+              <div class="seg" id="preset-temp-seg">
+                <button class="seg-btn active" type="button" onclick="selectPresetTemp(125)">125°C</button>
+                <button class="seg-btn" type="button" onclick="selectPresetTemp(100)">100°C</button>
+                <button class="seg-btn" type="button" onclick="selectPresetTemp('custom')">自定义</button>
+              </div>
+
+              <label class="form-lbl">使用工况</label>
+              <select class="select" id="bake-preset-cond" onchange="updateBakePreview()"></select>
+
+              <label class="form-lbl">自定义时长</label>
+              <div class="row-inline">
+                <input class="input num" id="bake-custom-h" type="number" min="0" value="3" style="width:76px;text-align:right" disabled oninput="updateBakePreview()" />
+                <span class="unit-txt">小时</span>
+                <input class="input num" id="bake-custom-m" type="number" min="0" max="59" value="15" style="width:76px;text-align:right" disabled oninput="updateBakePreview()" />
+                <span class="unit-txt">分钟</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Result Card -->
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:12px">
+            <div class="section-bar" style="margin-bottom:0">
+              <div class="section-title" id="bake-result-state">预计取样</div>
+              <span class="pill pill-blue" id="bake-mode-pill">阿伦尼乌斯等效</span>
+            </div>
+
+            <div class="bake-result-hero">
+              <div style="font-size:11.5px;color:var(--text-muted);font-weight:600">预计取样日期与时间</div>
+              <div class="bake-due-big" id="bake-due-text">—</div>
+              <div class="bake-dur-line" id="bake-dur-text">—</div>
+              <div class="bake-detail-line" id="bake-detail-text">—</div>
+              <div class="bake-ratio-track" id="bake-ratio-track" style="display:none">
+                <div class="bake-ratio-credited" id="bake-bar-credited" style="width:0%"></div>
+                <div class="bake-ratio-remain" id="bake-bar-remain" style="width:100%"></div>
+              </div>
+            </div>
+
+            <div class="alert-box alert-info" id="bake-sample-tip">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+              <span>请先在左侧填写「样品 / 批次」后保存提醒。</span>
+            </div>
+
+            <div class="alert-box alert-amber" id="bake-offhours-tip" style="display:none">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+              <span>预计取样时间落在非工作时段（21:00–次日 08:30 或周末），建议确认值班或调整入炉时间。</span>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;padding-top:4px">
+              <button class="btn btn-primary" id="btn-bake-save" disabled onclick="saveBakeTask()">保存提醒</button>
+              <button class="btn" onclick="resetBakeForm()">新建取样</button>
+              <button class="btn btn-subtle" onclick="showPage('todo')">查看待办</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted)">
+              换算基准：kB = 8.617333262145×10⁻⁵ eV/K，1 年按 365 天，提醒时刻向上取整到分钟。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TODO ==================== -->
+      <section class="page" id="page-todo">
+        <div class="page-head">
+          <div class="page-head-titles">
+            <div class="page-title-row">
+              <h1 class="page-title">待办</h1>
+            </div>
+            <p class="page-sub">测试项目与个人待办分区展示，默认显示全部未归档项，支持即时过滤与归档</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn" id="btn-toggle-archive" onclick="toggleArchiveView()">查看归档 (1)</button>
+          </div>
+        </div>
+
+        <div class="alert-box alert-amber" id="todo-archive-banner" style="display:none">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+          <span style="flex:1">当前处于「已归档」视图，仅显示归档项。选中行后可点击「取消归档」恢复至工作列表。</span>
+          <button class="btn btn-sm" onclick="toggleArchiveView()">返回活动列表</button>
+        </div>
+
+        <div class="todo-toolbar">
+          <div class="seg" id="todo-filter-seg">
+            <button class="seg-btn active" data-filter="All" onclick="setTodoFilter('All')">全部 <span class="count-chip" id="cnt-all">0</span></button>
+            <button class="seg-btn" data-filter="Today" onclick="setTodoFilter('Today')">本日 <span class="count-chip" id="cnt-today">0</span></button>
+            <button class="seg-btn" data-filter="Week" onclick="setTodoFilter('Week')">本周 <span class="count-chip" id="cnt-week">0</span></button>
+            <button class="seg-btn" data-filter="Overdue" onclick="setTodoFilter('Overdue')">逾期 <span class="count-chip" id="cnt-overdue">0</span></button>
+          </div>
+
+          <div class="search-wrap" style="flex:1;max-width:280px;min-width:170px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input class="input" id="todo-search" placeholder="搜索标题、条件或备注…" oninput="renderTodo()" />
+          </div>
+        </div>
+
+        <div class="row-inline" style="justify-content:space-between;flex-wrap:wrap">
+          <div class="row-inline">
+            <button class="btn btn-primary btn-sm" onclick="openTaskModal(null)">＋ 新建待办</button>
+            <button class="btn btn-sm" onclick="resetBakeForm(); showPage('bake')">＋ Bake 取样</button>
+          </div>
+          <div class="row-inline">
+            <button class="btn btn-sm" id="tb-edit" disabled onclick="editSelectedTodo()">编辑</button>
+            <button class="btn btn-sm" id="tb-nand" disabled onclick="jumpSelectedNand()">查看 NAND</button>
+            <button class="btn btn-sm" id="tb-archive" disabled title="仅已完成项可归档" onclick="archiveSelectedTodo()">归档</button>
+            <button class="btn btn-sm btn-danger" id="tb-delete" disabled onclick="deleteSelectedTodo()">删除</button>
+          </div>
+        </div>
+
+        <div class="todo-panels">
+          <div class="panel-wrap">
+            <div class="section-bar">
+              <div class="section-title">测试项目 <span class="count-chip" id="todo-test-count">0</span></div>
+            </div>
+            <div class="table-card" style="flex:1">
+              <div class="table-scroll">
+                <table class="grid">
+                  <colgroup>
+                    <col style="width:54px" />
+                    <col style="width:220px" />
+                    <col style="width:120px" />
+                    <col style="width:88px" />
+                    <col style="width:110px" />
+                    <col style="width:110px" />
+                    <col />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th class="c">完成</th>
+                      <th>标题</th>
+                      <th class="r">截止时间</th>
+                      <th>状态</th>
+                      <th>来源</th>
+                      <th>同步</th>
+                      <th>备注</th>
+                    </tr>
+                  </thead>
+                  <tbody id="todo-test-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-wrap">
+            <div class="section-bar">
+              <div class="section-title">个人待办 <span class="count-chip" id="todo-personal-count">0</span></div>
+            </div>
+            <div class="table-card" style="flex:1">
+              <div class="table-scroll">
+                <table class="grid">
+                  <colgroup>
+                    <col style="width:54px" />
+                    <col style="width:260px" />
+                    <col style="width:128px" />
+                    <col style="width:94px" />
+                    <col />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th class="c">完成</th>
+                      <th>标题</th>
+                      <th class="r">截止时间</th>
+                      <th>状态</th>
+                      <th>备注</th>
+                    </tr>
+                  </thead>
+                  <tbody id="todo-personal-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== SETTINGS ==================== -->
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div class="page-head-titles">
+            <div class="page-title-row">
+              <h1 class="page-title">设置</h1>
+            </div>
+            <p class="page-sub">配置统一日志目录、查看最近同步扫描结果与本地持久化路径</p>
+          </div>
+        </div>
+
+        <div class="settings-stack">
+          <div class="card card-pad">
+            <h2 class="settings-card-title">日志同步设置</h2>
+            <div class="form-grid" style="grid-template-columns:108px 1fr">
+              <label class="form-lbl">统一日志目录</label>
+              <div class="row-inline">
+                <input class="input mono grow" id="set-log-root" value="D:\LabLogs\NAND_Sessions" onkeydown="if(event.key==='Enter'){saveSettingsAndCheck()}" />
+                <button class="btn btn-sm" onclick="toast('已唤醒原生文件夹选择器')">浏览…</button>
+                <button class="btn btn-sm" onclick="toast('已在资源管理器打开日志目录')">打开目录</button>
+              </div>
+              <span></span>
+              <div class="row-inline" style="justify-content:space-between;flex-wrap:wrap">
+                <div class="status-line">
+                  <span class="dot dot-green"></span>
+                  <span>目录可以访问 · 打开时检查一次，之后每 30 分钟扫描</span>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="saveSettingsAndCheck()">保存目录并立即检查</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-bar" style="margin-bottom:8px">
+              <h2 class="settings-card-title" style="margin:0">最近检查结果</h2>
+              <span class="mono" style="font-size:11.5px;color:var(--text-muted)" id="set-last-check">上次检查：2026-12-04 02:20</span>
+            </div>
+            <textarea class="textarea mono" rows="6" readonly style="width:100%;background:var(--bg-subtle)">[02:20:04] 扫描统一日志目录 D:\LabLogs\NAND_Sessions（共发现 2 条关联绑定）
+《NAND · Die 85 PE Cycle》：已核对 session100000.dat，当前 ETA 12-04 10:26（保持自动同步）
+《NAND · Die 12 换温测试》：未发现更新的完整检查点，已保留原 ETA 12-04 16:40</textarea>
+          </div>
+
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">
+            <h2 class="settings-card-title" style="margin:0">本地数据与备份</h2>
+            <div class="alert-box alert-muted">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>状态文件损坏时会自动回退到同目录 <code>state.backup.json</code>，并激活顶部告警条提示。</span>
+            </div>
+            <div class="row-inline" style="justify-content:space-between">
+              <span class="mono" id="set-state-path" title="项目文件夹\data\state.json" style="font-size:12px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                数据位置：.\data\state.json
+              </span>
+              <div class="row-inline">
+                <button class="btn btn-sm" onclick="toast('已打开数据目录')">打开数据目录</button>
+                <button class="btn btn-sm" onclick="copyStatePath()">复制路径</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="statusbar">
+      <span id="status-left">上次检查 02:20，扫描正常；已同步 2 项绑定任务</span>
+      <span>快捷键：<span class="kbd">Ctrl+1~5</span> 切页 · <span class="kbd">Ctrl+N</span> 新建待办 · <span class="kbd">F5</span> 刷新</span>
+    </footer>
+  </div>
+</div>
+
+<!-- ==================== MODAL: SAVE TASK ==================== -->
+<div class="modal-backdrop" id="modal-task">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 class="modal-title" id="mt-title">新建待办</h3>
+      <button class="btn btn-sm btn-subtle" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid" style="grid-template-columns:88px 1fr">
+        <label class="form-lbl">标题<span class="req-star">*</span></label>
+        <input class="input" id="mt-name" placeholder="输入待办标题…" />
+
+        <label class="form-lbl">截止时间</label>
+        <div class="row-inline">
+          <input class="input num grow" id="mt-due" type="datetime-local" />
+          <button class="btn btn-sm" type="button" onclick="quickDue(0)">本日</button>
+          <button class="btn btn-sm" type="button" onclick="quickDue(1)">明日</button>
+          <button class="btn btn-sm" type="button" onclick="quickDue(7)">本周</button>
+        </div>
+
+        <label class="form-lbl">备注</label>
+        <textarea class="textarea" id="mt-note" rows="3" placeholder="可选补充说明…"></textarea>
+
+        <label class="form-lbl" id="mt-sync-lbl" style="display:none">自动同步</label>
+        <label id="mt-sync-wrap" style="display:none;align-items:center;gap:8px;font-size:12.5px">
+          <input type="checkbox" id="mt-autosync" />
+          开启日志自动更新截止时间
+        </label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModals()">取消</button>
+      <button class="btn btn-primary" onclick="submitTaskModal()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: ADD RESUME SEGMENT ==================== -->
+<div class="modal-backdrop" id="modal-resume">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 class="modal-title">追加续跑段</h3>
+      <button class="btn btn-sm btn-subtle" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid" style="grid-template-columns:132px 1fr">
+        <label class="form-lbl">续跑日志</label>
+        <div class="row-inline">
+          <input class="input mono grow" id="mr-log" value="D:\LabLogs\session100001_resume.dat" />
+          <button class="btn btn-sm" onclick="toast('已选择续跑日志')">浏览…</button>
+        </div>
+
+        <label class="form-lbl">与前面日志的关系</label>
+        <select class="select" id="mr-rel" onchange="toggleResumeJson()">
+          <option value="Continue" selected>继续原计划（延续 cycle 累计）</option>
+          <option value="NewScript">新脚本段（按剩余次数新 JSON 重算）</option>
+        </select>
+
+        <label class="form-lbl">本段 JSON</label>
+        <div class="row-inline">
+          <input class="input mono grow" id="mr-json" placeholder="选择新脚本 JSON…" disabled />
+          <button class="btn btn-sm" id="mr-json-btn" disabled onclick="toast('已选择新段 JSON')">浏览…</button>
+        </div>
+      </div>
+      <div class="alert-box alert-muted" id="mr-hint">「继续原计划」沿用原计划目标并扣除已完成 cycle，无需另选 JSON。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModals()">取消</button>
+      <button class="btn btn-primary" onclick="closeModals(); toast('已追加续跑段并触发重算')">加入续跑链</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: ETA TO TASK ==================== -->
+<div class="modal-backdrop" id="modal-eta">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 class="modal-title">确认并转待办</h3>
+      <button class="btn btn-sm btn-subtle" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="bake-result-hero" style="padding:10px 12px">
+        <div style="font-size:11.5px;color:var(--text-muted)">绑定预览</div>
+        <div id="me-preview" style="font-weight:600;margin-top:3px">—</div>
+      </div>
+      <div class="form-grid" style="grid-template-columns:88px 1fr">
+        <label class="form-lbl">待办标题</label>
+        <input class="input" id="me-title" />
+        <label class="form-lbl">备注</label>
+        <textarea class="textarea" id="me-note" rows="2" placeholder="例如：取下器件后安排 FBC 复测…"></textarea>
+        <span></span>
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px">
+          <input type="checkbox" id="me-sync" checked />
+          开启自动同步（随最新日志自动更新 ETA）
+        </label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModals()">取消</button>
+      <button class="btn btn-primary" onclick="submitEtaModal()">创建待办</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toast-wrap"></div>
+
+<script>
+const KB = 8.617333262145e-5;
+const BAKE_PRESETS = [
+  { condition: "40°C，1 年", tempC: 125, decimalHours: "3.21", label: "3 小时 13 分钟", minutes: 193 },
+  { condition: "40°C，3 年", tempC: 125, decimalHours: "9.63", label: "9 小时 38 分钟", minutes: 578 },
+  { condition: "30°C，1 年", tempC: 125, decimalHours: "0.94", label: "0 小时 56 分钟", minutes: 56 },
+  { condition: "30°C，3 年", tempC: 125, decimalHours: "2.83", label: "2 小时 50 分钟", minutes: 170 },
+  { condition: "40°C，1 年", tempC: 100, decimalHours: "22.55", label: "22 小时 33 分钟", minutes: 1353 },
+  { condition: "40°C，3 年", tempC: 100, decimalHours: "67.65", label: "67 小时 39 分钟", minutes: 4059 },
+  { condition: "30°C，1 年", tempC: 100, decimalHours: "6.62", label: "6 小时 37 分钟", minutes: 397 },
+  { condition: "30°C，3 年", tempC: 100, decimalHours: "19.87", label: "19 小时 52 分钟", minutes: 1192 }
+];
+
+const now = new Date();
+const addMin = (d, m) => new Date(d.getTime() + m * 60000);
+const fmtInputDT = (d) => {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fmtShortDT = (d) => {
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fmtFullDT = (d) => {
+  const p = n => String(n).padStart(2, '0');
+  const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}（${wk}）`;
+};
+const fmtDur = (sec) => {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h > 0) return `${h} 小时 ${m} 分钟`;
+  if (m > 0) return `${m} 分钟 ${r} 秒`;
+  return `${r} 秒`;
+};
+
+let state = {
+  page: 'overview',
+  todoFilter: 'All',
+  showArchive: false,
+  selectedTodoId: null,
+  editingTaskId: null,
+  editingBakeId: null,
+  bakeMode: 'cum',
+  presetTemp: 125,
+  diagCollapsed: false,
+  selectedSessionIdx: 0,
+  tasks: [
+    { id: 't1', kind: 'Personal', title: '核对 85 号片 VT 复测夹具', due: addMin(now, -95).toISOString(), done: false, archived: false, note: 'A 槽接触电阻偏高' },
+    { id: 't2', kind: 'NandEta', title: 'Die 85 · PE Cycle 取片', due: addMin(now, 145).toISOString(), done: false, archived: false, note: '100/150 轮后接 EPR', autoSync: true, binding: { die: '85', project: 'PE Cycle', lastEventTime: '12-04 02:10:20', sessionKey: 's1' } },
+    { id: 't3', kind: 'Bake', title: 'LOT-26A · 125°C 取样', due: addMin(now, 193).toISOString(), done: false, archived: false, note: '40°C, 1 年预设', bake: { tempC: 125, condition: '40°C，1 年', putIn: fmtInputDT(now), label: '3 小时 13 分钟' } },
+    { id: 't4', kind: 'Personal', title: '整理本周 Cross Temp 异常样本', due: addMin(now, 420).toISOString(), done: false, archived: false, note: '汇总至周报' },
+    { id: 't5', kind: 'NandEta', title: 'Die 12 · 换温前基线扫描', due: addMin(now, -35).toISOString(), done: false, archived: false, note: '待确认 FBC 时长', autoSync: false, pending: '存在未填写单次阶段', binding: { die: '12', project: 'PE Cycle', lastEventTime: '12-04 01:48:02', sessionKey: 's2' } },
+    { id: 't6', kind: 'Personal', title: '补充 100°C 烘箱温度校准记录', due: addMin(now, 1800).toISOString(), done: false, archived: false, note: '' },
+    { id: 't7', kind: 'Personal', title: '归档上月 SPRD 原始曲线', due: addMin(now, -2800).toISOString(), done: true, archived: true, note: '已上传共享盘' }
+  ],
+  sessions: [
+    {
+      key: 's1', file: 'session100000.dat', die: '85', script: 'PE_Cycle_12stages.json', flow: 'PE Cycle',
+      status: '预计结束', obsSec: 7320, spanSec: 7680, lastTime: '02:10:20', etaOffsetMin: 145,
+      stages: [
+        { name: 'program_01', type: '循环', done: 150, target: 150, span: '00:08 ~ 00:42', obsSec: 2040, remSec: 0, status: '已完成', estMin: null, diag: '实测速率 2.18 ms/cycle/block · 6 Blocks 全部达标' },
+        { name: 'erase_01', type: '循环', done: 150, target: 150, span: '00:42 ~ 01:18', obsSec: 2160, remSec: 0, status: '已完成', estMin: null, diag: '实测速率 2.40 ms/cycle/block · 6 Blocks 全部达标' },
+        { name: 'read_01', type: '循环', done: 150, target: 150, span: '01:18 ~ 01:36', obsSec: 1080, remSec: 0, status: '已完成', estMin: null, diag: '实测速率 1.20 ms/cycle/block · 已完成' },
+        { name: 'EPR_01', type: '单次', done: 1, target: 1, span: '01:36 ~ 01:44', obsSec: 480, remSec: 0, status: '已完成', estMin: null, diag: '单次阶段实测耗时 8 分钟，可作为后续 EPR 阶段可比基准' },
+        { name: 'program_02', type: '循环', done: 100, target: 150, span: '01:44 ~ 02:10', obsSec: 1560, remSec: 780, status: '估算中', estMin: null, diag: '检查点 cycle 0 → cycle 100（实测 2.60 ms/cycle/block），预计剩余 13 分钟' },
+        { name: 'erase_02', type: '循环', done: 0, target: 150, span: '—', obsSec: 0, remSec: 2160, status: '未开始', estMin: null, diag: '沿用同 Die erase_01 实测每 Block 速率，预计 36 分钟' },
+        { name: 'read_02', type: '循环', done: 0, target: 150, span: '—', obsSec: 0, remSec: 1080, status: '未开始', estMin: null, diag: '沿用同 Die read_01 实测每 Block 速率，预计 18 分钟' },
+        { name: 'EPR_02', type: '单次', done: 0, target: 1, span: '—', obsSec: 0, remSec: 480, status: '未开始', estMin: null, diag: '沿用本脚本 EPR_01 实测耗时 8 分钟' },
+        { name: 'FBC_final', type: '单次', done: 0, target: 1, span: '—', obsSec: 0, remSec: 4200, status: '未开始', estMin: 70, editable: true, diag: '已参考手填/可比时长 70 分钟计入总 ETA' }
+      ]
+    },
+    {
+      key: 's2', file: 'session120000.dat', die: '12', script: 'PE_Cycle_12stages.json', flow: 'PE Cycle',
+      status: '待填项', obsSec: 1320, spanSec: 1320, lastTime: '01:48:02', etaOffsetMin: null,
+      stages: [
+        { name: 'program_01', type: '循环', done: 30, target: 150, span: '01:26 ~ 01:48', obsSec: 1320, remSec: 5280, status: '估算中', estMin: null, diag: '检查点 cycle 0 → 30，预计剩余 88 分钟' },
+        { name: 'erase_01', type: '循环', done: 0, target: 150, span: '—', obsSec: 0, remSec: null, status: '待确认', estMin: null, diag: '同 Die 尚未出现 erase 实测检查点，且未填写预估时长' },
+        { name: 'FBC_01', type: '单次', done: 0, target: 1, span: '—', obsSec: 0, remSec: null, status: '待确认', estMin: null, editable: true, diag: '单次阶段缺少可比观测，请在「预计(分)」列手填预估分钟数' }
+      ]
+    }
+  ]
+};
+
+function toast(msg) {
+  const wrap = document.getElementById('toast-wrap');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+function showPage(name) {
+  state.page = name;
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === `page-${name}`));
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === name));
+  if (name === 'overview') renderOverview();
+  if (name === 'nand') renderNand();
+  if (name === 'bake') updateBakePreview();
+  if (name === 'todo') renderTodo();
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  applyTheme(cur);
+  try { localStorage.setItem('wb_theme', cur); } catch {}
+}
+
+function applyTheme(theme) {
+  if (theme === 'dark') {
+    document.documentElement.setAttribute('data-theme', 'dark');
+    document.getElementById('theme-label').textContent = '切换浅色模式';
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+    document.getElementById('theme-label').textContent = '切换深色模式';
+  }
+}
+
+function toggleNoticeDemo() {
+  document.getElementById('notice-strip').classList.toggle('open');
+}
+function hideNotice() {
+  document.getElementById('notice-strip').classList.remove('open');
+}
+
+function isSameDay(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function taskStatus(t) {
+  if (t.done) return '已完成';
+  const d = new Date(t.due);
+  if (d.getTime() < Date.now()) return '逾期';
+  if (isSameDay(d, new Date())) return '今日';
+  return '待办';
+}
+
+function matchFilter(t, f) {
+  const d = new Date(t.due).getTime();
+  const n = new Date();
+  const endToday = new Date(n.getFullYear(), n.getMonth(), n.getDate(), 23, 59, 59, 999).getTime();
+  const endWeek = endToday + 6 * 86400000;
+  if (f === 'All') return true;
+  if (f === 'Today') return d <= endToday;
+  if (f === 'Week') return d <= endWeek;
+  if (f === 'Overdue') return !t.done && d < Date.now();
+  return true;
+}
+
+function kindBadge(kind) {
+  if (kind === 'NandEta') return '<span class="pill pill-blue">NAND</span>';
+  if (kind === 'Bake') return '<span class="pill pill-amber">Bake</span>';
+  return '<span class="pill pill-neutral">个人</span>';
+}
+
+function renderCheck(done, id) {
+  return `<span class="chk ${done ? 'checked' : ''}" onclick="event.stopPropagation(); toggleDone('${id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>`;
+}
+
+function updateNavBadge() {
+  const active = state.tasks.filter(t => !t.archived && !t.done);
+  const overdue = active.filter(t => new Date(t.due).getTime() < Date.now()).length;
+  const badge = document.getElementById('nav-todo-badge');
+  if (active.length === 0) {
+    badge.className = 'nav-badge hidden';
+    return;
+  }
+  badge.textContent = overdue > 0 ? overdue : active.length;
+  badge.className = overdue > 0 ? 'nav-badge danger' : 'nav-badge info';
+}
+
+function toggleDone(id) {
+  const t = state.tasks.find(x => x.id === id);
+  if (!t) return;
+  t.done = !t.done;
+  updateNavBadge();
+  renderOverview();
+  renderTodo();
+}
+
+function renderOverview() {
+  updateNavBadge();
+  const wkNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const d0 = new Date();
+  document.getElementById('ov-date-title').textContent = `${wkNames[d0.getDay()]} ${d0.getMonth() + 1} 月 ${d0.getDate()} 日`;
+
+  const active = state.tasks.filter(t => !t.archived && !t.done).sort((a, b) => new Date(a.due) - new Date(b.due));
+  const cToday = active.filter(t => matchFilter(t, 'Today')).length;
+  const cWeek = active.filter(t => matchFilter(t, 'Week')).length;
+  const cOverdue = active.filter(t => matchFilter(t, 'Overdue')).length;
+
+  document.getElementById('kpi-today').textContent = cToday;
+  document.getElementById('kpi-week').textContent = cWeek;
+  document.getElementById('kpi-overdue').textContent = cOverdue;
+  document.getElementById('kpi-overdue-card').className = `kpi-card ${cOverdue > 0 ? 'tone-red' : 'tone-slate'}`;
+
+  document.getElementById('ov-priority-count').textContent = active.length;
+  const pb = document.getElementById('ov-priority-body');
+  if (active.length === 0) {
+    pb.innerHTML = '<tr class="empty-row"><td colspan="4">当前没有未完成待办</td></tr>';
+  } else {
+    pb.innerHTML = active.map(t => {
+      const st = taskStatus(t);
+      const dueD = new Date(t.due);
+      const dueStr = st === '逾期'
+        ? `<span style="color:var(--red);font-weight:650">逾期 · ${fmtShortDT(dueD)}</span>`
+        : st === '今日'
+          ? `<span style="color:var(--accent-text);font-weight:600">今日 ${fmtShortDT(dueD).slice(6)}</span>`
+          : fmtShortDT(dueD);
+      return `<tr ondblclick="openTaskModal('${t.id}')">
+        <td class="c">${renderCheck(t.done, t.id)}</td>
+        <td>${kindBadge(t.kind)}</td>
+        <td><span class="task-title" style="font-weight:550">${t.title}</span>${t.note ? ` <span style="color:var(--text-muted)">· ${t.note}</span>` : ''}</td>
+        <td class="r num">${dueStr}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  const tests = active.filter(t => t.kind === 'NandEta' || t.kind === 'Bake');
+  document.getElementById('ov-test-count').textContent = tests.length;
+  const tb = document.getElementById('ov-test-body');
+  if (tests.length === 0) {
+    tb.innerHTML = '<tr class="empty-row"><td colspan="5">暂无测试提醒</td></tr>';
+  } else {
+    tb.innerHTML = tests.map(t => {
+      const typeCol = t.kind === 'NandEta' ? `NAND / Die ${t.binding.die}` : 'Bake';
+      const cond = t.kind === 'NandEta'
+        ? `最后记录 ${t.binding.lastEventTime}`
+        : `${t.bake.tempC}°C · ${t.bake.condition || t.bake.label}`;
+      const syncPill = t.pending
+        ? `<span class="pill pill-amber">${t.pending}</span>`
+        : t.kind === 'Bake'
+          ? '<span class="pill pill-neutral">Bake 提醒</span>'
+          : (t.autoSync ? '<span class="pill pill-green">自动同步</span>' : '<span class="pill pill-neutral">手动</span>');
+      return `<tr ondblclick="openBindingOrEdit('${t.id}')">
+        <td style="font-weight:600">${typeCol}</td>
+        <td>${t.title}</td>
+        <td class="r num">${fmtShortDT(new Date(t.due))}</td>
+        <td>${cond}</td>
+        <td>${syncPill}</td>
+      </tr>`;
+    }).join('');
+  }
+}
+
+function jumpTodoFilter(f) {
+  setTodoFilter(f);
+  showPage('todo');
+}
+
+/* ==================== NAND LOGIC ==================== */
+function renderNand() {
+  const sb = document.getElementById('nand-sess-body');
+  if (state.sessions.length === 0) {
+    sb.innerHTML = '<tr class="empty-row"><td colspan="6">请点击右上角「选择 session…」导入日志</td></tr>';
+    document.getElementById('nand-sess-title').innerHTML = 'Session 列表 <span class="count-chip">0 项</span>';
+    document.getElementById('nand-stage-body').innerHTML = '<tr class="empty-row"><td colspan="9">暂无阶段数据</td></tr>';
+    document.getElementById('nand-diag-box').textContent = '导入并选中一条 session 后，这里显示计算依据与速率检查点。';
+    return;
+  }
+
+  const etaReady = state.sessions.filter(s => s.etaOffsetMin !== null).length;
+  document.getElementById('nand-sess-title').innerHTML = `Session 列表 <span class="count-chip">共 ${state.sessions.length} 项 · ${etaReady} 项已得出 ETA</span>`;
+
+  sb.innerHTML = state.sessions.map((s, idx) => {
+    const sel = idx === state.selectedSessionIdx ? 'selected' : '';
+    const etaStr = s.etaOffsetMin !== null ? fmtShortDT(addMin(now, s.etaOffsetMin)) : '暂不能估算';
+    const stPill = s.etaOffsetMin !== null
+      ? '<span class="pill pill-green">预计结束</span>'
+      : '<span class="pill pill-amber">含待填项</span>';
+    return `<tr class="${sel}" onclick="selectSession(${idx})">
+      <td class="c num">${idx + 1}</td>
+      <td class="mono">${s.file}</td>
+      <td class="r num">Die ${s.die}</td>
+      <td>${s.script}</td>
+      <td>${stPill}</td>
+      <td class="r num" style="font-weight:600">${etaStr}</td>
+    </tr>`;
+  }).join('');
+
+  const cur = state.sessions[state.selectedSessionIdx] || state.sessions[0];
+  const waitMin = Math.max(0, Number(document.getElementById('nand-wait-min').value || 0));
+  const computedEta = computeSessionEtaMin(cur) + (cur.etaOffsetMin !== null ? waitMin : 0);
+  const hasEta = cur.etaOffsetMin !== null;
+
+  document.getElementById('ns-eta').textContent = hasEta ? fmtShortDT(addMin(now, computedEta)) : '暂不能估算';
+  document.getElementById('ns-eta-sub').textContent = hasEta ? `剩余 ${fmtDur(computedEta * 60)}` : '缺单次/速率未知项';
+  document.getElementById('ns-die').textContent = `Die ${cur.die}`;
+  document.getElementById('ns-flow').textContent = cur.flow;
+  document.getElementById('ns-obs').textContent = fmtDur(cur.obsSec);
+  document.getElementById('ns-span').textContent = `首末跨度 ${fmtDur(cur.spanSec)}`;
+  document.getElementById('ns-last').textContent = cur.lastTime;
+  document.getElementById('ns-file').textContent = cur.file;
+
+  const bound = state.tasks.find(t => t.kind === 'NandEta' && t.binding && t.binding.sessionKey === cur.key && !t.done);
+  const qb = document.getElementById('btn-quick-bind');
+  qb.textContent = bound ? '查看待办' : '一键转待办';
+  qb.disabled = !hasEta && !bound;
+
+  document.getElementById('nand-stage-count').textContent = `${cur.stages.length} 阶段`;
+  document.getElementById('nand-stage-body').innerHTML = cur.stages.map((st, i) => {
+    const pct = st.target > 0 ? Math.min(100, Math.round((st.done / st.target) * 100)) : 0;
+    const fillCls = st.status === '已完成' ? 'done' : (st.status === '待确认' ? 'warn' : '');
+    const stBadge = st.status === '已完成'
+      ? '<span class="pill pill-green">已完成</span>'
+      : st.status === '估算中'
+        ? '<span class="pill pill-blue">估算中</span>'
+        : st.status === '待确认'
+          ? '<span class="pill pill-amber">待确认</span>'
+          : '<span class="pill pill-neutral">未开始</span>';
+    const remTxt = st.remSec === null ? '—' : (st.remSec === 0 ? '0 秒' : fmtDur(st.remSec));
+    const estCell = (st.editable || st.status === '待确认')
+      ? `<input class="est-input" placeholder="可填写" value="${st.estMin ?? ''}" onclick="event.stopPropagation()" onchange="updateStageEst(${i}, this.value)" />`
+      : '—';
+    return `<tr onclick="showStageDiag(${i})">
+      <td class="c num">${i + 1}</td>
+      <td class="mono" style="font-weight:550">${st.name}</td>
+      <td>${st.type}</td>
+      <td class="r">
+        <div class="prog-wrap">
+          <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct}%"></div></div>
+          <span class="num" style="min-width:56px">${st.done} / ${st.target}</span>
+        </div>
+      </td>
+      <td class="num" style="color:var(--text-secondary)">${st.span}</td>
+      <td class="r num">${st.obsSec ? fmtDur(st.obsSec) : '0 秒'}</td>
+      <td class="r num">${remTxt}</td>
+      <td>${stBadge}</td>
+      <td class="r">${estCell}</td>
+    </tr>`;
+  }).join('');
+
+  showStageDiag(0);
+}
+
+function computeSessionEtaMin(s) {
+  let rem = 0;
+  for (const st of s.stages) {
+    if (st.remSec === null && (st.estMin === null || st.estMin === '')) {
+      s.etaOffsetMin = null;
+      return 0;
+    }
+    rem += (st.estMin !== null && st.estMin !== '') ? Number(st.estMin) : Math.round((st.remSec || 0) / 60);
+  }
+  s.etaOffsetMin = rem;
+  return rem;
+}
+
+function updateStageEst(idx, val) {
+  const cur = state.sessions[state.selectedSessionIdx];
+  const n = val.trim() === '' ? null : Math.max(0, Number(val));
+  cur.stages[idx].estMin = Number.isFinite(n) ? n : null;
+  if (cur.stages[idx].estMin !== null) {
+    cur.stages[idx].remSec = cur.stages[idx].estMin * 60;
+    cur.stages[idx].status = '估算中';
+  }
+  computeSessionEtaMin(cur);
+  renderNand();
+  toast('已按手填时长重算 ETA');
+}
+
+function showStageDiag(idx) {
+  const cur = state.sessions[state.selectedSessionIdx];
+  if (!cur || !cur.stages[idx]) return;
+  const st = cur.stages[idx];
+  document.getElementById('nand-diag-box').textContent =
+    `阶段 ${idx + 1}: ${st.name}（${st.type}） · 状态：${st.status}\n` +
+    `进度：${st.done} / ${st.target} · 已观测 ${fmtDur(st.obsSec)} · 观测起止：${st.span}\n` +
+    `计算依据：${st.diag}`;
+}
+
+function selectSession(idx) {
+  state.selectedSessionIdx = idx;
+  renderNand();
+}
+
+function recalcNand(notify) {
+  state.sessions.forEach(s => computeSessionEtaMin(s));
+  renderNand();
+  if (notify) toast('已完成全部 session 并行重算');
+}
+
+function removeSelectedSession() {
+  if (state.sessions.length === 0) return;
+  state.sessions.splice(state.selectedSessionIdx, 1);
+  state.selectedSessionIdx = Math.max(0, state.selectedSessionIdx - 1);
+  renderNand();
+}
+
+function clearSessions() {
+  state.sessions = [];
+  state.selectedSessionIdx = 0;
+  renderNand();
+}
+
+function toggleDiag() {
+  state.diagCollapsed = !state.diagCollapsed;
+  document.getElementById('nand-diag-box').classList.toggle('collapsed', state.diagCollapsed);
+  document.getElementById('btn-toggle-diag').textContent = state.diagCollapsed ? '展开诊断' : '收起诊断';
+}
+
+function quickBindNand() {
+  const cur = state.sessions[state.selectedSessionIdx];
+  if (!cur) return;
+  const exist = state.tasks.find(t => t.kind === 'NandEta' && t.binding && t.binding.sessionKey === cur.key && !t.done);
+  if (exist) {
+    state.selectedTodoId = exist.id;
+    showPage('todo');
+    return;
+  }
+  const etaMin = computeSessionEtaMin(cur) + Math.max(0, Number(document.getElementById('nand-wait-min').value || 0));
+  const t = {
+    id: 't_' + Date.now(),
+    kind: 'NandEta',
+    title: `Die ${cur.die} · ${cur.flow} 取片`,
+    due: addMin(now, etaMin).toISOString(),
+    done: false,
+    archived: false,
+    note: '',
+    autoSync: true,
+    binding: { die: cur.die, project: cur.flow, lastEventTime: `12-04 ${cur.lastTime}`, sessionKey: cur.key }
+  };
+  state.tasks.unshift(t);
+  renderNand();
+  renderOverview();
+  showPage('todo');
+  toast('已转入待办并开启自动同步');
+}
+
+function openEtaModal() {
+  const cur = state.sessions[state.selectedSessionIdx];
+  if (!cur || cur.etaOffsetMin === null) {
+    toast('当前 session 尚有未知项，请先手填预计(分)');
+    return;
+  }
+  const etaMin = computeSessionEtaMin(cur) + Math.max(0, Number(document.getElementById('nand-wait-min').value || 0));
+  document.getElementById('me-preview').textContent = `Die ${cur.die} · 预计结束 ${fmtFullDT(addMin(now, etaMin))}`;
+  document.getElementById('me-title').value = `Die ${cur.die} · ${cur.flow} 取片`;
+  document.getElementById('me-note').value = '';
+  openModal('modal-eta');
+}
+
+function submitEtaModal() {
+  const cur = state.sessions[state.selectedSessionIdx];
+  const etaMin = computeSessionEtaMin(cur) + Math.max(0, Number(document.getElementById('nand-wait-min').value || 0));
+  state.tasks.unshift({
+    id: 't_' + Date.now(),
+    kind: 'NandEta',
+    title: document.getElementById('me-title').value.trim() || `Die ${cur.die} · ${cur.flow}`,
+    due: addMin(now, etaMin).toISOString(),
+    done: false,
+    archived: false,
+    note: document.getElementById('me-note').value.trim(),
+    autoSync: document.getElementById('me-sync').checked,
+    binding: { die: cur.die, project: cur.flow, lastEventTime: `12-04 ${cur.lastTime}`, sessionKey: cur.key }
+  });
+  closeModals();
+  renderNand();
+  renderOverview();
+  toast('已创建 NAND 测试待办');
+}
+
+/* ==================== BAKE LOGIC ==================== */
+function setBakeMode(mode) {
+  state.bakeMode = mode;
+  document.getElementById('tab-bake-cum').classList.toggle('active', mode === 'cum');
+  document.getElementById('tab-bake-preset').classList.toggle('active', mode === 'preset');
+  document.getElementById('bake-panel-cum').style.display = mode === 'cum' ? 'grid' : 'none';
+  document.getElementById('bake-panel-preset').style.display = mode === 'preset' ? 'grid' : 'none';
+  document.getElementById('bake-mode-pill').textContent = mode === 'cum' ? '阿伦尼乌斯等效' : '预设 / 固定时长';
+  updateBakePreview();
+}
+
+function setBakeNow() {
+  document.getElementById('bake-putin').value = fmtInputDT(new Date());
+  updateBakePreview();
+}
+
+function toggleDeduct() {
+  const on = document.getElementById('bake-deduct').checked;
+  ['bake-prev-temp', 'bake-prev-dur', 'bake-prev-unit'].forEach(id => {
+    document.getElementById(id).disabled = !on;
+  });
+}
+
+function selectPresetTemp(t) {
+  state.presetTemp = t;
+  const btns = document.querySelectorAll('#preset-temp-seg .seg-btn');
+  btns[0].classList.toggle('active', t === 125);
+  btns[1].classList.toggle('active', t === 100);
+  btns[2].classList.toggle('active', t === 'custom');
+  populatePresetConditions();
+  updateBakePreview();
+}
+
+function populatePresetConditions() {
+  const sel = document.getElementById('bake-preset-cond');
+  if (state.presetTemp === 'custom') {
+    sel.innerHTML = '<option value="custom">自定义时长</option>';
+    sel.disabled = true;
+    document.getElementById('bake-custom-h').disabled = false;
+    document.getElementById('bake-custom-m').disabled = false;
+  } else {
+    sel.disabled = false;
+    const opts = BAKE_PRESETS.filter(p => p.tempC === state.presetTemp)
+      .map(p => `<option value="${p.condition}">${p.condition}（${p.label}）</option>`);
+    opts.push('<option value="custom">自定义时长…</option>');
+    sel.innerHTML = opts.join('');
+    document.getElementById('bake-custom-h').disabled = true;
+    document.getElementById('bake-custom-m').disabled = true;
+  }
+}
+
+function unitMin(dur, unit) {
+  const f = unit === '分钟' ? 1 : unit === '小时' ? 60 : unit === '天' ? 1440 : 525600;
+  return dur * f;
+}
+
+function eqMinutes(min, fromC, toC, ea) {
+  return min * Math.exp((ea / KB) * (1 / (toC + 273.15) - 1 / (fromC + 273.15)));
+}
+
+function updateBakePreview() {
+  const sample = document.getElementById('bake-sample').value.trim();
+  const putInVal = document.getElementById('bake-putin').value;
+  const putIn = putInVal ? new Date(putInVal) : new Date();
+  let remMin = 0;
+  let valid = true;
+  let detail = '';
+  const track = document.getElementById('bake-ratio-track');
+
+  if (state.bakeMode === 'cum') {
+    const temp = Number(document.getElementById('bake-temp').value);
+    const ea = Number(document.getElementById('bake-ea').value);
+    const tT = Number(document.getElementById('bake-tgt-temp').value);
+    const tD = Number(document.getElementById('bake-tgt-dur').value);
+    const tU = document.getElementById('bake-tgt-unit').value;
+    if (!(temp > -273.15 && ea > 0 && tT > -273.15 && tD > 0)) {
+      valid = false;
+      detail = '请填写有效的温度（>-273.15°C）、活化能 Ea (>0) 与目标时长。';
+      track.style.display = 'none';
+    } else {
+      const totalEq = eqMinutes(unitMin(tD, tU), tT, temp, ea);
+      let credEq = 0;
+      if (document.getElementById('bake-deduct').checked) {
+        const pT = Number(document.getElementById('bake-prev-temp').value);
+        const pD = Number(document.getElementById('bake-prev-dur').value);
+        const pU = document.getElementById('bake-prev-unit').value;
+        if (pT > -273.15 && pD > 0) credEq = eqMinutes(unitMin(pD, pU), pT, temp, ea);
+      }
+      const remEq = Math.max(0, totalEq - credEq);
+      remMin = Math.ceil(remEq);
+      detail = `按 ${temp}°C 折算：目标 ${totalEq.toFixed(1)} 分钟，已扣除 ${credEq.toFixed(1)} 分钟，剩余 ${remEq.toFixed(1)} 分钟`;
+      track.style.display = 'flex';
+      const credPct = totalEq > 0 ? Math.min(100, Math.round((credEq / totalEq) * 100)) : 0;
+      document.getElementById('bake-bar-credited').style.width = `${credPct}%`;
+      document.getElementById('bake-bar-remain').style.width = `${100 - credPct}%`;
+    }
+  } else {
+    track.style.display = 'none';
+    const cond = document.getElementById('bake-preset-cond').value;
+    const isCustom = state.presetTemp === 'custom' || cond === 'custom';
+    document.getElementById('bake-custom-h').disabled = !isCustom;
+    document.getElementById('bake-custom-m').disabled = !isCustom;
+    if (isCustom) {
+      const h = Math.max(0, parseInt(document.getElementById('bake-custom-h').value || '0', 10));
+      const m = Math.max(0, Math.min(59, parseInt(document.getElementById('bake-custom-m').value || '0', 10)));
+      remMin = h * 60 + m;
+      valid = remMin > 0;
+      detail = valid ? `自定义烘烤时长 ${h} 小时 ${m} 分钟` : '请输入大于 0 的自定义烘烤时长。';
+    } else {
+      const p = BAKE_PRESETS.find(x => x.tempC === state.presetTemp && x.condition === cond) || BAKE_PRESETS[0];
+      remMin = p.minutes;
+      detail = `${p.tempC}°C 预设表值 · 工况「${p.condition}」（对照 ${p.decimalHours} h）`;
+    }
+  }
+
+  const due = addMin(putIn, remMin);
+  document.getElementById('bake-due-text').textContent = valid ? fmtFullDT(due) : '参数未就绪';
+  document.getElementById('bake-dur-text').textContent = valid
+    ? (remMin === 0 ? '已达到目标累计量，无需继续烘烤' : `本次需烘烤 ${fmtDur(remMin * 60)}`)
+    : '—';
+  document.getElementById('bake-detail-text').textContent = detail;
+
+  const offHour = valid && remMin > 0 && (due.getDay() === 0 || due.getDay() === 6 || due.getHours() >= 21 || due.getHours() < 8 || (due.getHours() === 8 && due.getMinutes() < 30));
+  document.getElementById('bake-offhours-tip').style.display = offHour ? 'flex' : 'none';
+  document.getElementById('bake-sample-tip').style.display = sample ? 'none' : 'flex';
+  document.getElementById('btn-bake-save').disabled = !(valid && sample.length > 0 && remMin > 0);
+  document.getElementById('btn-bake-save').textContent = state.editingBakeId ? '更新提醒' : '保存提醒';
+}
+
+function saveBakeTask() {
+  const sample = document.getElementById('bake-sample').value.trim();
+  const putIn = new Date(document.getElementById('bake-putin').value || Date.now());
+  let remMin = 193, temp = 125, cond = '';
+  if (state.bakeMode === 'cum') {
+    temp = Number(document.getElementById('bake-temp').value);
+    const ea = Number(document.getElementById('bake-ea').value);
+    const tT = Number(document.getElementById('bake-tgt-temp').value);
+    const tD = Number(document.getElementById('bake-tgt-dur').value);
+    const tU = document.getElementById('bake-tgt-unit').value;
+    let eq = eqMinutes(unitMin(tD, tU), tT, temp, ea);
+    if (document.getElementById('bake-deduct').checked) {
+      eq -= eqMinutes(unitMin(Number(document.getElementById('bake-prev-dur').value), document.getElementById('bake-prev-unit').value), Number(document.getElementById('bake-prev-temp').value), temp, ea);
+    }
+    remMin = Math.max(0, Math.ceil(eq));
+    cond = `${tT}°C × ${tD} ${tU}`;
+  } else {
+    const c = document.getElementById('bake-preset-cond').value;
+    if (state.presetTemp === 'custom' || c === 'custom') {
+      const h = parseInt(document.getElementById('bake-custom-h').value || '0', 10);
+      const m = parseInt(document.getElementById('bake-custom-m').value || '0', 10);
+      remMin = h * 60 + m;
+      temp = state.presetTemp === 'custom' ? '自定义' : state.presetTemp;
+      cond = `${h} 小时 ${m} 分钟`;
+    } else {
+      const p = BAKE_PRESETS.find(x => x.tempC === state.presetTemp && x.condition === c);
+      remMin = p.minutes; temp = p.tempC; cond = p.condition;
+    }
+  }
+  const due = addMin(putIn, remMin).toISOString();
+  state.tasks.unshift({
+    id: 'tb_' + Date.now(), kind: 'Bake', title: `${sample} · ${temp}°C 取样`,
+    due, done: false, archived: false, note: cond,
+    bake: { tempC: temp, condition: cond, label: fmtDur(remMin * 60) }
+  });
+  document.getElementById('bake-result-state').textContent = '提醒已保存';
+  updateNavBadge();
+  renderOverview();
+  toast('Bake 取样提醒已保存至待办');
+}
+
+function resetBakeForm() {
+  state.editingBakeId = null;
+  document.getElementById('bake-sample').value = '';
+  setBakeNow();
+  document.getElementById('bake-result-state').textContent = '预计取样';
+  updateBakePreview();
+}
+
+/* ==================== TODO LOGIC ==================== */
+function setTodoFilter(f) {
+  state.todoFilter = f;
+  document.querySelectorAll('#todo-filter-seg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.filter === f));
+  renderTodo();
+}
+
+function toggleArchiveView() {
+  state.showArchive = !state.showArchive;
+  document.getElementById('todo-archive-banner').style.display = state.showArchive ? 'flex' : 'none';
+  renderTodo();
+}
+
+function renderTodo() {
+  updateNavBadge();
+  const basePool = state.tasks.filter(t => Boolean(t.archived) === state.showArchive);
+  const archCount = state.tasks.filter(t => t.archived).length;
+  document.getElementById('btn-toggle-archive').textContent = state.showArchive ? '返回活动列表' : `查看归档 (${archCount})`;
+
+  document.getElementById('cnt-all').textContent = basePool.length;
+  document.getElementById('cnt-today').textContent = basePool.filter(t => matchFilter(t, 'Today')).length;
+  document.getElementById('cnt-week').textContent = basePool.filter(t => matchFilter(t, 'Week')).length;
+  document.getElementById('cnt-overdue').textContent = basePool.filter(t => matchFilter(t, 'Overdue')).length;
+
+  const q = document.getElementById('todo-search').value.trim().toLowerCase();
+  const list = basePool
+    .filter(t => matchFilter(t, state.todoFilter))
+    .filter(t => !q || (`${t.title} ${t.note || ''}`.toLowerCase().includes(q)))
+    .sort((a, b) => new Date(a.due) - new Date(b.due));
+
+  const tests = list.filter(t => t.kind === 'NandEta' || t.kind === 'Bake');
+  const personals = list.filter(t => t.kind === 'Personal');
+  document.getElementById('todo-test-count').textContent = tests.length;
+  document.getElementById('todo-personal-count').textContent = personals.length;
+
+  const stBadge = (t) => {
+    const s = taskStatus(t);
+    if (s === '已完成') return '<span class="pill pill-neutral">已完成</span>';
+    if (s === '逾期') return '<span class="pill pill-red">逾期</span>';
+    if (s === '今日') return '<span class="pill pill-blue">今日</span>';
+    return '<span class="pill pill-neutral">待办</span>';
+  };
+
+  const tBody = document.getElementById('todo-test-body');
+  tBody.innerHTML = tests.length === 0
+    ? '<tr class="empty-row"><td colspan="7">当前筛选下没有测试项目</td></tr>'
+    : tests.map(t => {
+        const s = taskStatus(t);
+        const sel = state.selectedTodoId === t.id ? 'selected' : '';
+        const doneCls = t.done ? 'done-row' : '';
+        const dueCls = s === '逾期' ? 'color:var(--red);font-weight:650' : (s === '今日' ? 'color:var(--accent-text);font-weight:600' : '');
+        const src = t.kind === 'NandEta' ? 'NAND 计算' : 'Bake 样品';
+        const sync = t.kind === 'NandEta' ? (t.autoSync ? '自动同步' : '手动') : '—';
+        return `<tr class="${sel} ${doneCls}" onclick="selectTodo('${t.id}')" ondblclick="openBindingOrEdit('${t.id}')">
+          <td class="c">${renderCheck(t.done, t.id)}</td>
+          <td class="task-title" style="font-weight:550">${t.title}</td>
+          <td class="r num" style="${dueCls}">${fmtShortDT(new Date(t.due))}</td>
+          <td>${stBadge(t)}</td>
+          <td>${src}</td>
+          <td>${sync}</td>
+          <td style="color:var(--text-secondary)">${t.note || '—'}</td>
+        </tr>`;
+      }).join('');
+
+  const pBody = document.getElementById('todo-personal-body');
+  pBody.innerHTML = personals.length === 0
+    ? '<tr class="empty-row"><td colspan="5">当前筛选下没有个人待办</td></tr>'
+    : personals.map(t => {
+        const s = taskStatus(t);
+        const sel = state.selectedTodoId === t.id ? 'selected' : '';
+        const doneCls = t.done ? 'done-row' : '';
+        const dueCls = s === '逾期' ? 'color:var(--red);font-weight:650' : (s === '今日' ? 'color:var(--accent-text);font-weight:600' : '');
+        return `<tr class="${sel} ${doneCls}" onclick="selectTodo('${t.id}')" ondblclick="openTaskModal('${t.id}')">
+          <td class="c">${renderCheck(t.done, t.id)}</td>
+          <td class="task-title" style="font-weight:550">${t.title}</td>
+          <td class="r num" style="${dueCls}">${fmtShortDT(new Date(t.due))}</td>
+          <td>${stBadge(t)}</td>
+          <td style="color:var(--text-secondary)">${t.note || '—'}</td>
+        </tr>`;
+      }).join('');
+
+  syncTodoToolbar();
+}
+
+function selectTodo(id) {
+  state.selectedTodoId = id;
+  renderTodo();
+}
+
+function syncTodoToolbar() {
+  const t = state.tasks.find(x => x.id === state.selectedTodoId);
+  document.getElementById('tb-edit').disabled = !t;
+  document.getElementById('tb-delete').disabled = !t;
+  document.getElementById('tb-nand').disabled = !(t && t.kind === 'NandEta');
+  const ab = document.getElementById('tb-archive');
+  ab.textContent = state.showArchive ? '取消归档' : '归档';
+  ab.disabled = !(t && (state.showArchive || t.done));
+}
+
+function editSelectedTodo() {
+  if (state.selectedTodoId) openTaskModal(state.selectedTodoId);
+}
+
+function jumpSelectedNand() {
+  const t = state.tasks.find(x => x.id === state.selectedTodoId);
+  if (t && t.binding) {
+    const idx = state.sessions.findIndex(s => s.key === t.binding.sessionKey);
+    if (idx >= 0) state.selectedSessionIdx = idx;
+  }
+  showPage('nand');
+}
+
+function openBindingOrEdit(id) {
+  const t = state.tasks.find(x => x.id === id);
+  if (!t) return;
+  if (t.kind === 'NandEta') {
+    state.selectedTodoId = id;
+    jumpSelectedNand();
+  } else {
+    openTaskModal(id);
+  }
+}
+
+function archiveSelectedTodo() {
+  const t = state.tasks.find(x => x.id === state.selectedTodoId);
+  if (!t) return;
+  t.archived = !state.showArchive;
+  state.selectedTodoId = null;
+  renderTodo();
+  renderOverview();
+  toast(t.archived ? '已归档' : '已恢复至待办列表');
+}
+
+function deleteSelectedTodo() {
+  if (!state.selectedTodoId) return;
+  state.tasks = state.tasks.filter(t => t.id !== state.selectedTodoId);
+  state.selectedTodoId = null;
+  renderTodo();
+  renderOverview();
+  toast('已删除待办');
+}
+
+/* ==================== MODALS & SETTINGS ==================== */
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModals() { document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open')); }
+
+function openTaskModal(id) {
+  state.editingTaskId = id;
+  const t = id ? state.tasks.find(x => x.id === id) : null;
+  document.getElementById('mt-title').textContent = t ? '编辑待办' : '新建待办';
+  document.getElementById('mt-name').value = t ? t.title : '';
+  document.getElementById('mt-due').value = fmtInputDT(t ? new Date(t.due) : addMin(now, 120));
+  document.getElementById('mt-note').value = t ? (t.note || '') : '';
+  const isNand = Boolean(t && t.kind === 'NandEta');
+  document.getElementById('mt-sync-lbl').style.display = isNand ? 'block' : 'none';
+  document.getElementById('mt-sync-wrap').style.display = isNand ? 'inline-flex' : 'none';
+  if (isNand) document.getElementById('mt-autosync').checked = Boolean(t.autoSync);
+  openModal('modal-task');
+}
+
+function quickDue(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  d.setHours(18, 0, 0, 0);
+  document.getElementById('mt-due').value = fmtInputDT(d);
+}
+
+function submitTaskModal() {
+  const title = document.getElementById('mt-name').value.trim();
+  if (!title) { toast('请输入待办标题'); return; }
+  const dueVal = document.getElementById('mt-due').value;
+  const dueIso = (dueVal ? new Date(dueVal) : addMin(now, 60)).toISOString();
+  const note = document.getElementById('mt-note').value.trim();
+  if (state.editingTaskId) {
+    const t = state.tasks.find(x => x.id === state.editingTaskId);
+    t.title = title; t.due = dueIso; t.note = note;
+    if (t.kind === 'NandEta') t.autoSync = document.getElementById('mt-autosync').checked;
+  } else {
+    state.tasks.unshift({ id: 't_' + Date.now(), kind: 'Personal', title, due: dueIso, done: false, archived: false, note });
+  }
+  closeModals();
+  renderOverview();
+  renderTodo();
+  toast('待办已保存');
+}
+
+function toggleResumeJson() {
+  const isNew = document.getElementById('mr-rel').value === 'NewScript';
+  document.getElementById('mr-json').disabled = !isNew;
+  document.getElementById('mr-json-btn').disabled = !isNew;
+  document.getElementById('mr-hint').textContent = isNew
+    ? '「新脚本段」将使用下方新选择的 JSON 按剩余次数重新计算本段之后进度。'
+    : '「继续原计划」沿用原计划目标并扣除已完成 cycle，无需另选 JSON。';
+}
+
+function triggerManualSync() {
+  const p = n => String(n).padStart(2, '0');
+  const d = new Date();
+  const t = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  document.getElementById('status-left').textContent = `上次检查 ${t}，扫描正常；已同步 2 项绑定任务`;
+  document.getElementById('set-last-check').textContent = `上次检查：${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${t}`;
+  toast('已完成日志目录同步检查');
+}
+
+function saveSettingsAndCheck() {
+  triggerManualSync();
+  toast('已保存目录并触发立即检查');
+}
+
+function copyStatePath() {
+  const txt = 'data\\state.json';
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+  toast('已复制数据文件路径');
+}
+
+/* ==================== INIT & SHORTCUTS ==================== */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeModals();
+  if (e.ctrlKey && e.key >= '1' && e.key <= '5') {
+    e.preventDefault();
+    showPage(['overview', 'nand', 'bake', 'todo', 'settings'][Number(e.key) - 1]);
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    openTaskModal(null);
+  }
+  if (e.key === 'F5') {
+    e.preventDefault();
+    if (state.page === 'nand') recalcNand(true); else triggerManualSync();
+  }
+});
+
+(function init() {
+  const params = new URLSearchParams(location.search);
+  let theme = params.get('theme');
+  if (!theme) { try { theme = localStorage.getItem('wb_theme'); } catch {} }
+  applyTheme(theme || 'light');
+
+  const sunSat = new Date(now);
+  sunSat.setDate(now.getDate() + ((6 - now.getDay()) % 7 || 7));
+  sunSat.setHours(18, 0, 0, 0);
+  document.getElementById('bake-putin').value = fmtInputDT(sunSat);
+  populatePresetConditions();
+
+  const hashPage = (location.hash || '').replace('#', '').split('?')[0];
+  renderOverview();
+  renderNand();
+  updateBakePreview();
+  renderTodo();
+  if (['overview', 'nand', 'bake', 'todo', 'settings'].includes(hashPage)) showPage(hashPage);
+})();
+</script>
+</body>
+</html>

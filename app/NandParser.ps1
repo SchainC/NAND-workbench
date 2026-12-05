@@ -81,10 +81,38 @@ function New-WbPlan {
     if ($doc.Contains('root') -and $doc['root'] -is [System.Collections.Specialized.OrderedDictionary]) { $root = $doc['root'] }
     $diag = New-Object System.Collections.ArrayList
     $steps = New-Object System.Collections.ArrayList
+    $commands = New-Object System.Collections.ArrayList
+    $commandStarts = @{}
     $i = 0
     foreach ($key in @($root.Keys)) {
         $v = $root[$key]
-        if (-not ($v -is [System.Collections.Specialized.OrderedDictionary]) -or -not $v.Contains('folder')) { continue }
+        if (-not ($v -is [System.Collections.Specialized.OrderedDictionary])) { continue }
+        $prefix = Get-WbKeyPrefix ([string]$key)
+        if ($prefix -eq 'loop') {
+            $target = [string]$v['goto']
+            $repeat = ConvertTo-WbNumber $v['duplication'] 1
+            if (-not $commandStarts.ContainsKey($target) -or $repeat -lt 1 -or $repeat -ne [math]::Floor($repeat)) { throw "loop $key 的 goto 或 duplication 无效" }
+            $body = @($commands.ToArray() | Select-Object -Skip $commandStarts[$target])
+            if ($commands.Count + ($body.Count + 1) * $repeat -gt 100000) { throw "loop $key 展开后超过 100000 个步骤" }
+            $marker = @{ Key = [string]$key; Value = $v; Prefix = 'loop' }
+            [void]$commands.Add($marker)
+            for ($round = 1; $round -lt $repeat; $round++) {
+                foreach ($command in $body) { [void]$commands.Add($command) }
+                [void]$commands.Add($marker)
+            }
+            continue
+        }
+        if (-not $v.Contains('folder') -and $prefix -notin @('pagerd', 'delay')) { continue }
+        $commandStarts[[string]$key] = $commands.Count
+        [void]$commands.Add(@{ Key = [string]$key; Value = $v; Prefix = $prefix })
+    }
+    $occurrences = @{}
+    foreach ($command in $commands) {
+        $key = $command.Key; $v = $command.Value; $prefix = $command.Prefix
+        if (-not $occurrences.ContainsKey($key)) { $occurrences[$key] = 0 }
+        $occurrences[$key]++
+        $stepKey = [string]$key
+        if ($occurrences[$key] -gt 1) { $stepKey += '@' + $occurrences[$key] }
         $i++
         $blocks = $null
         foreach ($bk in 'specifiedblock', 'block', 'blocks') {
@@ -107,15 +135,21 @@ function New-WbPlan {
         $delay = ConvertTo-WbNumber ($v['delay(ms)']) 0
         $kind = 'Once'
         if ($dup -gt 1) { $kind = 'Cycle' }
+        if ($prefix -in @('pagerd', 'loop')) { $kind = 'Once' }
+        $folder = [string]$v['folder']
+        if (-not $folder) { $folder = [string]$key }
+        $fixedSeconds = $null
+        if ($prefix -eq 'delay') { $fixedSeconds = (ConvertTo-WbNumber $v['interval(s)'] 0) + (ConvertTo-WbNumber $v['interval(ms)'] 0) / 1000.0 }
         [void]$steps.Add(@{
-                Index      = $i; Key = [string]$key; Folder = [string]$v['folder']
+                Index      = $i; Key = $stepKey; LogKey = [string]$key; Folder = $folder
+                FixedSeconds = $fixedSeconds; DoneOnRecord = ($prefix -eq 'loop')
                 Kind       = $kind; Duplication = $dup; DelayMs = $delay
                 LogInterval = (ConvertTo-WbNumber ($v['Loginterval']) $null)
                 Groups     = $groups; GroupCount = $(if ($groups.Count -gt 0) { $groups.Count } else { $null })
-                BlockCount = $blockCount; Prefix = (Get-WbKeyPrefix ([string]$key))
+                BlockCount = $blockCount; Prefix = $prefix
                 Cell       = $(if ($v.Contains('cell')) { [string]$v['cell'] } else { '' })
             })
-        if ($dup -gt 1 -and $groups.Count -eq 0) { [void]$diag.Add("步骤 $key 有循环但未找到块列表，按日志观测到的 Block 数计算组数") }
+        if ($kind -eq 'Cycle' -and $groups.Count -eq 0) { [void]$diag.Add("步骤 $key 有循环但未找到块列表，按日志观测到的 Block 数计算组数") }
     }
     if ($steps.Count -eq 0) { throw "JSON 中未找到任何带 folder 的测试步骤：$full" }
     $title = ''
@@ -157,8 +191,10 @@ function Read-WbSession {
         $lastLine = $text.Substring($lastStart).TrimEnd("`r")
         $lm = [regex]::Match($lastLine, '^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+(.*)$')
         if ($lm.Success) {
-            $rest = $script:WbTagRx.Replace($lm.Groups[3].Value, '').Trim()
-            if ($rest -ne '' -or -not $script:WbTagRx.IsMatch($lm.Groups[3].Value)) { $partial = 1; $scan = $text.Substring(0, $lastStart) }
+            $payload = $lm.Groups[4].Value
+            $rest = $script:WbTagRx.Replace($payload, '').Trim()
+            $plainComplete = $payload -match '^(?:Total:\d+\s+Index:\d+|Progress:\d+(?:\.\d+)?\s+page:\d+-\d+)\s*$'
+            if (-not $plainComplete -and ($rest -ne '' -or -not $script:WbTagRx.IsMatch($payload))) { $partial = 1; $scan = $text.Substring(0, $lastStart) }
         }
     }
 
@@ -178,25 +214,61 @@ function Read-WbSession {
             try { $lastTime = ConvertTo-WbLogTime ($last.Groups[1].Value + '-' + $last.Groups[2].Value) } catch { }
         }
     }
+    $metadata = Read-WbSessionHeader $full
     return @{
         Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
         Length = $length; LastWriteTime = $writeTime
-        Header = $header
-        Script = $(if ($header.Contains('Script')) { [string]$header['Script'] } else { $null })
-        Die = $(if ($header.Contains('Die')) { ([string]$header['Die']).Trim() } else { $null })
+        Header = $metadata.Header
+        Script = $metadata.Script
+        Die = $metadata.Die
         Text = $scan
         FirstEventTime = $firstTime; LastEventTime = $lastTime
         PartialLines = $partial
     }
 }
 
-function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath) {
+# 只读文件头（最多 64KB 或首条日志记录之前），用于添加 session 后快速识别 Die/脚本；不读全文、不参与计算。
+function Read-WbSessionHeader {
+    param([Parameter(Mandatory)][string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
+    $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $buf = New-Object byte[] 65536
+        $n = $fs.Read($buf, 0, $buf.Length)
+        $off = 0
+        if ($n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $off = 3 }
+        # 机台日志多为 GBK/ANSI：严格 UTF-8 解码失败时回退系统默认编码，避免脚本名乱码
+        try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($buf, $off, $n - $off) }
+        catch { $headText = [System.Text.Encoding]::Default.GetString($buf, $off, $n - $off) }
+    } finally { $fs.Dispose() }
+    $first = $script:WbFirstRx.Match($headText)
+    if ($first.Success) { $headText = $headText.Substring(0, $first.Index) }
+    $header = [ordered]@{}
+    foreach ($h in [regex]::Matches($headText, '(?m)^[ \t]*<(\w+)[ \t]*>[ \t]*(.*?)[ \t]*\r?$')) { $header[$h.Groups[1].Value] = $h.Groups[2].Value }
+    return @{
+        Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
+        Header = $header
+        Script = $(if ($header.Contains('Script')) { [string]$header['Script'] } else { $null })
+        Die = $(if ($header.Contains('Die')) { ([string]$header['Die']).Trim() } else { $null })
+    }
+}
+
+function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath, [string]$PlanRoot = '') {
     if (-not $Session.Script) { return $null }
     if ([System.IO.File]::Exists($Session.Script)) { return $Session.Script }
     # 机台上的绝对路径在本机可能无效，只按日志记录的完整文件名匹配本地副本。
     $name = [System.IO.Path]::GetFileName($Session.Script)
     if (-not $name) { return $null }
-    foreach ($dir in @([System.IO.Path]::GetDirectoryName($SelectedPlanPath), $Session.Dir)) {
+    # 优先在设置中指定的 JSON 脚本目录查找（含子目录），其次才是所选 JSON 目录和日志目录
+    if ($PlanRoot -and [System.IO.Directory]::Exists($PlanRoot)) {
+        try {
+            foreach ($file in [System.IO.Directory]::EnumerateFiles($PlanRoot, $name, [System.IO.SearchOption]::AllDirectories)) { return $file }
+        } catch { }
+    }
+    $selectedDir = ''
+    if ($SelectedPlanPath) { try { $selectedDir = [System.IO.Path]::GetDirectoryName($SelectedPlanPath) } catch { } }
+    foreach ($dir in @($selectedDir, $Session.Dir)) {
         if (-not $dir) { continue }
         $candidate = Join-Path $dir $name
         if ([System.IO.File]::Exists($candidate)) { return $candidate }
@@ -264,12 +336,13 @@ using System.Text.RegularExpressions;
 
 public static class WbFastSessionParser
 {
-    private sealed class Step { public string Key, Folder, Kind; }
+    private sealed class Step { public string Key, Folder, Kind; public int Position; }
     private sealed class Alias { public Step Step; public string How; }
     private sealed class Record
     {
         public int Count;
         public string FirstText, LastText, How, Name;
+        public double FirstProgress, LastProgress;
         public readonly Dictionary<string, bool> Blocks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
     }
     private sealed class Block
@@ -313,14 +386,23 @@ public static class WbFastSessionParser
 
     public static Hashtable Parse(string text, IEnumerable steps)
     {
-        var aliases = new Dictionary<string, Alias>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new Dictionary<string, List<Alias>>(StringComparer.OrdinalIgnoreCase);
         var folderOwners = new Dictionary<string, List<Step>>(StringComparer.OrdinalIgnoreCase);
+        int position = 0;
         foreach (object item in steps)
         {
             IDictionary dict = item as IDictionary;
             if (dict == null) continue;
-            var step = new Step { Key = Get(dict, "Key"), Folder = Get(dict, "Folder"), Kind = Get(dict, "Kind") };
-            aliases[step.Key] = new Alias { Step = step, How = "key" };
+            var step = new Step { Key = Get(dict, "Key"), Folder = Get(dict, "Folder"), Kind = Get(dict, "Kind"), Position = position++ };
+            string logKey = Get(dict, "LogKey");
+            if (logKey.Length == 0) logKey = step.Key;
+            List<Alias> candidates;
+            if (!aliases.TryGetValue(logKey, out candidates))
+            {
+                candidates = new List<Alias>();
+                aliases[logKey] = candidates;
+            }
+            candidates.Add(new Alias { Step = step, How = "key" });
             List<Step> owners;
             if (!folderOwners.TryGetValue(step.Folder, out owners))
             {
@@ -330,18 +412,35 @@ public static class WbFastSessionParser
             owners.Add(step);
         }
         foreach (var pair in folderOwners)
-            if (pair.Value.Count == 1) aliases[pair.Key] = new Alias { Step = pair.Value[0], How = "folder" };
+            if (!aliases.ContainsKey(pair.Key))
+            {
+                var candidates = new List<Alias>();
+                string ownerKey = pair.Value[0].Key.Split('@')[0];
+                bool sameCommand = true;
+                foreach (Step owner in pair.Value)
+                    if (owner.Key.Split('@')[0] != ownerKey) sameCommand = false;
+                if (sameCommand)
+                {
+                    foreach (Step owner in pair.Value) candidates.Add(new Alias { Step = owner, How = "folder" });
+                    aliases[pair.Key] = candidates;
+                }
+            }
 
         var records = new Dictionary<string, Record>(StringComparer.OrdinalIgnoreCase);
         var cycles = new Dictionary<string, Cycle>(StringComparer.OrdinalIgnoreCase);
         Match match = EventRx.Match(text ?? "");
+        int cursor = 0;
         while (match.Success)
         {
-            Alias alias;
+            List<Alias> candidates;
             string name = match.Groups[3].Value;
-            if (aliases.TryGetValue(name, out alias))
+            if (aliases.TryGetValue(name, out candidates))
             {
+                Alias alias = candidates[candidates.Count - 1];
+                foreach (Alias candidate in candidates)
+                    if (candidate.Step.Position >= cursor) { alias = candidate; break; }
                 Step step = alias.Step;
+                cursor = step.Position;
                 string timeText = match.Groups[1].Value + "-" + match.Groups[2].Value;
                 Record record;
                 if (!records.TryGetValue(step.Key, out record))
@@ -352,6 +451,13 @@ public static class WbFastSessionParser
                 record.Count++;
                 record.LastText = timeText;
                 string payload = match.Groups[4].Value;
+                Match percent = Regex.Match(payload, @"\bProgress:(\d+(?:\.\d+)?)");
+                if (percent.Success)
+                {
+                    double progress = double.Parse(percent.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (record.FirstProgress == 0) record.FirstProgress = progress;
+                    record.LastProgress = progress;
+                }
                 if (step.Kind == "Cycle")
                 {
                     Match cm = CycleRx.Match(payload);
@@ -430,7 +536,8 @@ public static class WbFastSessionParser
             {
                 { "Count", value.Count }, { "FirstText", value.FirstText }, { "LastText", value.LastText },
                 { "First", LogTime(value.FirstText) }, { "Last", LogTime(value.LastText) },
-                { "Blocks", Keys(value.Blocks) }, { "How", value.How }, { "Name", value.Name }
+                { "Blocks", Keys(value.Blocks) }, { "How", value.How }, { "Name", value.Name },
+                { "FirstProgress", value.FirstProgress }, { "LastProgress", value.LastProgress }
             };
         }
         var cycleOutput = new Hashtable(StringComparer.OrdinalIgnoreCase);

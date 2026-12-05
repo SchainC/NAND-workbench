@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Controls.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Grid.Resources>
+
+  <!-- ==================== 新建 / 编辑待办 ==================== -->
+  <Border x:Name="TaskDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+          BorderThickness="1" CornerRadius="6" Padding="18" Width="520">
+    <StackPanel>
+      <TextBlock x:Name="TaskDialogHeading" Text="新建待办" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
+      <TextBlock Text="标题" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+      <TextBox x:Name="TaskTitleInput" Style="{StaticResource TextBox.Base}"/>
+      <TextBlock x:Name="TaskError" Text="" Style="{StaticResource Text.Error}" Margin="0,4,0,0"/>
+      <TextBlock Text="截止时间（24 小时制）" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="170"/>
+          <ColumnDefinition Width="60"/>
+          <ColumnDefinition Width="62"/>
+          <ColumnDefinition Width="62"/>
+          <ColumnDefinition Width="62"/>
+        </Grid.ColumnDefinitions>
+        <DatePicker x:Name="TaskDueDate" Grid.Column="0" Style="{StaticResource DatePicker.Base}" Margin="0,0,6,0"/>
+        <TextBox x:Name="TaskDueTime" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="18:00" Margin="0,0,8,0"/>
+        <Button x:Name="TaskQuickToday" Grid.Column="2" Content="本日" Style="{StaticResource Button.Base}" Height="30" MinWidth="54" Margin="0,0,4,0"/>
+        <Button x:Name="TaskQuickTomorrow" Grid.Column="3" Content="明日" Style="{StaticResource Button.Base}" Height="30" MinWidth="54" Margin="0,0,4,0"/>
+        <Button x:Name="TaskQuickWeek" Grid.Column="4" Content="本周" Style="{StaticResource Button.Base}" Height="30" MinWidth="54"/>
+      </Grid>
+      <TextBlock Text="备注" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <TextBox x:Name="TaskNotesInput" Style="{StaticResource TextBox.Multiline}" Height="82"/>
+      <CheckBox x:Name="TaskAutoSync" Content="有新 session 时自动更新截止时间" Style="{StaticResource CheckBox.Base}" Margin="0,10,0,0"/>
+      <TextBlock x:Name="TaskSyncHint" Text="手工改动截止时间后，可重新勾选上方选项保持自动同步。"
+                 Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <Button x:Name="TaskCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,6,0"/>
+        <Button x:Name="TaskOk" Content="确定" Style="{StaticResource Button.Primary}" MinWidth="76"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+
+  <!-- ==================== 追加续跑段 ==================== -->
+  <Border x:Name="ResumeDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+          BorderThickness="1" CornerRadius="6" Padding="18" Width="640">
+    <StackPanel>
+      <TextBlock Text="追加续跑段" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
+      <TextBlock Text="session 文件" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="80"/>
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="ResumeSessionText" Grid.Column="0" Style="{StaticResource TextBox.Base}" IsReadOnly="True" Margin="0,0,6,0"/>
+        <Button x:Name="ResumeSessionBrowse" Grid.Column="1" Content="浏览…" Style="{StaticResource Button.Base}"/>
+      </Grid>
+      <TextBlock Text="本段 JSON（选择 session 后自动查找）" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="80"/>
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="ResumeJsonText" Grid.Column="0" Style="{StaticResource TextBox.Base}" IsReadOnly="True" Margin="0,0,6,0"/>
+        <Button x:Name="ResumeJsonBrowse" Grid.Column="1" Content="浏览…" Style="{StaticResource Button.Base}"/>
+      </Grid>
+      <TextBlock Text="与前面日志的关系" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <ComboBox x:Name="ResumeRelation" Style="{StaticResource ComboBox.Base}">
+        <ComboBoxItem Content="继续原计划（cycle 延续累计）"/>
+        <ComboBoxItem Content="新脚本段（使用本段 JSON 目标）"/>
+      </ComboBox>
+      <TextBlock x:Name="ResumeError" Text="" Style="{StaticResource Text.Error}" Margin="0,4,0,0"/>
+      <TextBlock Text="自动匹配续跑脚本。同一 JSON 累计原计划进度，续跑 JSON 使用本段目标并保留前段记录。"
+                 Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <Button x:Name="ResumeCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,6,0"/>
+        <Button x:Name="ResumeOk" Content="追加" Style="{StaticResource Button.Primary}" MinWidth="76"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+
+  <!-- ==================== ETA 转待办选项 ==================== -->
+  <Border x:Name="EtaDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+          BorderThickness="1" CornerRadius="6" Padding="18" Width="560">
+    <StackPanel>
+      <TextBlock Text="确认并转待办" Style="{StaticResource Text.H2}" Margin="0,0,0,12"/>
+      <TextBlock Text="标题" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+      <TextBox x:Name="EtaTitleInput" Style="{StaticResource TextBox.Base}"/>
+      <Border Style="{StaticResource Card.Subtle}" Padding="10,7" Margin="0,10,0,6">
+        <TextBlock x:Name="EtaInfo" Text="" Style="{StaticResource Text.Mono}" FontSize="11" TextWrapping="Wrap"/>
+      </Border>
+      <TextBlock Text="备注（可选）" Style="{StaticResource Text.Caption}" Margin="0,4,0,4"/>
+      <TextBox x:Name="EtaNotesInput" Style="{StaticResource TextBox.Multiline}" Height="76"/>
+      <CheckBox x:Name="EtaAutoSync" Content="每 30 分钟检查日志，能重算时自动更新截止时间"
+                Style="{StaticResource CheckBox.Base}" Margin="0,10,0,0" IsChecked="True"/>
+      <TextBlock x:Name="EtaError" Text="" Style="{StaticResource Text.Error}" Margin="0,4,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <Button x:Name="EtaCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,6,0"/>
+        <Button x:Name="EtaOk" Content="创建" Style="{StaticResource Button.Primary}" MinWidth="76"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Grid>

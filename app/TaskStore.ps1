@@ -1,15 +1,17 @@
 ﻿# TaskStore.ps1：工作台本地状态（待办、提醒记录、同步设置）的读写与查询。
-# 状态目录默认 %LOCALAPPDATA%\PersonalWorkbench，可用环境变量 PERSONAL_WORKBENCH_STATE_DIR 覆盖（测试用）。
+# 状态目录默认工作项目文件夹下的 data 子目录，可用环境变量 PERSONAL_WORKBENCH_STATE_DIR 覆盖（测试用）。
+
+$script:WbProjectRoot = Split-Path -Parent $PSScriptRoot
 
 function Get-WbStateDir {
     if ($env:PERSONAL_WORKBENCH_STATE_DIR) { return $env:PERSONAL_WORKBENCH_STATE_DIR }
-    return (Join-Path $env:LOCALAPPDATA 'PersonalWorkbench')
+    return (Join-Path $script:WbProjectRoot 'data')
 }
 
 function New-WbState {
     return @{
         schemaVersion = 1
-        settings      = @{ logRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null }
+        settings      = @{ logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null }
         tasks         = @()
         shown         = @{}
         lastSync      = $null
