@@ -21,7 +21,11 @@ $script:StateDir = $null
 $script:Window = $null
 $script:AppIcon = $null
 $script:AppIconPath = $null
-$script:NativeIcons = @()
+$script:NativeIconHandles = @()
+$script:LoadedModules = @{ TaskStore = $true }
+$script:LazyModules = @()
+$script:PagesLoaded = @{ Overview = $true }
+$script:PresetsLoaded = $false
 $script:Mutex = $null
 $script:Closed = $false
 $script:ContentRendered = $false
@@ -57,6 +61,13 @@ function Write-Diag([string]$Text) {
     } catch { }
 }
 
+# 与 NandTiming.ps1 的 Format-WbTime 默认格式（MM-dd HH:mm）保持一致；
+# 总览页在未加载 NandTiming 的情况下也能格式化绑定的最后记录时间。
+function Format-WbTimeShort([datetime]$T) {
+    if ($null -eq $T) { return '—' }
+    return $T.ToString('MM-dd HH:mm')
+}
+
 function Save-State {
     try { Save-WbState $script:StateDir $script:State }
     catch {
@@ -68,55 +79,59 @@ function Save-State {
 function Initialize-AppShellIdentity {
     try {
         if (-not ('WbShellNative' -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class WbShellNative {
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")]
-    public static extern int GetSystemMetrics(int nIndex);
-}
-'@ -ErrorAction Stop
+            # 用 Reflection.Emit 直接生成 P/Invoke 类型，避免 Add-Type 调用 csc.exe 编译（启动期节省约 80ms）。
+            $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly((New-Object System.Reflection.AssemblyName('WbShellNativeAsm')), [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+            $mod = $asm.DefineDynamicModule('WbShellNativeMod')
+            $tb = $mod.DefineType('WbShellNative', [System.Reflection.TypeAttributes]::Public)
+            $mattrs = [System.Reflection.MethodAttributes]::Public -bor [System.Reflection.MethodAttributes]::Static -bor [System.Reflection.MethodAttributes]::PinvokeImpl
+            $cc = [System.Reflection.CallingConventions]::Standard
+            $winapi = [System.Runtime.InteropServices.CallingConvention]::Winapi
+            $unicode = [System.Runtime.InteropServices.CharSet]::Unicode
+            $auto = [System.Runtime.InteropServices.CharSet]::Auto
+            [void]$tb.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll', $mattrs, $cc, [int], [System.Type[]]@([string]), $winapi, $unicode)
+            [void]$tb.DefinePInvokeMethod('SendMessage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [int], [IntPtr], [IntPtr]), $winapi, $auto)
+            [void]$tb.DefinePInvokeMethod('GetSystemMetrics', 'user32.dll', $mattrs, $cc, [int], [System.Type[]]@([int]), $winapi, $auto)
+            [void]$tb.DefinePInvokeMethod('LoadImage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [string], [uint32], [int], [int], [uint32]), $winapi, $unicode)
+            [void]$tb.DefinePInvokeMethod('DestroyIcon', 'user32.dll', $mattrs, $cc, [bool], [System.Type[]]@([IntPtr]), $winapi, $auto)
+            [void]$tb.CreateType()
         }
         [void][WbShellNative]::SetCurrentProcessExplicitAppUserModelID('PersonalWorkbench.App')
     } catch { Write-Diag ('AppUserModelID 跳过：' + $_.Exception.Message) }
 }
 function Initialize-AppIcon {
+    # 只记录图标路径；不在启动前解码 .ico，改由窗口 SourceInitialized 时用 LoadImage 直接取句柄。
     try {
         $p = Join-Path $script:WpfDir 'app.ico'
-        if (-not [System.IO.File]::Exists($p)) { return }
-        $script:AppIconPath = $p
-        $bytes = [System.IO.File]::ReadAllBytes($p)
-        $ms = New-Object System.IO.MemoryStream(, $bytes)
-        try {
-            $dec = New-Object System.Windows.Media.Imaging.IconBitmapDecoder($ms, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
-            $best = $dec.Frames | Sort-Object PixelWidth -Descending | Select-Object -First 1
-            if ($best) { $best.Freeze(); $script:AppIcon = $best }
-        } finally { $ms.Dispose() }
+        if ([System.IO.File]::Exists($p)) { $script:AppIconPath = $p }
     } catch { Write-Diag ('加载应用图标失败：' + $_.Exception.Message) }
+}
+function Set-WindowNativeIcon($Win) {
+    try {
+        if (-not $script:AppIconPath -or -not ('WbShellNative' -as [type])) { return }
+        $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($Win)).Handle
+        if ($hwnd -eq [IntPtr]::Zero) { return }
+        $smW = [Math]::Max(16, [WbShellNative]::GetSystemMetrics(49))
+        $lgW = [Math]::Max(32, [WbShellNative]::GetSystemMetrics(11))
+        $hSmall = [WbShellNative]::LoadImage([IntPtr]::Zero, $script:AppIconPath, 1, $smW, $smW, 0x0010)
+        $hLarge = [WbShellNative]::LoadImage([IntPtr]::Zero, $script:AppIconPath, 1, $lgW, $lgW, 0x0010)
+        if ($hSmall -ne [IntPtr]::Zero) { [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]::Zero, $hSmall); $script:NativeIconHandles += $hSmall }
+        if ($hLarge -ne [IntPtr]::Zero) {
+            [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]1, $hLarge); $script:NativeIconHandles += $hLarge
+            if (-not $script:AppIcon) {
+                try {
+                    $bmp = [System.Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($hLarge, [System.Windows.Int32Rect]::Empty, [System.Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+                    $bmp.Freeze(); $script:AppIcon = $bmp
+                } catch { }
+            }
+        }
+        if ($script:AppIcon) { try { $Win.Icon = $script:AppIcon } catch { } }
+    } catch { Write-Diag ('设置窗口句柄图标失败：' + $_.Exception.Message) }
 }
 function Apply-WindowIcon($Win) {
     if ($null -eq $Win) { return }
     if ($script:AppIcon) { try { $Win.Icon = $script:AppIcon } catch { } }
     if (-not $script:AppIconPath) { return }
-    $Win.Add_SourceInitialized({
-            param($s, $e)
-            try {
-                if (-not $script:AppIconPath -or -not ('WbShellNative' -as [type])) { return }
-                $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($s)).Handle
-                if ($hwnd -eq [IntPtr]::Zero) { return }
-                $smW = [Math]::Max(16, [WbShellNative]::GetSystemMetrics(49))
-                $lgW = [Math]::Max(32, [WbShellNative]::GetSystemMetrics(11))
-                $icSmall = New-Object System.Drawing.Icon($script:AppIconPath, $smW, $smW)
-                $icLarge = New-Object System.Drawing.Icon($script:AppIconPath, $lgW, $lgW)
-                $script:NativeIcons += @($icSmall, $icLarge)
-                [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]0, $icSmall.Handle)
-                [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]1, $icLarge.Handle)
-            } catch { Write-Diag ('设置窗口句柄图标失败：' + $_.Exception.Message) }
-        })
+    $Win.Add_SourceInitialized({ param($s, $e) Set-WindowNativeIcon $s })
 }
 
 function Get-Brush([string]$Key) {
@@ -161,6 +176,28 @@ function Get-SavedTheme {
     return 'Light'
 }
 
+function Ensure-ModuleLoaded([string[]]$Names) {
+    foreach ($name in @($Names)) {
+        if ($script:LoadedModules[$name]) { continue }
+        # 通过在模块作用域内执行文件，再把导出函数注册到全局，保留文件自身的 $script: 状态，
+        # 同时让脚本作用域与事件处理器都能按名字调用（函数内 dot-source 会随函数作用域销毁）。
+        $path = Join-Path $script:AppDir ($name + '.ps1')
+        $content = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        $module = New-Module -Name ('WbLazy_' + $name) -ScriptBlock ([scriptblock]::Create($content))
+        foreach ($k in @($module.ExportedFunctions.Keys)) {
+            Set-Item -Path ('function:global:' + $k) -Value $module.ExportedFunctions[$k].ScriptBlock -Force
+        }
+        $script:LazyModules += $module
+        $script:LoadedModules[$name] = $true
+    }
+}
+function Ensure-BakePresetsLoaded {
+    if ($script:PresetsLoaded) { return }
+    Ensure-ModuleLoaded @('NandParser', 'BakeTiming')
+    $script:Presets = Import-BakePresets (Join-Path $script:AppDir 'BakePresets.json')
+    $script:PresetsLoaded = $true
+}
+
 function Apply-Theme([string]$Name) {
     if ($Name -notin @('Light', 'Dark')) { $Name = 'Light' }
     $dict = $script:Window.Resources['Theme.' + $Name]
@@ -177,9 +214,11 @@ function Switch-Theme {
     $next = $(if ($script:Theme -eq 'Light') { 'Dark' } else { 'Light' })
     Apply-Theme $next
     Save-ThemePreference
-    Update-Overview; Update-Todo; Update-Settings
-    if ($script:Nand.Timing) { Update-NandView }
-    Update-Bake
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+    if ($script:PagesLoaded['Settings']) { Update-Settings }
+    if ($script:PagesLoaded['Nand'] -and $script:Nand.Timing) { Update-NandView }
+    if ($script:PagesLoaded['Bake']) { Update-Bake }
 }
 function Toggle-Maximize {
     try {
@@ -215,15 +254,21 @@ function Get-PlanStatusText($T) {
 function New-Row([hashtable]$Values) { return [pscustomobject]$Values }
 function Set-GridItems($Grid, $Rows) {
     $oc = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
-    foreach ($r in @($Rows)) { if ($null -ne $r) { [void]$oc.Add($r) } }
+    if ($null -ne $Rows) {
+        foreach ($r in $Rows) { if ($null -ne $r) { [void]$oc.Add($r) } }
+    }
     $Grid.ItemsSource = $oc
 }
 function Get-SelectedTask($Grid) {
     if ($Grid -and $Grid.SelectedItem -and $Grid.SelectedItem.PSObject.Properties['Task']) { return $Grid.SelectedItem.Task }
     return $null
 }
-function Get-TodoRowCount { return (($script:Ui.TodoTestGrid.Items.Count) + ($script:Ui.TodoPersonalGrid.Items.Count)) }
+function Get-TodoRowCount {
+    if (-not $script:PagesLoaded['Todo']) { return 0 }
+    return (($script:Ui.TodoTestGrid.Items.Count) + ($script:Ui.TodoPersonalGrid.Items.Count))
+}
 function Get-SelectedTodo {
+    if (-not $script:PagesLoaded['Todo']) { return $null }
     foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
         if ($g -and $g.SelectedItem -and $g.SelectedItem.PSObject.Properties['Task']) { return $g.SelectedItem.Task }
     }
@@ -232,6 +277,7 @@ function Get-SelectedTodo {
 
 function Show-Page([string]$Name) {
     if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings')) { return }
+    Ensure-PageLoaded $Name
     $script:CurrentPage = $Name
     $script:Navigating = $true
     try {
@@ -267,8 +313,8 @@ function Update-StatusBar {
     Set-DynamicForeground $script:Ui.StatusText $colorKey
 }
 
-function Update-NavBadge {
-    $v = Get-WbTaskViews $script:State ([datetimeoffset]::Now)
+function Update-NavBadge($Views = $null) {
+    $v = $(if ($null -ne $Views) { $Views } else { Get-WbTaskViews $script:State ([datetimeoffset]::Now) })
     $count = @($v.Active).Count
     if ($count -gt 0) {
         $script:Ui.NavTodoBadge.Visibility = 'Visible'
@@ -300,25 +346,25 @@ function Update-Overview {
     Set-DynamicForeground $script:Ui.KpiOverdue $(if ($v.Counts.Overdue -gt 0) { 'Brush.Red' } else { 'Brush.Text' })
     $script:Ui.KpiOverdueBar.Background = $(if ($v.Counts.Overdue -gt 0) { Get-Brush 'Brush.Red' } else { Get-Brush 'Brush.TextMuted' })
 
-    $rows = @()
+    $rows = New-Object System.Collections.Generic.List[object]
     foreach ($t in $v.Active) {
         $b = Get-WbBucket $t $now
         if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $t); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
         elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $t).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
         else { $st = Get-DueText $t; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
         $kind = $(if ($t.kind -eq 'Bake') { 'Bake' } elseif ($t.kind -eq 'NandEta') { 'NAND' } else { '个人' })
-        $rows += (New-Row @{ Done = [bool]$t.done; Kind = $kind; Title = [string]$t.title; Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $t })
+        $rows.Add((New-Row @{ Done = [bool]$t.done; Kind = $kind; Title = [string]$t.title; Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $t }))
     }
     Set-GridItems $script:Ui.OverviewGrid $rows
     $script:Ui.OverviewEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
 
-    $rows = @()
+    $rows = New-Object System.Collections.Generic.List[object]
     $tests = @($script:State.tasks | Where-Object { -not $_.done -and -not $_.archived -and (Get-TodoCategory $_) -eq 'Test' } | Sort-Object { Get-WbTaskDue $_ })
     foreach ($t in $tests) {
         if ($t.kind -eq 'Bake' -or -not $t.binding) {
             $condition = $(if ($t.bake) { "$($t.bake.tempC)°C · $($t.bake.condition) · $($t.bake.label)" } else { [string]$t.source })
             $sync = [string]$t.source; $brush = Get-Brush 'Brush.TextMuted'
-            $rows += (New-Row @{ Kind = 'Bake'; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $condition; Sync = $sync; SyncBrush = $brush; Task = $t })
+            $rows.Add((New-Row @{ Kind = 'Bake'; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $condition; Sync = $sync; SyncBrush = $brush; Task = $t }))
             continue
         }
         $b = $t.binding
@@ -329,25 +375,27 @@ function Update-Overview {
         elseif ($b.pending -eq 'missing') { $pending = '日志文件不存在' }
         $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' })
         $lastText = '—'
-        if ($b.lastEventTime) { try { $lastText = Format-WbTime ([datetime]::Parse([string]$b.lastEventTime)) } catch { } }
+        if ($b.lastEventTime) { try { $lastText = Format-WbTimeShort ([datetime]::Parse([string]$b.lastEventTime)) } catch { } }
         $sync = (($syncText, $pending | Where-Object { $_ }) -join ' · ')
         $brush = $(if ($pending) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
-        $rows += (New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t })
+        $rows.Add((New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t }))
     }
     Set-GridItems $script:Ui.OverviewTestGrid $rows
     $script:Ui.OverviewTestEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
-    Update-NavBadge
+    Update-NavBadge $v
     Update-StatusBar
 }
 
 # ------------------------------ 待办 ------------------------------
 function Set-TodoFilter([string]$F) {
+    Ensure-PageLoaded 'Todo'
     $script:Filter = $F
     $script:ShowArchive = $false
     Update-Todo
 }
 function Select-TodoRow($Task) {
     if ($null -eq $Task) { return }
+    Ensure-PageLoaded 'Todo'
     $g = $script:Ui.TodoTestGrid
     if ((Get-TodoCategory $Task) -eq 'Personal') { $g = $script:Ui.TodoPersonalGrid }
     foreach ($row in @($g.Items)) {
@@ -359,6 +407,7 @@ function Select-TodoRow($Task) {
     }
 }
 function Update-Todo {
+    if (-not $script:PagesLoaded['Todo']) { return }
     $selected = Get-SelectedTodo
     $now = [datetimeoffset]::Now
     $v = Get-WbTaskViews $script:State $now
@@ -377,7 +426,7 @@ function Update-Todo {
     if ($q) {
         $list = @($list | Where-Object { ([string]$_.title).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 -or ([string]$_.notes).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 })
     }
-    $rows = @{ Test = @(); Personal = @() }
+    $rows = @{ Test = (New-Object System.Collections.Generic.List[object]); Personal = (New-Object System.Collections.Generic.List[object]) }
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
         $b = Get-WbBucket $t $now
@@ -391,7 +440,7 @@ function Update-Todo {
         } else {
             @{ Done = [bool]$t.done; Title = [string]$t.title; Due = (Get-DueText $t); State = $st; StateBrush = $stateBrush; Notes = [string]$t.notes; Task = $t }
         }
-        $rows[$category] += (New-Row $values)
+        $rows[$category].Add((New-Row $values))
     }
     $script:UpdatingGrid = $true
     try {
@@ -421,6 +470,7 @@ function Update-Todo {
     Update-StatusBar
 }
 function Update-TodoActions {
+    if (-not $script:PagesLoaded['Todo']) { return }
     $t = Get-SelectedTodo
     $script:Ui.TodoEdit.IsEnabled = ($null -ne $t)
     $script:Ui.TodoDelete.IsEnabled = ($null -ne $t)
@@ -735,7 +785,7 @@ function Save-Task($Task) {
         $Task.title = $r.Title; $Task.notes = $r.Notes; $Task.due = $r.Due.ToString('o')
         if ($bound) { $Task.autoSync = [bool]$r.AutoSync }
         Save-State
-        Update-Todo
+        if ($script:PagesLoaded['Todo']) { Update-Todo }
     }
     Update-Overview
 }
@@ -743,6 +793,7 @@ function Save-Task($Task) {
 # ------------------------------ Bake 取样 ------------------------------
 function Set-BakeMode([string]$Mode) {
     if ($Mode -notin @('Stage', 'Fixed')) { $Mode = 'Stage' }
+    Ensure-PageLoaded 'Bake'
     $script:Bake.Mode = $Mode
     $script:Ui.BakeStagePanel.Visibility = $(if ($Mode -eq 'Stage') { 'Visible' } else { 'Collapsed' })
     $script:Ui.BakeFixedPanel.Visibility = $(if ($Mode -eq 'Fixed') { 'Visible' } else { 'Collapsed' })
@@ -751,6 +802,7 @@ function Set-BakeMode([string]$Mode) {
     Update-Bake
 }
 function Update-Bake {
+    if (-not $script:PagesLoaded['Bake']) { return }
     $b = $script:Bake
     if (-not $b -or $b.Loading) { return }
     $u = $script:Ui
@@ -811,6 +863,7 @@ function Update-Bake {
     }
 }
 function Load-Bake($Task) {
+    Ensure-PageLoaded 'Bake'
     $b = $script:Bake; $u = $script:Ui
     $b.Loading = $true; $b.Task = $Task
     $u.BakeSave.Content = $(if ($Task) { '更新提醒' } else { '保存提醒' })
@@ -860,7 +913,7 @@ function Save-BakeReminder($Task, $Bake, [datetimeoffset]$Due) {
         return $null
     }
     if ($Due -le [datetimeoffset]::Now) { [void][System.Windows.MessageBox]::Show('取样时间已过，该待办已列入逾期。', '个人工作台') }
-    if ($isNew) { Set-TodoFilter 'All'; Select-TodoRow $t } else { Update-Todo }
+    if ($isNew) { Set-TodoFilter 'All'; Select-TodoRow $t } elseif ($script:PagesLoaded['Todo']) { Update-Todo }
     Update-Overview
     if ($isNew) { return $t }
     return $Task
@@ -970,6 +1023,7 @@ function Get-BindableTimings {
     return $list
 }
 function Update-NandBindActions($Timing = $script:Nand.Timing) {
+    if (-not $script:PagesLoaded['Nand']) { return }
     $u = $script:Ui
     $u.NandBind.Content = '一键转待办'
     $u.NandBind.IsEnabled = [bool](@(Get-BindableTimings).Count -gt 0)
@@ -1068,6 +1122,7 @@ function Select-NandResult {
     }
 }
 function Update-NandResultSummary {
+    if (-not $script:PagesLoaded['Nand']) { return }
     $u = $script:Ui; $t = $script:Nand.Timing
     if (-not $t) {
         $u.NandEta.Text = '—'; $u.NandDie.Text = '—'; $u.NandObserved.Text = '—'; $u.NandTotal.Text = '—'; $u.NandLast.Text = '—'
@@ -1094,6 +1149,7 @@ function Update-NandResultSummary {
     $u.NandLastSub.Text = [string]$t.LatestSessionName
 }
 function Update-NandView {
+    if (-not $script:PagesLoaded['Nand']) { return }
     $t = $script:Nand.Timing
     if ($null -eq $t) { return }
     $u = $script:Ui
@@ -1216,6 +1272,7 @@ function Get-NandInputSnapshot {
     return @{ Json = $json; External = $ext; Groups = $groups; PlanRoot = [string]$script:State.settings.planRoot }
 }
 function Start-NandRecalc {
+    Ensure-PageLoaded 'Nand'
     $n = $script:Nand
     try { $snap = Get-NandInputSnapshot } catch {
         $script:Ui.NandDetail.Text = $_.Exception.Message
@@ -1291,6 +1348,7 @@ function Complete-NandRecalcIfReady {
     Update-StatusBar
 }
 function Invoke-NandRecalcSync {
+    Ensure-PageLoaded 'Nand'
     $snap = Get-NandInputSnapshot
     $nowIso = [datetime]::Now.ToString('o')
     $results = @()
@@ -1400,6 +1458,7 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
     Show-BoundTodo $saved[0]
 }
 function Open-Binding($Task) {
+    Ensure-PageLoaded 'Nand'
     $b = $Task.binding
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
     $script:Nand.Segments = @(); $script:Nand.Timing = $null; $script:Nand.Results = @(); $script:Nand.Estimates = @{}
@@ -1423,6 +1482,7 @@ function New-NandSegment([string]$Path, [string]$Relation, [string]$Json, [strin
     return $seg
 }
 function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [string]$ChainId = '', [switch]$RefreshJson) {
+    Ensure-PageLoaded 'Nand'
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
     foreach ($p in $Paths) {
         $id = $(if ($ChainId) { $ChainId } else { [guid]::NewGuid().ToString('N') })
@@ -1449,6 +1509,7 @@ function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [s
 
 # ------------------------------ 设置与同步 ------------------------------
 function Update-Settings {
+    if (-not $script:PagesLoaded['Settings']) { return }
     $u = $script:Ui
     $u.SettingsRoot.Text = [string]$script:State.settings.logRoot
     $u.SettingsPlanRoot.Text = [string]$script:State.settings.planRoot
@@ -1498,6 +1559,7 @@ function Save-SettingsPlanRoot {
 function Initialize-Settings {
     $u = $script:Ui
     $u.SettingsBrowse.Add_Click({
+            Add-Type -AssemblyName System.Windows.Forms
             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
             try {
                 $dlg.Description = '选择统一日志目录'
@@ -1512,6 +1574,7 @@ function Initialize-Settings {
         })
     $u.SettingsSave.Add_Click({ Save-SettingsRoot })
     $u.SettingsPlanBrowse.Add_Click({
+            Add-Type -AssemblyName System.Windows.Forms
             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
             try {
                 $dlg.Description = '选择存放测试 JSON 脚本的目录'
@@ -1562,7 +1625,7 @@ $res.Root = $root
 $res.StateDir = (Split-Path -Parent $statePath)
 $res
 '@
-function Start-SyncScan([bool]$Manual) {
+function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
     $root = [string]$script:State.settings.logRoot
     if (-not $root) {
         if ($Manual) { [void][System.Windows.MessageBox]::Show('请先在「设置」中选择统一日志目录。', '个人工作台') }
@@ -1570,7 +1633,7 @@ function Start-SyncScan([bool]$Manual) {
     }
     if ($script:Sync.Busy) { if ($Manual) { $script:Ui.StatusText.Text = '正在检查，请稍候…' }; return }
     try {
-        Save-State
+        if (-not $SkipSave) { Save-State }
         $rs = [runspacefactory]::CreateRunspace()
         $rs.Open()
         $ps = [powershell]::Create()
@@ -1645,41 +1708,85 @@ function Update-Reminders {
 function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 
 # ------------------------------ 主窗口接线 ------------------------------
-$script:UiNames = @(
+$script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
     'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
     'KpiTodayCard', 'KpiWeekCard', 'KpiOverdueCard', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
-    'PageNand', 'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
-    'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionGrid2', 'NandSessionEmpty',
-    'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
-    'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail',
-    'PageBake', 'BakeTabStage', 'BakeTabFixed', 'BakeSample', 'BakePutDate', 'BakePutTime', 'BakeNow',
-    'BakeStagePanel', 'BakeStageTemp', 'BakeEa', 'BakeTargetTemp', 'BakeTargetDuration', 'BakeTargetUnit',
-    'BakePrevOn', 'BakePrevTemp', 'BakePrevDuration', 'BakePrevUnit', 'BakeFixedPanel', 'BakeFixedTemp',
-    'BakeCustomTemp', 'BakeFixedCondition', 'BakeHours', 'BakeMinutes', 'BakeHeading', 'BakePreview',
-    'BakeDetails', 'BakeGuide', 'BakeWarningPanel', 'BakeWarning', 'BakeSave', 'BakeNew', 'BakeView',
-    'PageTodo', 'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
-    'TodoArchiveToggle', 'TodoNew', 'TodoBakeNew', 'TodoEdit', 'TodoNand', 'TodoArchive', 'TodoUnarchive',
-    'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText', 'TodoTestTitle', 'TodoTestGrid', 'TodoTestEmpty',
-    'TodoPersonalTitle', 'TodoPersonalGrid', 'TodoPersonalEmpty',
-    'PageSettings', 'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
-    'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
-    'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint',
+    'PageNand', 'PageBake', 'PageTodo', 'PageSettings',
     'StatusText', 'StatusRight'
 )
-function Get-UiElements {
+$script:UiNamesByPage = @{
+    Nand = @(
+        'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
+        'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionGrid2', 'NandSessionEmpty',
+        'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
+        'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail'
+    )
+    Bake = @(
+        'BakeTabStage', 'BakeTabFixed', 'BakeSample', 'BakePutDate', 'BakePutTime', 'BakeNow',
+        'BakeStagePanel', 'BakeStageTemp', 'BakeEa', 'BakeTargetTemp', 'BakeTargetDuration', 'BakeTargetUnit',
+        'BakePrevOn', 'BakePrevTemp', 'BakePrevDuration', 'BakePrevUnit', 'BakeFixedPanel', 'BakeFixedTemp',
+        'BakeCustomTemp', 'BakeFixedCondition', 'BakeHours', 'BakeMinutes', 'BakeHeading', 'BakePreview',
+        'BakeDetails', 'BakeGuide', 'BakeWarningPanel', 'BakeWarning', 'BakeSave', 'BakeNew', 'BakeView'
+    )
+    Todo = @(
+        'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
+        'TodoArchiveToggle', 'TodoNew', 'TodoBakeNew', 'TodoEdit', 'TodoNand', 'TodoArchive', 'TodoUnarchive',
+        'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText', 'TodoTestTitle', 'TodoTestGrid', 'TodoTestEmpty',
+        'TodoPersonalTitle', 'TodoPersonalGrid', 'TodoPersonalEmpty'
+    )
+    Settings = @(
+        'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
+        'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
+        'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint'
+    )
+}
+function Get-UiElementsForScope($Scope, [string[]]$Names) {
     $missing = @()
-    foreach ($n in $script:UiNames) {
-        $v = $script:Window.FindName($n)
+    foreach ($n in $Names) {
+        $v = $Scope.FindName($n)
         if ($null -eq $v) { $missing += $n } else { $script:Ui[$n] = $v }
     }
-    if ($missing.Count -gt 0) { throw ('XAML 缺少控件：' + ($missing -join '、')) }
+    return ,$missing
 }
 
-function Initialize-Common {
+# 按需加载某个页面的后端依赖、XAML 控件与事件绑定（幂等）。
+function Ensure-PageLoaded([string]$PageName) {
+    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings')) { return }
+    if ($script:PagesLoaded[$PageName]) { return }
+    switch ($PageName) {
+        'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
+        # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载。
+        'Bake' { Ensure-ModuleLoaded @('NandParser', 'NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
+    }
+    $names = $script:UiNamesByPage[$PageName]
+    $hostGrid = $script:Ui['Page' + $PageName]
+    $scope = $script:Window
+    $xamlPath = Join-Path $script:WpfDir ("Page$PageName.xaml")
+    if ($hostGrid -and $hostGrid.Children.Count -eq 0 -and [System.IO.File]::Exists($xamlPath)) {
+        # 任务 3 合并后：独立页面 XAML 以占位容器为宿主，页面根元素作为 FindName 作用域。
+        $pc = New-Object System.Windows.Markup.ParserContext
+        $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
+        $fs = [System.IO.File]::OpenRead($xamlPath)
+        try { $pageRoot = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+        [void]$hostGrid.Children.Add($pageRoot)
+        $scope = $pageRoot
+    }
+    $missing = Get-UiElementsForScope $scope $names
+    if ($missing.Count -gt 0) { throw ("XAML 缺少 $PageName 控件：" + ($missing -join '、')) }
+    $script:PagesLoaded[$PageName] = $true
+    switch ($PageName) {
+        'Nand' { Initialize-Nand }
+        'Bake' { Initialize-Bake }
+        'Todo' { Initialize-Todo }
+        'Settings' { Initialize-Settings }
+    }
+}
+
+function Initialize-ShellAndOverview {
     $u = $script:Ui
     foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'))) {
         $u[$pair[0]].Add_Checked({ param($s, $e) if (-not $script:Navigating) { Show-Page ([string]$s.Tag) } })
@@ -1710,42 +1817,32 @@ function Initialize-Common {
     $u.OvCheck.Add_Click({ Start-SyncScan $true })
     $u.OvNew.Add_Click({ Save-Task $null })
 
-    foreach ($g in @($u.OverviewGrid, $u.OverviewTestGrid, $u.TodoTestGrid, $u.TodoPersonalGrid)) {
+    foreach ($g in @($u.OverviewGrid, $u.OverviewTestGrid)) {
         $g.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] { param($s, $e) Invoke-GridCheck $s $e }, $true)
         Add-GridDoubleClick $g
         Add-GridContextMenu $g
     }
-    $u.TodoSearch.Add_TextChanged({ if ($script:Ui.TodoTestGrid) { Update-Todo } })
-    $u.TodoFilterAll.Add_Click({ Set-TodoFilter 'All' })
-    $u.TodoFilterToday.Add_Click({ Set-TodoFilter 'Today' })
-    $u.TodoFilterWeek.Add_Click({ Set-TodoFilter 'Week' })
-    $u.TodoFilterOverdue.Add_Click({ Set-TodoFilter 'Overdue' })
-    $u.TodoArchiveToggle.Add_Click({ $script:ShowArchive = -not $script:ShowArchive; Update-Todo })
-    $u.TodoNew.Add_Click({ Save-Task $null })
-    $u.TodoBakeNew.Add_Click({ Show-Page 'Bake'; Load-Bake $null })
-    $u.TodoEdit.Add_Click({
-            $t = Get-SelectedTodo
-            if ($t) { if ($t.kind -eq 'Bake') { Show-Page 'Bake'; Load-Bake $t } else { Save-Task $t } }
-        })
-    $u.TodoNand.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.binding) { Open-Binding $t } })
-    $u.TodoArchive.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.done) { Set-TaskArchived $t $true; Update-Todo; Update-Overview } })
-    $u.TodoUnarchive.Add_Click({ $t = Get-SelectedTodo; if ($t) { Set-TaskArchived $t $false; Update-Todo; Update-Overview } })
-    $u.TodoDelete.Add_Click({
-            $t = Get-SelectedTodo
-            if ($t -and [System.Windows.MessageBox]::Show($script:Window, "删除待办「$($t.title)」？", '个人工作台', 'YesNo', 'Question') -eq 'Yes') {
-                $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $t.id })
-                Save-State; Update-Todo; Update-Overview
+
+    $script:Window.Add_KeyDown({
+            param($s, $e)
+            if ($e.Key -eq [System.Windows.Input.Key]::System -and $e.SystemKey -eq [System.Windows.Input.Key]::N -and [System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) { Save-Task $null; $e.Handled = $true; return }
+            if (([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0) {
+                if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D5) {
+                    $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings')
+                    Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
+                    $e.Handled = $true; return
+                }
+                if ($e.Key -eq [System.Windows.Input.Key]::N) { Save-Task $null; $e.Handled = $true; return }
+            }
+            if ($e.Key -eq [System.Windows.Input.Key]::F5) {
+                if ($script:Ui.PageNand.Visibility -eq 'Visible') { Start-NandRecalc } else { Update-Overview; Update-Todo; Update-Settings }
+                $e.Handled = $true
             }
         })
-    foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
-        $g.Add_SelectionChanged({
-                param($s, $e)
-                if ($script:UpdatingGrid) { return }
-                if ($s.SelectedItem) { foreach ($other in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) { if ($other -ne $s) { $other.SelectedItem = $null } } }
-                Update-TodoActions
-            })
-    }
+}
 
+function Initialize-Nand {
+    $u = $script:Ui
     $u.NandChoose.Add_Click({
             $dlg = New-Object Microsoft.Win32.OpenFileDialog
             try {
@@ -1892,23 +1989,47 @@ function Initialize-Common {
     $u.NandJson.ToolTip = '测试 JSON 路径；session 头中记录的 JSON 优先。'
     $u.NandWait.ToolTip = '外部 Bake、换温等等待时间，不计入机台有效观测。'
     $u.NandEtaSub.ToolTip = ''
+    Update-NandResultSummary
+    Update-NandBindActions
+}
 
-    $script:Window.Add_KeyDown({
-            param($s, $e)
-            if ($e.Key -eq [System.Windows.Input.Key]::System -and $e.SystemKey -eq [System.Windows.Input.Key]::N -and [System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) { Save-Task $null; $e.Handled = $true; return }
-            if (([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0) {
-                if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D5) {
-                    $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings')
-                    Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
-                    $e.Handled = $true; return
-                }
-                if ($e.Key -eq [System.Windows.Input.Key]::N) { Save-Task $null; $e.Handled = $true; return }
-            }
-            if ($e.Key -eq [System.Windows.Input.Key]::F5) {
-                if ($script:Ui.PageNand.Visibility -eq 'Visible') { Start-NandRecalc } else { Update-Overview; Update-Todo; Update-Settings }
-                $e.Handled = $true
+function Initialize-Todo {
+    $u = $script:Ui
+    foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
+        $g.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] { param($s, $e) Invoke-GridCheck $s $e }, $true)
+        Add-GridDoubleClick $g
+        Add-GridContextMenu $g
+    }
+    $u.TodoSearch.Add_TextChanged({ if ($script:PagesLoaded['Todo']) { Update-Todo } })
+    $u.TodoFilterAll.Add_Click({ Set-TodoFilter 'All' })
+    $u.TodoFilterToday.Add_Click({ Set-TodoFilter 'Today' })
+    $u.TodoFilterWeek.Add_Click({ Set-TodoFilter 'Week' })
+    $u.TodoFilterOverdue.Add_Click({ Set-TodoFilter 'Overdue' })
+    $u.TodoArchiveToggle.Add_Click({ $script:ShowArchive = -not $script:ShowArchive; Update-Todo })
+    $u.TodoNew.Add_Click({ Save-Task $null })
+    $u.TodoBakeNew.Add_Click({ Show-Page 'Bake'; Load-Bake $null })
+    $u.TodoEdit.Add_Click({
+            $t = Get-SelectedTodo
+            if ($t) { if ($t.kind -eq 'Bake') { Show-Page 'Bake'; Load-Bake $t } else { Save-Task $t } }
+        })
+    $u.TodoNand.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.binding) { Open-Binding $t } })
+    $u.TodoArchive.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.done) { Set-TaskArchived $t $true; Update-Todo; Update-Overview } })
+    $u.TodoUnarchive.Add_Click({ $t = Get-SelectedTodo; if ($t) { Set-TaskArchived $t $false; Update-Todo; Update-Overview } })
+    $u.TodoDelete.Add_Click({
+            $t = Get-SelectedTodo
+            if ($t -and [System.Windows.MessageBox]::Show($script:Window, "删除待办「$($t.title)」？", '个人工作台', 'YesNo', 'Question') -eq 'Yes') {
+                $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $t.id })
+                Save-State; Update-Todo; Update-Overview
             }
         })
+    foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
+        $g.Add_SelectionChanged({
+                param($s, $e)
+                if ($script:UpdatingGrid) { return }
+                if ($s.SelectedItem) { foreach ($other in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) { if ($other -ne $s) { $other.SelectedItem = $null } } }
+                Update-TodoActions
+            })
+    }
 }
 
 function Write-Marker {
@@ -1940,272 +2061,24 @@ function Write-Marker {
     } catch { }
 }
 
-function Run-Smoke {
-    try {
-        $parts = $env:WB_SMOKE.Split('|')
-        if ($parts.Count -ge 3 -and $parts[1]) {
-            $script:Nand.Segments = @()
-            Add-NandSessions @($parts[1] -split ';') 'Continue' ''
-            $script:Ui.NandJson.Text = $parts[2]
-            $script:SmokeCalcMs = 0; $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            Start-NandRecalc
-            $deadline = [datetime]::Now.AddSeconds(30)
-            while ($script:Nand.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-            if ($script:Nand.Busy) { Stop-NandJobs; throw '后台 NAND 计算在 30 秒内未完成。' }
-            $sw.Stop(); $script:SmokeCalcMs = $sw.ElapsedMilliseconds
-            $script:SmokeSelectionDies = @()
-            for ($i = 0; $i -lt $script:Nand.Segments.Count; $i++) {
-                Set-NandSelection $i; Select-NandResult
-                if ($script:Nand.Timing) { $script:SmokeSelectionDies += [string]$script:Nand.Timing.Die }
-            }
-            if ($script:Nand.Segments.Count -gt 0) { Set-NandSelection 0; Select-NandResult }
-            if ($parts.Count -ge 5 -and $parts[4]) {
-                $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null
-                Add-NandSessions @($parts[4] -split ';' | Where-Object { $_ }) 'Continue' '' -RefreshJson
-                $script:Nand.JsonAfterSwitch = [string]$script:Ui.NandJson.Text
-            }
-        }
-        Show-Page $parts[0]
-        if ($parts.Count -ge 4 -and $parts[3] -eq 'archive') {
-            $t1 = New-WbTask -Title '归档保留验证' -Due ([datetimeoffset]::Now.AddHours(1))
-            $t2 = New-WbTask -Title '归档恢复验证' -Due ([datetimeoffset]::Now.AddHours(2))
-            $script:State.tasks = @($t1, $t2); Save-State; Set-TodoFilter 'All'
-            $script:SmokeArchive = @{ InitialRows = (Get-TodoRowCount) }
-            Toggle-Task $t1 $true; Toggle-Task $t2 $true; Update-Todo; Update-Overview
-            $script:SmokeArchive.AfterDoneRows = Get-TodoRowCount
-            $script:SmokeArchive.ArchivedAfterDone = @($script:State.tasks | Where-Object { $_.archived }).Count
-            Set-TaskArchived $t1 $true; Set-TaskArchived $t2 $true; Update-Todo
-            $script:SmokeArchive.AfterArchiveRows = Get-TodoRowCount
-            $script:ShowArchive = $true; Update-Todo
-            $script:SmokeArchive.ArchiveRows = Get-TodoRowCount
-            Set-TaskArchived $t2 $false; Update-Todo
-            $script:SmokeArchive.AfterRestoreRows = Get-TodoRowCount
-            $script:ShowArchive = $false; Update-Todo
-            $script:SmokeArchive.FinalNormalRows = Get-TodoRowCount
-            $script:SmokeArchive.ArchivedCount = @($script:State.tasks | Where-Object { $_.archived }).Count
-        }
-        if ($parts.Count -ge 4 -and $parts[3] -eq 'click' -and $script:Ui.OverviewGrid.Items.Count -gt 0) {
-            $row = $script:Ui.OverviewGrid.Items[0]
-            Toggle-Task $row.Task (-not [bool]$row.Task.done)
-            Update-Overview
-        }
-        if ($parts.Count -ge 4 -and $parts[3] -eq 'estimate') {
-            $target = $null
-            foreach ($row in @($script:Ui.NandStageGrid.Items)) { if (-not $row.EstimateReadOnly) { $target = $row; break } }
-            if ($target) {
-                $script:Nand.Estimates[$target.StageKey] = 7
-                Start-NandRecalc
-                $deadline = [datetime]::Now.AddSeconds(30)
-                while ($script:Nand.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-                if ($script:Nand.Busy) { throw '估算重算在 30 秒内未完成。' }
-                $stage = $null
-                foreach ($s in @($script:Nand.Timing.Stages)) { if ($s.Key -eq $target.StageKey) { $stage = $s; break } }
-                $script:SmokeEstimate = @{ Key = $target.StageKey; Status = $(if ($stage) { $stage.Status } else { $null }); Remaining = $(if ($stage) { $stage.RemainingSeconds } else { $null }); Estimate = 7 }
-            } else { $script:SmokeEstimate = @{ Key = $null; Status = 'NoEditableStage' } }
-        }
-    } catch { $script:SmokeError = $_.Exception.Message }
-}
-
-function Pump-Ui {
-    $frame = New-Object System.Windows.Threading.DispatcherFrame
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(40)
-    $timer.Add_Tick({ param($s, $e) $s.Stop(); $frame.Continue = $false })
-    $timer.Start()
-    try { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } finally { $timer.Stop() }
-}
-function Get-WindowDpi($Window) {
-    $x = 96; $y = 96
-    try {
-        $source = [System.Windows.PresentationSource]::FromVisual($Window)
-        if ($source -and $source.CompositionTarget) {
-            $m = $source.CompositionTarget.TransformToDevice
-            $x = [int][Math]::Round(96.0 * $m.M11)
-            $y = [int][Math]::Round(96.0 * $m.M22)
-        }
-    } catch { }
-    return @{ X = $x; Y = $y }
-}
-function Save-Render($Element, [string]$Path, [double]$Width, [double]$Height, [int]$DpiX = 96, [int]$DpiY = 96) {
-    $pw = [int][Math]::Max(1, [Math]::Ceiling($Width * $DpiX / 96.0))
-    $ph = [int][Math]::Max(1, [Math]::Ceiling($Height * $DpiY / 96.0))
-    $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap -ArgumentList $pw, $ph, $DpiX, $DpiY, ([System.Windows.Media.PixelFormats]::Pbgra32)
-    $bmp.Render($Element)
-    $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
-    $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Create)
-    try { $enc.Save($fs) } finally { $fs.Dispose() }
-    return @{ Bitmap = $bmp; Pixels = "$($pw)x$($ph)"; DpiX = $DpiX; DpiY = $DpiY }
-}
-function Get-ElementRectInRoot($Element, $Root) {
-    $p1 = $Element.TransformToAncestor($Root).Transform((New-Object System.Windows.Point(0, 0)))
-    $p2 = $Element.TransformToAncestor($Root).Transform((New-Object System.Windows.Point($Element.ActualWidth, $Element.ActualHeight)))
-    $x = [Math]::Floor([Math]::Min($p1.X, $p2.X)); $y = [Math]::Floor([Math]::Min($p1.Y, $p2.Y))
-    $w = [Math]::Ceiling([Math]::Abs($p2.X - $p1.X)); $h = [Math]::Ceiling([Math]::Abs($p2.Y - $p1.Y))
-    return @{ X = $x; Y = $y; W = $w; H = $h }
-}
-function Get-ColorCounts($Bitmap, $LogicalRect, [int]$DpiX, [int]$DpiY) {
-    $light = $script:Window.Resources['Theme.Light']
-    $dark = $script:Window.Resources['Theme.Dark']
-    $lightFg = $light['Brush.Text'].Color; $darkFg = $dark['Brush.Text'].Color
-    $lightSurface = $light['Brush.Surface'].Color; $darkSurface = $dark['Brush.Surface'].Color
-    $x0 = [int][Math]::Max(0, [Math]::Floor($LogicalRect.X * $DpiX / 96.0))
-    $y0 = [int][Math]::Max(0, [Math]::Floor($LogicalRect.Y * $DpiY / 96.0))
-    $x1 = [int][Math]::Min($Bitmap.PixelWidth, [Math]::Ceiling(($LogicalRect.X + $LogicalRect.W) * $DpiX / 96.0))
-    $y1 = [int][Math]::Min($Bitmap.PixelHeight, [Math]::Ceiling(($LogicalRect.Y + $LogicalRect.H) * $DpiY / 96.0))
-    if ($x1 -le $x0 -or $y1 -le $y0) { return @{ LightText = 0; DarkText = 0; DarkBg = 0; LightBg = 0; Pixels = 0 } }
-    $stride = $Bitmap.PixelWidth * 4
-    $all = New-Object byte[] ($stride * $Bitmap.PixelHeight)
-    $Bitmap.CopyPixels($all, $stride, 0)
-    $lightText = 0; $darkText = 0; $darkBg = 0; $lightBg = 0
-    for ($y = $y0; $y -lt $y1; $y++) {
-        $row = $y * $stride
-        for ($x = $x0; $x -lt $x1; $x++) {
-            $i = $row + $x * 4
-            $b = [int]$all[$i]; $g = [int]$all[$i + 1]; $r = [int]$all[$i + 2]
-            if ([Math]::Abs($r - $lightFg.R) -le 6 -and [Math]::Abs($g - $lightFg.G) -le 6 -and [Math]::Abs($b - $lightFg.B) -le 6) { $lightText++ }
-            elseif ([Math]::Abs($r - $darkFg.R) -le 6 -and [Math]::Abs($g - $darkFg.G) -le 6 -and [Math]::Abs($b - $darkFg.B) -le 6) { $darkText++ }
-            elseif ([Math]::Abs($r - $darkSurface.R) -le 2 -and [Math]::Abs($g - $darkSurface.G) -le 2 -and [Math]::Abs($b - $darkSurface.B) -le 2) { $darkBg++ }
-            elseif ([Math]::Abs($r - $lightSurface.R) -le 2 -and [Math]::Abs($g - $lightSurface.G) -le 2 -and [Math]::Abs($b - $lightSurface.B) -le 2) { $lightBg++ }
-        }
-    }
-    return @{ LightText = $lightText; DarkText = $darkText; DarkBg = $darkBg; LightBg = $lightBg; Pixels = (($x1 - $x0) * ($y1 - $y0)) }
-}
-function Capture-Dialogs([string]$Theme, $Manifest) {
-    $specs = @(
-        @{ Panel = 'TaskDialogPanel'; Title = '新建待办'; File = 'Dialog-Task'; Setup = { param($root) $root.FindName('TaskTitleInput').Text = 'WPF-弹窗-新建待办'; $root.FindName('TaskDueDate').SelectedDate = [datetime]::Today; $root.FindName('TaskDueTime').Text = '18:00'; $root.FindName('TaskAutoSync').Visibility = 'Collapsed'; $root.FindName('TaskSyncHint').Visibility = 'Collapsed' } },
-        @{ Panel = 'ResumeDialogPanel'; Title = '追加续跑段'; File = 'Dialog-Resume'; Setup = { param($root) $root.FindName('ResumeSessionText').Text = (Join-Path (Split-Path -Parent $script:AppDir) 'tests\wpf\fixtures\session100000.dat'); $root.FindName('ResumeRelation').SelectedIndex = 1; $root.FindName('ResumeJsonText').Text = (Join-Path (Split-Path -Parent $script:AppDir) 'tests\wpf\fixtures\QA PE Single.json') } },
-        @{ Panel = 'EtaDialogPanel'; Title = '确认并转待办'; File = 'Dialog-Eta'; Setup = { param($root) $root.FindName('EtaTitleInput').Text = 'Die85 PE Cycle（QA PE Single.json）'; $root.FindName('EtaInfo').Text = '截止：12-04 06:30:00    最近检查点：12-04 06:12:00' } }
-    )
-    foreach ($spec in $specs) {
-        $d = New-PanelWindow $spec.Panel $spec.Title
-        try { & $spec.Setup $d.Root } catch { }
-        $d.Window.Show()
-        $d.Window.UpdateLayout(); Pump-Ui
-        $element = $d.Panel
-        $w = [int][Math]::Ceiling($element.ActualWidth); $h = [int][Math]::Ceiling($element.ActualHeight)
-        if ($w -gt 0 -and $h -gt 0) {
-            $name = "$Theme-$($spec.File).png"
-            $dialogDpi = Get-WindowDpi $d.Window
-            $render = Save-Render $element (Join-Path $ScreenshotDir $name) $w $h $dialogDpi.X $dialogDpi.Y
-            $Manifest += @{ Theme = $Theme; Requested = 'Auto'; Logical = "$($w)x$($h)"; Pixels = $render.Pixels; Page = $spec.File; File = $name; Dpi = $dialogDpi.X; DpiX = $dialogDpi.X; DpiY = $dialogDpi.Y }
-        }
-        $d.Window.Close()
-    }
-    return $Manifest
-}
-function Run-ThemeRegression {
-    [void][System.IO.Directory]::CreateDirectory($ThemeRegressionDir)
-    $entries = @(); $failures = @()
-    if ($script:Theme -ne 'Light') { Switch-Theme }
-    if (-not $script:Nand.Timing) { throw '主题回归需要先通过 WB_SMOKE 载入并计算 NAND 结果。' }
-    $sizes = @('1060x680', '1320x860')
-    foreach ($size in $sizes) {
-        $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
-        $script:Window.WindowState = 'Normal'; $script:Window.Width = $w; $script:Window.Height = $h
-        Show-Page 'Nand'; $script:Window.UpdateLayout(); Pump-Ui
-        $baseEta = [string]$script:Ui.NandEta.Text
-        $baseRows = $script:Ui.NandStageGrid.Items.Count
-        $baseDetail = [string]$script:Ui.NandDetail.Text
-        foreach ($step in @('Light-before', 'Dark', 'Light-after')) {
-            if ($step -eq 'Dark' -and $script:Theme -ne 'Dark') { Switch-Theme }
-            elseif ($step -like 'Light-*' -and $script:Theme -ne 'Light') { Switch-Theme }
-            Show-Page 'Nand'; $script:Window.UpdateLayout(); Pump-Ui
-            $dpi = Get-WindowDpi $script:Window
-            $root = $script:Ui.RootLayout
-            $rw = [int][Math]::Ceiling($root.ActualWidth); $rh = [int][Math]::Ceiling($root.ActualHeight)
-            $name = "ThemeRegression-$size-$step.png"
-            $file = Join-Path $ThemeRegressionDir $name
-            $rect = Get-ElementRectInRoot $script:Ui.NandDetail $root
-            $render = Save-Render $root $file $rw $rh $dpi.X $dpi.Y
-            $colors = Get-ColorCounts $render.Bitmap $rect $dpi.X $dpi.Y
-            $eta = [string]$script:Ui.NandEta.Text
-            $rows = $script:Ui.NandStageGrid.Items.Count
-            $detail = [string]$script:Ui.NandDetail.Text
-            $retained = ($eta -eq $baseEta -and $rows -eq $baseRows -and $detail -eq $baseDetail)
-            $expected = $script:Window.Resources['Theme.' + $script:Theme]['Brush.Text'].Color
-            # Antialiased pixels can resemble the other theme; check the actual brush and the rendered foreground/background.
-            $foregroundMatches = ($script:Ui.NandDetail.Foreground.Color -eq $expected)
-            $pass = $retained -and $foregroundMatches
-            if ($step -eq 'Dark') { $pass = $pass -and $colors.DarkText -gt 0 -and $colors.DarkBg -gt $colors.LightBg }
-            else { $pass = $pass -and $colors.LightText -gt 0 -and $colors.LightBg -gt $colors.DarkBg }
-            $entry = @{
-                Size = $size; Step = $step; Theme = $script:Theme; File = $name; DpiX = $dpi.X; DpiY = $dpi.Y
-                Pixels = $render.Pixels; Logical = "$($rw)x$($rh)"; DiagnosticRect = $rect
-                LightTextPixels = $colors.LightText; DarkTextPixels = $colors.DarkText
-                DarkBackgroundPixels = $colors.DarkBg; LightBackgroundPixels = $colors.LightBg
-                ForegroundMatchesTheme = $foregroundMatches
-                Eta = $eta; StageRows = $rows; DetailLength = $detail.Length; ResultRetained = $retained; Passed = $pass
-            }
-            $entries += $entry
-            if (-not $pass) { $failures += "$size/$step：浅色文字 $($colors.LightText)px，深色文字 $($colors.DarkText)px，前景色匹配=$foregroundMatches，结果保留=$retained" }
-        }
-    }
-    $result = @{ Passed = ($failures.Count -eq 0); Errors = @($failures); CapturedAt = [datetimeoffset]::Now.ToString('o'); Entries = $entries }
-    [System.IO.File]::WriteAllText((Join-Path $ThemeRegressionDir 'theme-regression.json'), (ConvertTo-Json -InputObject $result -Depth 7), (New-Object System.Text.UTF8Encoding($false)))
-    if ($failures.Count -gt 0) { throw ($failures -join '；') }
-}
-function Capture-Screens {
-    [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
-    $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
-    $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings') })
-    $manifest = @()
-    foreach ($theme in $themes) {
-        Apply-Theme $theme
-        Update-Overview; Update-Todo; Update-Settings
-        if ($script:Nand.Timing) { Update-NandView }
-        Update-Bake
-        foreach ($size in $sizes) {
-            $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
-            $script:Window.WindowState = 'Normal'
-            $script:Window.Width = $w; $script:Window.Height = $h
-            $script:Window.UpdateLayout()
-            Pump-Ui
-            $windowDpi = Get-WindowDpi $script:Window
-            foreach ($page in $pages) {
-                Show-Page $page
-                $script:Window.UpdateLayout()
-                Pump-Ui
-                $root = $script:Ui.RootLayout
-                $rw = [int][Math]::Ceiling($root.ActualWidth); $rh = [int][Math]::Ceiling($root.ActualHeight)
-                if ($rw -le 0 -or $rh -le 0) { continue }
-                $name = "$theme-$($w)x$($h)-$page.png"
-                $render = Save-Render $root (Join-Path $ScreenshotDir $name) $rw $rh $windowDpi.X $windowDpi.Y
-                $manifest += @{ Theme = $theme; Requested = "$($w)x$($h)"; Logical = "$($rw)x$($rh)"; Pixels = $render.Pixels; Page = $page; File = $name; Dpi = $windowDpi.X; DpiX = $windowDpi.X; DpiY = $windowDpi.Y }
-                if ($page -eq 'Bake') {
-                    Set-BakeMode 'Fixed'
-                    try { if ($script:Ui.BakeFixedCondition.Items.Count -gt 0) { $script:Ui.BakeFixedCondition.SelectedIndex = 0; [void](Select-ComboText $script:Ui.BakeFixedTemp '125°C'); Update-Bake } } catch { }
-                    $script:Window.UpdateLayout(); Pump-Ui
-                    $name = "$theme-$($w)x$($h)-Bake-Fixed.png"
-                    $render = Save-Render $root (Join-Path $ScreenshotDir $name) $rw $rh $windowDpi.X $windowDpi.Y
-                    $manifest += @{ Theme = $theme; Requested = "$($w)x$($h)"; Logical = "$($rw)x$($rh)"; Pixels = $render.Pixels; Page = 'Bake-Fixed'; File = $name; Dpi = $windowDpi.X; DpiX = $windowDpi.X; DpiY = $windowDpi.Y }
-                    Set-BakeMode 'Stage'
-                }
-            }
-        }
-        $manifest = Capture-Dialogs $theme $manifest
-    }
-    [System.IO.File]::WriteAllText((Join-Path $ScreenshotDir 'capture-manifest.json'), (ConvertTo-Json -InputObject @{ CapturedAt = [datetimeoffset]::Now.ToString('o'); Items = $manifest } -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
-}
-
 # ------------------------------ 启动 ------------------------------
 try {
     $script:InitPhase = 'assembly'
+    # PresentationFramework 会传递加载 PresentationCore、WindowsBase、System.Xaml；
+    # 启动期不再加载 System.Windows.Forms / System.Drawing（改在设置页浏览目录时按需加载）。
     Add-Type -AssemblyName PresentationFramework
-    Add-Type -AssemblyName PresentationCore
-    Add-Type -AssemblyName WindowsBase
-    Add-Type -AssemblyName System.Xaml
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
     $script:AppDir = Split-Path -Parent $PSCommandPath
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
+    Write-Diag 'boot'
+    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
     Initialize-AppShellIdentity
     Initialize-AppIcon
-    foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'BakeTiming', 'SessionSync') { . (Join-Path $script:AppDir ($m + '.ps1')) }
-    $script:Presets = Import-BakePresets (Join-Path $script:AppDir 'BakePresets.json')
+    # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
+    . (Join-Path $script:AppDir 'TaskStore.ps1')
+    $script:LoadedModules['TaskStore'] = $true
     $script:StateDir = Get-WbStateDir
+    Write-Diag 'phase: libs'
 
     $script:InitPhase = 'mutex'
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -2233,11 +2106,16 @@ try {
     $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
     $fs = [System.IO.File]::OpenRead((Join-Path $script:WpfDir 'MainWindow.xaml'))
     try { $script:Window = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+    Write-Diag 'phase: state+xaml'
     Apply-WindowIcon $script:Window
 
     $script:InitPhase = 'ui'
-    Get-UiElements
+    $missing = Get-UiElementsForScope $script:Window $script:UiNamesShell
+    if ($missing.Count -gt 0) { throw ('XAML 缺少控件：' + ($missing -join '、')) }
+    Initialize-ShellAndOverview
+    Write-Diag 'phase: shell'
     Apply-Theme (Get-SavedTheme)
+    Write-Diag 'phase: ui'
 
     $wa = [System.Windows.SystemParameters]::WorkArea
     $startW = [Math]::Min(1320, [Math]::Max(1020, [int]($wa.Width * 0.90)))
@@ -2246,11 +2124,6 @@ try {
 
     $script:InitPhase = 'controls'
     Write-Diag 'init: controls'
-    Initialize-Bake
-    Initialize-Settings
-    Initialize-Common
-    Update-NandResultSummary
-    Update-StatusBar
     Show-Page 'Overview'
     Write-Diag 'init: done'
     if ($script:Load.Recovered) {
@@ -2329,6 +2202,11 @@ try {
                 return
             }
             if ($env:WB_SMOKE) { Write-Diag 'Run-Smoke start'; Run-Smoke; Write-Diag 'Run-Smoke done' }
+            # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
+            $script:Window.Dispatcher.BeginInvoke([Action] {
+                    try { Update-Reminders } catch { }
+                    if ($script:State.settings.logRoot) { try { Start-SyncScan $false -SkipSave } catch { } }
+                }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
             if ($AutoCloseSeconds -gt 0) {
                 $script:CloseTimer = New-Object System.Windows.Threading.DispatcherTimer
                 $script:CloseTimer.Interval = [TimeSpan]::FromSeconds($AutoCloseSeconds)
@@ -2337,13 +2215,11 @@ try {
             }
         })
 
-    try { Update-Reminders } catch { }
-    if ($script:State.settings.logRoot) { Start-SyncScan $false }
     $script:UiTimer.Start(); $script:SyncTimer.Start()
     [void]$script:Window.ShowDialog()
     $script:UiTimer.Stop(); $script:SyncTimer.Stop()
-    foreach ($ic in @($script:NativeIcons)) { try { $ic.Dispose() } catch { } }
-    $script:NativeIcons = @()
+    foreach ($h in @($script:NativeIconHandles)) { try { if ('WbShellNative' -as [type]) { [void][WbShellNative]::DestroyIcon($h) } } catch { } }
+    $script:NativeIconHandles = @()
 } catch {
     Write-AppLog ('运行失败：' + $_.Exception.ToString())
     try { [void][System.Windows.MessageBox]::Show("工作台发生错误：`r`n$($_.Exception.Message)", '个人工作台', 'OK', 'Error') } catch { }
