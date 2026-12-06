@@ -1,8 +1,9 @@
 ﻿param(
-    [string]$Repo = 'F:\个人工作台',
+    [string]$Repo = '',
     [string]$TempRoot = (Join-Path $env:TEMP 'wb-wpf-uia')
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
@@ -115,6 +116,7 @@ function Stop-App($Win) {
 }
 
 try {
+    Remove-Item Env:WB_SMOKE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $state -ErrorAction SilentlyContinue
     & powershell.exe -NoProfile -File $seed -StateDir $state | Out-Null
     $before = Read-State
@@ -262,11 +264,14 @@ try {
         Invoke-ById $win 'NandDiagToggle'
         Start-Sleep -Milliseconds 400
         $detail = Wait-ById $win 'NandDetail'
-        $collapsed = $detail -and $detail.Current.IsOffscreen
+        $toggleBtn = Wait-ById $win 'NandDiagToggle'
+        $collapsed = $detail -and $detail.Current.IsOffscreen -and $toggleBtn -and ($toggleBtn.Current.Name -eq '展开诊断')
         Invoke-ById $win 'NandDiagToggle'
         Start-Sleep -Milliseconds 400
-        $expanded = $detail -and -not $detail.Current.IsOffscreen
-        Add-Result 'NAND 诊断折叠与展开' ($collapsed -and $expanded)
+        $expanded = $detail -and -not $detail.Current.IsOffscreen -and $toggleBtn -and ($toggleBtn.Current.Name -eq '收起诊断')
+        $errLogPath = Join-Path $state 'error.log'
+        $errEmpty = (-not (Test-Path $errLogPath)) -or ([IO.File]::ReadAllText($errLogPath).Trim() -eq '')
+        Add-Result 'NAND 诊断折叠与展开' ($collapsed -and $expanded -and $errEmpty) ("collapsed=$collapsed expanded=$expanded errEmpty=$errEmpty")
         $bind.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Start-Sleep -Milliseconds 1200
         $s2 = Read-State

@@ -193,7 +193,7 @@ function Ensure-ModuleLoaded([string[]]$Names) {
 }
 function Ensure-BakePresetsLoaded {
     if ($script:PresetsLoaded) { return }
-    Ensure-ModuleLoaded @('NandParser', 'BakeTiming')
+    Ensure-ModuleLoaded @('BakeTiming')
     $script:Presets = Import-BakePresets (Join-Path $script:AppDir 'BakePresets.json')
     $script:PresetsLoaded = $true
 }
@@ -1723,7 +1723,7 @@ $script:UiNamesByPage = @{
         'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
         'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionGrid2', 'NandSessionEmpty',
         'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
-        'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail'
+        'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandSplitGrid', 'NandDiagSection', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail'
     )
     Bake = @(
         'BakeTabStage', 'BakeTabFixed', 'BakeSample', 'BakePutDate', 'BakePutTime', 'BakeNow',
@@ -1759,8 +1759,8 @@ function Ensure-PageLoaded([string]$PageName) {
     if ($script:PagesLoaded[$PageName]) { return }
     switch ($PageName) {
         'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
-        # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载。
-        'Bake' { Ensure-ModuleLoaded @('NandParser', 'NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
+        # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载（不再拉入 NandParser）。
+        'Bake' { Ensure-ModuleLoaded @('NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
     }
     $names = $script:UiNamesByPage[$PageName]
     $hostGrid = $script:Ui['Page' + $PageName]
@@ -1952,12 +1952,18 @@ function Initialize-Nand {
         }, $true)
     $u.NandDiagToggle.Add_Click({
             $panel = $script:Ui.NandDiagPanel
-            $grid = $panel.Parent
+            $section = $script:Ui.NandDiagSection
+            $splitGrid = $script:Ui.NandSplitGrid
+            if (-not $splitGrid -and $panel -and $panel.Parent) { $splitGrid = $panel.Parent.Parent }
             $collapsed = ($panel.Visibility -eq 'Visible')
-            $panel.Visibility = $(if ($collapsed) { 'Collapsed' } else { 'Visible' })
-            $grid.RowDefinitions[2].MinHeight = $(if ($collapsed) { 0 } else { 120 })
-            $grid.RowDefinitions[2].Height = $(if ($collapsed) { [System.Windows.GridLength]::new(0) } else { [System.Windows.GridLength]::new(1.2, [System.Windows.GridUnitType]::Star) })
-            $grid.RowDefinitions[1].Height = $(if ($collapsed) { [System.Windows.GridLength]::new(0) } else { [System.Windows.GridLength]::new(6) })
+            $vis = $(if ($collapsed) { 'Collapsed' } else { 'Visible' })
+            $panel.Visibility = $vis
+            if ($section) { $section.Visibility = $vis }
+            if ($splitGrid -and $splitGrid.RowDefinitions.Count -ge 3) {
+                $splitGrid.RowDefinitions[2].MinHeight = $(if ($collapsed) { 0 } else { 120 })
+                $splitGrid.RowDefinitions[2].Height = $(if ($collapsed) { [System.Windows.GridLength]::new(0) } else { [System.Windows.GridLength]::new(1.2, [System.Windows.GridUnitType]::Star) })
+                $splitGrid.RowDefinitions[1].Height = $(if ($collapsed) { [System.Windows.GridLength]::new(0) } else { [System.Windows.GridLength]::new(6) })
+            }
             $script:Ui.NandDiagToggle.Content = $(if ($collapsed) { '展开诊断' } else { '收起诊断' })
         })
     $u.NandBind.Add_Click({ Bind-EtaTask })
