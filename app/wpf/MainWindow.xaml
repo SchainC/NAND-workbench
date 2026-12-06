@@ -31,22 +31,35 @@
               BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1">
         <Grid>
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="200"/>
+            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="200"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0">
-            <Button x:Name="WinClose" Content="&#xE8BB;" Background="#FF5F57" Style="{StaticResource Button.Window}"
-                    ToolTip="关闭" AutomationProperties.Name="关闭"/>
-            <Button x:Name="WinMinimize" Content="&#xE921;" Background="#FEBC2E" Style="{StaticResource Button.Window}"
-                    ToolTip="最小化" AutomationProperties.Name="最小化"/>
-            <Button x:Name="WinMaximize" Content="&#xE922;" Background="#28C840" Style="{StaticResource Button.Window}"
-                    ToolTip="最大化 / 还原" AutomationProperties.Name="最大化 / 还原"/>
+            <Border Width="24" Height="24" CornerRadius="6" Background="#005FCA"
+                    VerticalAlignment="Center" SnapsToDevicePixels="True">
+              <Canvas Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Rectangle Canvas.Left="1" Canvas.Top="1" Width="5" Height="12" RadiusX="1.4" RadiusY="1.4"
+                           Fill="#FFFFFF"/>
+                <Rectangle Canvas.Left="7.5" Canvas.Top="1" Width="5.5" Height="6.5" RadiusX="1.4" RadiusY="1.4"
+                           Fill="#FFFFFF"/>
+                <Rectangle Canvas.Left="7.5" Canvas.Top="9" Width="5.5" Height="4" RadiusX="1.4" RadiusY="1.4"
+                           Fill="#FFFFFF" Opacity="0.65"/>
+              </Canvas>
+            </Border>
+            <TextBlock Text="个人工作台" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
+                       VerticalAlignment="Center" Margin="9,0,0,0"/>
           </StackPanel>
-          <TextBlock Grid.Column="1" Text="个人工作台" FontSize="13" FontWeight="Medium"
-                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          <TextBlock Grid.Column="2" x:Name="TitleBarHint" Text="" Style="{StaticResource Text.Caption}"
-                     HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0,16,0" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Column="1" x:Name="TitleBarHint" Text="" Style="{StaticResource Text.Caption}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,0" TextTrimming="CharacterEllipsis"/>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
+            <Button x:Name="WinMinimize" Content="&#xE921;" Style="{StaticResource Button.Window}"
+                    ToolTip="最小化" AutomationProperties.Name="最小化"/>
+            <Button x:Name="WinMaximize" Content="&#xE922;" Style="{StaticResource Button.Window}"
+                    ToolTip="最大化 / 还原" AutomationProperties.Name="最大化 / 还原"/>
+            <Button x:Name="WinClose" Content="&#xE8BB;" Style="{StaticResource Button.WindowClose}"
+                    ToolTip="关闭" AutomationProperties.Name="关闭"/>
+          </StackPanel>
         </Grid>
       </Border>
 
@@ -805,6 +818,7 @@
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
               <StackPanel Grid.Row="0">
                 <TextBlock Text="设置" Style="{StaticResource Text.H1}"/>
@@ -812,8 +826,6 @@
               </StackPanel>
               <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
-                  <TextBlock Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
-                             Style="{StaticResource Text.Wrap}" Margin="0,0,0,10"/>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>
                       <TextBlock Text="JSON 脚本目录" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
@@ -888,6 +900,9 @@
                   </Border>
                 </StackPanel>
               </ScrollViewer>
+              <TextBlock Grid.Row="2" Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
+                         Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextAlignment="Right"
+                         Margin="0,8,-10,0"/>
             </Grid>
           </Grid>
         </Grid>

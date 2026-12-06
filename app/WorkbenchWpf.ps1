@@ -19,6 +19,9 @@ $script:DuplicateExitCode = 5
 $script:InitPhase = 'assembly'
 $script:StateDir = $null
 $script:Window = $null
+$script:AppIcon = $null
+$script:AppIconPath = $null
+$script:NativeIcons = @()
 $script:Mutex = $null
 $script:Closed = $false
 $script:ContentRendered = $false
@@ -60,6 +63,60 @@ function Save-State {
         Write-AppLog ('状态保存失败：' + $_.Exception.Message)
         if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $_.Exception.Message }
     }
+}
+
+function Initialize-AppShellIdentity {
+    try {
+        if (-not ('WbShellNative' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WbShellNative {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+}
+'@ -ErrorAction Stop
+        }
+        [void][WbShellNative]::SetCurrentProcessExplicitAppUserModelID('PersonalWorkbench.App')
+    } catch { Write-Diag ('AppUserModelID 跳过：' + $_.Exception.Message) }
+}
+function Initialize-AppIcon {
+    try {
+        $p = Join-Path $script:WpfDir 'app.ico'
+        if (-not [System.IO.File]::Exists($p)) { return }
+        $script:AppIconPath = $p
+        $bytes = [System.IO.File]::ReadAllBytes($p)
+        $ms = New-Object System.IO.MemoryStream(, $bytes)
+        try {
+            $dec = New-Object System.Windows.Media.Imaging.IconBitmapDecoder($ms, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+            $best = $dec.Frames | Sort-Object PixelWidth -Descending | Select-Object -First 1
+            if ($best) { $best.Freeze(); $script:AppIcon = $best }
+        } finally { $ms.Dispose() }
+    } catch { Write-Diag ('加载应用图标失败：' + $_.Exception.Message) }
+}
+function Apply-WindowIcon($Win) {
+    if ($null -eq $Win) { return }
+    if ($script:AppIcon) { try { $Win.Icon = $script:AppIcon } catch { } }
+    if (-not $script:AppIconPath) { return }
+    $Win.Add_SourceInitialized({
+            param($s, $e)
+            try {
+                if (-not $script:AppIconPath -or -not ('WbShellNative' -as [type])) { return }
+                $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($s)).Handle
+                if ($hwnd -eq [IntPtr]::Zero) { return }
+                $smW = [Math]::Max(16, [WbShellNative]::GetSystemMetrics(49))
+                $lgW = [Math]::Max(32, [WbShellNative]::GetSystemMetrics(11))
+                $icSmall = New-Object System.Drawing.Icon($script:AppIconPath, $smW, $smW)
+                $icLarge = New-Object System.Drawing.Icon($script:AppIconPath, $lgW, $lgW)
+                $script:NativeIcons += @($icSmall, $icLarge)
+                [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]0, $icSmall.Handle)
+                [void][WbShellNative]::SendMessage($hwnd, 0x0080, [IntPtr]1, $icLarge.Handle)
+            } catch { Write-Diag ('设置窗口句柄图标失败：' + $_.Exception.Message) }
+        })
 }
 
 function Get-Brush([string]$Key) {
@@ -493,6 +550,7 @@ function New-PanelWindow([string]$PanelName, [string]$Title) {
     $win.ShowInTaskbar = $false
     $win.Owner = $script:Window
     $win.WindowStyle = 'SingleBorderWindow'
+    if ($script:AppIcon) { try { $win.Icon = $script:AppIcon } catch { } }
     $win.FontFamily = $script:Window.FontFamily
     $win.FontSize = 12
     $win.Background = Get-Brush 'Brush.Canvas'
@@ -2139,9 +2197,12 @@ try {
     Add-Type -AssemblyName WindowsBase
     Add-Type -AssemblyName System.Xaml
     Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
     $script:AppDir = Split-Path -Parent $PSCommandPath
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
+    Initialize-AppShellIdentity
+    Initialize-AppIcon
     foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'BakeTiming', 'SessionSync') { . (Join-Path $script:AppDir ($m + '.ps1')) }
     $script:Presets = Import-BakePresets (Join-Path $script:AppDir 'BakePresets.json')
     $script:StateDir = Get-WbStateDir
@@ -2172,6 +2233,7 @@ try {
     $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
     $fs = [System.IO.File]::OpenRead((Join-Path $script:WpfDir 'MainWindow.xaml'))
     try { $script:Window = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+    Apply-WindowIcon $script:Window
 
     $script:InitPhase = 'ui'
     Get-UiElements
@@ -2280,6 +2342,8 @@ try {
     $script:UiTimer.Start(); $script:SyncTimer.Start()
     [void]$script:Window.ShowDialog()
     $script:UiTimer.Stop(); $script:SyncTimer.Stop()
+    foreach ($ic in @($script:NativeIcons)) { try { $ic.Dispose() } catch { } }
+    $script:NativeIcons = @()
 } catch {
     Write-AppLog ('运行失败：' + $_.Exception.ToString())
     try { [void][System.Windows.MessageBox]::Show("工作台发生错误：`r`n$($_.Exception.Message)", '个人工作台', 'OK', 'Error') } catch { }
