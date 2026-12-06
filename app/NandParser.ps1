@@ -1,7 +1,9 @@
 ﻿# NandParser.ps1：只读解析 NAND 测试 JSON（保持原文顺序）与 session 日志。
 # 本文件中的函数不修改任何输入文件。
 
-Add-Type -AssemblyName System.Runtime.Serialization
+# System.Runtime.Serialization 只在真正解析 JSON 时才需要，延迟到 Import-WbJsonFile 内首次加载，
+# 避免 dot-source 本文件时（启动关键路径）产生额外程序集加载耗时。
+$script:WbSerializationLoaded = $false
 
 # ---------- JSON ----------
 function Read-WbJsonNode {
@@ -41,6 +43,10 @@ function Read-WbJsonNode {
 function Import-WbJsonFile {
     param([Parameter(Mandatory)][string]$Path)
     if (-not [System.IO.File]::Exists($Path)) { throw "文件不存在：$Path" }
+    if (-not $script:WbSerializationLoaded) {
+        Add-Type -AssemblyName System.Runtime.Serialization
+        $script:WbSerializationLoaded = $true
+    }
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $bytes = $bytes[3..($bytes.Length - 1)] }
     $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($bytes, [System.Xml.XmlDictionaryReaderQuotas]::Max)

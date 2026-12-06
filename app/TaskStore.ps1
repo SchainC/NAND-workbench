@@ -24,8 +24,10 @@ function New-WbState {
 function ConvertTo-WbHashtable($Obj) {
     if ($null -eq $Obj) { return $null }
     if ($Obj -is [System.Array]) {
-        $arr = @()
-        foreach ($x in $Obj) { $arr += ,(ConvertTo-WbHashtable $x) }
+        # 固定长度数组一次分配，替代 $arr += 的 O(n²) 反复拷贝。
+        $n = $Obj.Length
+        $arr = [object[]]::new($n)
+        for ($i = 0; $i -lt $n; $i++) { $arr[$i] = ConvertTo-WbHashtable $Obj[$i] }
         return ,$arr
     }
     if ($Obj -is [pscustomobject]) {
@@ -152,22 +154,48 @@ function Get-WbBucket($Task, [datetimeoffset]$Now) {
     return 'Later'
 }
 
+# 输入元素为 @{ Due = <已解析的 DateTimeOffset>; Task = <任务> }，按 Due 升序返回任务数组，
+# 避免排序时对同一条任务再次解析 ISO 时间。
+function Sort-WbTaskItemsByDue($Items) {
+    $ordered = @($Items | Sort-Object { $_.Due })
+    $result = [object[]]::new($ordered.Count)
+    for ($i = 0; $i -lt $ordered.Count; $i++) { $result[$i] = $ordered[$i].Task }
+    return $result
+}
+
 function Get-WbTaskViews($State, [datetimeoffset]$Now) {
     $w = Get-WbWeekRange $Now
-    $v = @{ Today = @(); Week = @(); Overdue = @(); All = @(); Active = @(); Counts = @{ Today = 0; Week = 0; Overdue = 0 } }
+    $todayDate = $Now.LocalDateTime.Date
+    $today = New-Object System.Collections.Generic.List[object]
+    $week = New-Object System.Collections.Generic.List[object]
+    $overdue = New-Object System.Collections.Generic.List[object]
+    $all = New-Object System.Collections.Generic.List[object]
+    $active = New-Object System.Collections.Generic.List[object]
+    $countToday = 0
     foreach ($t in @($State['tasks'])) {
         if ($t['done'] -or $t['archived']) { continue }
-        $b = Get-WbBucket $t $Now
-        $v['All'] += $t
-        $v['Active'] += $t
-        if ($b -eq 'Today') { $v['Today'] += $t; $v['Week'] += $t; $v['Counts']['Today']++ }
-        elseif ($b -eq 'Week') { $v['Week'] += $t }
-        elseif ($b -eq 'Overdue') { $v['Overdue'] += $t; if ((Get-WbTaskDue $t) -ge $w.Start) { $v['Week'] += $t } }
+        # 每个任务只解析一次 due，分桶与排序都复用它。
+        $due = Get-WbTaskDue $t
+        [void]$all.Add($t)
+        $item = @{ Due = $due; Task = $t }
+        [void]$active.Add($item)
+        if ($due -le $Now) {
+            [void]$overdue.Add($item)
+            if ($due -ge $w.Start) { [void]$week.Add($item) }
+        } elseif ($due.LocalDateTime.Date -eq $todayDate) {
+            [void]$today.Add($item); [void]$week.Add($item); $countToday++
+        } elseif ($due -lt $w.End) {
+            [void]$week.Add($item)
+        }
     }
-    foreach ($k in 'Today', 'Week', 'Overdue', 'Active') { $v[$k] = @($v[$k] | Sort-Object { Get-WbTaskDue $_ }) }
-    $v['Counts']['Week'] = $v['Week'].Count
-    $v['Counts']['Overdue'] = $v['Overdue'].Count
-    return $v
+    return @{
+        Today   = @(Sort-WbTaskItemsByDue $today)
+        Week    = @(Sort-WbTaskItemsByDue $week)
+        Overdue = @(Sort-WbTaskItemsByDue $overdue)
+        All     = @($all.ToArray())
+        Active  = @(Sort-WbTaskItemsByDue $active)
+        Counts  = @{ Today = $countToday; Week = $week.Count; Overdue = $overdue.Count }
+    }
 }
 
 function Get-WbDueReminders($State, [datetimeoffset]$Now) {

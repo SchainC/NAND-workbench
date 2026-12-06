@@ -2,9 +2,24 @@
 # 预设表 BakePresets.json 中的“时＋分”是提醒采用的时长；小数小时仅作对照展示。
 
 function Import-BakePresets([string]$Path) {
-    $doc = Import-WbJsonFile $Path
-    if (-not $doc.Contains('presets')) { throw "预设文件缺少 presets：$Path" }
-    return @($doc['presets'])
+    # 预设表结构简单且固定，这里用内置 ConvertFrom-Json 自行解析，避免依赖 NandParser.ps1 的
+    # Import-WbJsonFile（那样会触发 System.Runtime.Serialization 程序集加载，拖慢启动）。
+    if (-not [System.IO.File]::Exists($Path)) { throw "文件不存在：$Path" }
+    $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    $doc = $null
+    try { $doc = $raw | ConvertFrom-Json } catch { throw "JSON 无法解析：$Path（$($_.Exception.Message)）" }
+    $presetsProp = $(if ($null -ne $doc) { $doc.PSObject.Properties['presets'] } else { $null })
+    if ($null -eq $presetsProp -or $null -eq $presetsProp.Value) { throw "预设文件缺少 presets：$Path" }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($p in @($presetsProp.Value)) {
+        if ($p -is [pscustomobject]) {
+            # 转成有序哈希表，保证 $p['tempC'] 与 $p.tempC 两种访问方式都可用（与原结构一致）。
+            $h = [ordered]@{}
+            foreach ($prop in $p.PSObject.Properties) { $h[$prop.Name] = $prop.Value }
+            [void]$list.Add($h)
+        } else { [void]$list.Add($p) }
+    }
+    return ,$list.ToArray()
 }
 
 function Find-BakePreset($Presets, [int]$TempC, [string]$Condition) {
