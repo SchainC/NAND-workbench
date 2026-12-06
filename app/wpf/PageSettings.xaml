@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Controls.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Grid.Resources>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="60"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <StackPanel Grid.Row="0">
+                <TextBlock Text="设置" Style="{StaticResource Text.H1}"/>
+                <TextBlock Text="配置统一日志目录，查看自动同步结果和本地数据位置" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+              </StackPanel>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                      <TextBlock Text="JSON 脚本目录" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="100"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="82"/>
+                          <ColumnDefinition Width="92"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="JSON 目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsPlanRoot" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsPlanBrowse" Grid.Column="2" Content="浏览…" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsPlanSave" Grid.Column="3" Content="保存" Style="{StaticResource Button.Base}"/>
+                      </Grid>
+                      <TextBlock x:Name="SettingsPlanHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                 Text="解析 session 日志里的 &lt;Script&gt; 时，先在这个目录（含子目录）按同名 JSON 查找，再回退到所选 JSON 目录和日志目录。"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                      <TextBlock Text="日志同步设置" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="100"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="82"/>
+                          <ColumnDefinition Width="92"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="统一日志目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsRoot" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsBrowse" Grid.Column="2" Content="浏览…" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsOpen" Grid.Column="3" Content="打开目录" Style="{StaticResource Button.Base}"/>
+                      </Grid>
+                      <TextBlock x:Name="SettingsLast" Text="打开时检查一次，之后每 30 分钟检查；上次检查：尚未检查"
+                                 Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
+                      <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="186"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="SettingsSave" Grid.Column="0" Content="保存目录并立即检查" Style="{StaticResource Button.Primary}" MinWidth="176" HorizontalAlignment="Left"/>
+                        <TextBlock x:Name="SettingsTest" Grid.Column="1" Text="尚未设置；只扫描该目录及其子目录中的 session*.dat。"
+                                   Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                      </Grid>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                      <TextBlock Text="最近检查结果" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <TextBox x:Name="SettingsMessages" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="110"
+                               FontFamily="{StaticResource Font.Mono}" FontSize="11" BorderThickness="0" Background="{DynamicResource Brush.Surface}"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                      <TextBlock Text="本地数据与备份" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <TextBlock x:Name="SettingsRecovery" Text="" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}" TextWrapping="Wrap"/>
+                      <Grid Margin="0,6,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="SettingsDataPath" Grid.Column="0" Text="数据位置：" Style="{StaticResource Text.Caption}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                          <Button x:Name="SettingsOpenData" Content="打开数据目录" Style="{StaticResource Button.Base}" MinWidth="112" Margin="0,0,6,0"/>
+                          <Button x:Name="SettingsCopyPath" Content="复制路径" Style="{StaticResource Button.Base}" MinWidth="84"/>
+                        </StackPanel>
+                      </Grid>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </ScrollViewer>
+              <TextBlock Grid.Row="2" Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
+                         Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextAlignment="Right"
+                         Margin="0,8,-10,0"/>
+</Grid>

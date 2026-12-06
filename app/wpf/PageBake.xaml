@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Controls.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Grid.Resources>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="60"/>
+                <RowDefinition Height="42"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+              <StackPanel Grid.Row="0">
+                <TextBlock Text="Bake 取样" Style="{StaticResource Text.H1}"/>
+                <TextBlock Text="按累计条件换算，或按预设和固定时长生成取样提醒" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+              </StackPanel>
+              <Border Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top" Padding="2" CornerRadius="8"
+                      Background="{DynamicResource Brush.SurfaceSubtle}">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="BakeTabStage" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="累计条件换算（阿伦尼乌斯）" IsChecked="True"/>
+                  <RadioButton x:Name="BakeTabFixed" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="预设 / 固定时长"/>
+                </StackPanel>
+              </Border>
+              <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="56*"/>
+                  <ColumnDefinition Width="44*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,8,0">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                      <TextBlock Text="取样参数" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="126"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="样品 / 批次 *" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="BakeSample" Grid.Column="1" Style="{StaticResource TextBox.Base}"/>
+                      </Grid>
+                      <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="126"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="66"/>
+                          <ColumnDefinition Width="70"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="放入时间" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <DatePicker x:Name="BakePutDate" Grid.Column="1" Style="{StaticResource DatePicker.Base}"/>
+                        <TextBox x:Name="BakePutTime" Grid.Column="2" Style="{StaticResource TextBox.Base}" Text="12:00" Margin="6,0,6,0"/>
+                        <Button x:Name="BakeNow" Grid.Column="3" Content="此刻" Style="{StaticResource Button.Base}" Height="30" MinWidth="54"/>
+                      </Grid>
+                      <Border Height="1" Background="{DynamicResource Brush.Line}" Margin="0,4,0,8"/>
+                      <StackPanel x:Name="BakeStagePanel">
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="本次温度 (°C)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakeStageTemp" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="125" Margin="0,0,10,0"/>
+                          <TextBlock Grid.Column="2" Text="活化能 Ea (eV)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakeEa" Grid.Column="3" Style="{StaticResource TextBox.Base}" Text="1.0"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="64"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="目标温度 / 时长" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakeTargetTemp" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="40" Margin="0,0,6,0"/>
+                          <TextBox x:Name="BakeTargetDuration" Grid.Column="2" Style="{StaticResource TextBox.Base}" Text="1" Margin="0,0,6,0"/>
+                          <ComboBox x:Name="BakeTargetUnit" Grid.Column="3" Style="{StaticResource ComboBox.Base}">
+                            <ComboBoxItem Content="分钟"/>
+                            <ComboBoxItem Content="小时"/>
+                            <ComboBoxItem Content="天"/>
+                            <ComboBoxItem Content="年"/>
+                          </ComboBox>
+                        </Grid>
+                        <CheckBox x:Name="BakePrevOn" Content="扣除已完成的累计 Bake" Style="{StaticResource CheckBox.Base}" Margin="126,2,0,6"/>
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="64"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="上次温度 / 时长" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakePrevTemp" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="125" Margin="0,0,6,0"/>
+                          <TextBox x:Name="BakePrevDuration" Grid.Column="2" Style="{StaticResource TextBox.Base}" Text="" Margin="0,0,6,0"/>
+                          <ComboBox x:Name="BakePrevUnit" Grid.Column="3" Style="{StaticResource ComboBox.Base}">
+                            <ComboBoxItem Content="分钟"/>
+                            <ComboBoxItem Content="小时"/>
+                            <ComboBoxItem Content="天"/>
+                            <ComboBoxItem Content="年"/>
+                          </ComboBox>
+                        </Grid>
+                      </StackPanel>
+                      <StackPanel x:Name="BakeFixedPanel" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="烘烤温度" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <ComboBox x:Name="BakeFixedTemp" Grid.Column="1" Style="{StaticResource ComboBox.Base}">
+                            <ComboBoxItem Content="125°C"/>
+                            <ComboBoxItem Content="100°C"/>
+                            <ComboBoxItem Content="自定义"/>
+                          </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="自定义温度 °C" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakeCustomTemp" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="125"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="使用工况" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <ComboBox x:Name="BakeFixedCondition" Grid.Column="1" Style="{StaticResource ComboBox.Base}"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="126"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="30"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="自定义时长" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <TextBox x:Name="BakeHours" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="0" Margin="0,0,6,0"/>
+                          <TextBlock Grid.Column="2" Text="时" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                          <Grid Grid.Column="3">
+                            <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*"/>
+                              <ColumnDefinition Width="22"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="BakeMinutes" Grid.Column="0" Style="{StaticResource TextBox.Base}" Text="0"/>
+                            <TextBlock Grid.Column="1" Text="分" Style="{StaticResource Text.Body}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                          </Grid>
+                        </Grid>
+                      </StackPanel>
+                      <TextBlock Text="累计换算按阿伦尼乌斯公式，1 年按 365 天；提醒时长向上取整到分钟。" Style="{StaticResource Text.Caption}"
+                                 TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    </StackPanel>
+                  </ScrollViewer>
+                </Border>
+
+                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="8,0,0,0">
+                  <Grid>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="*"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="BakeHeading" Grid.Row="0" Text="预计取样" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                    <Border Grid.Row="1" Style="{StaticResource Card.Subtle}" Padding="12,10">
+                      <StackPanel>
+                        <TextBlock x:Name="BakePreview" Text="—" Style="{StaticResource Text.Metric}" Foreground="{DynamicResource Brush.Accent}" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="BakeDetails" Text="" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="BakeGuide" Grid.Row="2" Text="" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    <Border x:Name="BakeWarningPanel" Grid.Row="3" Background="{DynamicResource Brush.OrangeSoft}" CornerRadius="4"
+                            Padding="8,6" Margin="0,8,0,0" Visibility="Collapsed">
+                      <TextBlock x:Name="BakeWarning" Text="" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}" TextWrapping="Wrap"/>
+                    </Border>
+                    <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,10,0,0">
+                      <Button x:Name="BakeSave" Content="保存提醒" Style="{StaticResource Button.Primary}" MinWidth="92" Margin="0,0,6,0"/>
+                      <Button x:Name="BakeNew" Content="新建取样" Style="{StaticResource Button.Base}" MinWidth="86" Margin="0,0,6,0"/>
+                      <Button x:Name="BakeView" Content="查看待办" Style="{StaticResource Button.Base}" MinWidth="86"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+              </Grid>
+</Grid>
