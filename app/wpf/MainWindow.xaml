@@ -161,6 +161,7 @@
               <Grid.RowDefinitions>
                 <RowDefinition Height="38"/>
                 <RowDefinition Height="66"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
               </Grid.RowDefinitions>
               <Grid Grid.Row="0">
@@ -228,7 +229,31 @@
                 </Border>
               </Grid>
 
-              <Grid Grid.Row="2">
+              <Border x:Name="OvUndoBar" Grid.Row="2" Background="{DynamicResource Brush.SurfaceAlt}"
+                      BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" CornerRadius="7"
+                      Padding="12,5" Margin="0,0,0,6" Visibility="Collapsed">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Grid.Column="0" Width="6" Height="6" CornerRadius="3" Background="{DynamicResource Brush.Green}"
+                          VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBlock x:Name="OvUndoText" Grid.Column="1" Text="" Style="{StaticResource Text.Body}"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  <Button x:Name="OvUndoBtn" Grid.Column="2" Content="撤销" Style="{StaticResource Button.Base}"
+                          Height="24" MinWidth="54" Padding="10,0" Margin="10,0,6,0"/>
+                  <Button x:Name="OvQuickArchiveBtn" Grid.Column="3" Content="立即归档" Style="{StaticResource Button.Primary}"
+                          Height="24" MinWidth="74" Padding="10,0" Margin="0,0,6,0"/>
+                  <Button x:Name="OvUndoClose" Grid.Column="4" Content="✕" Style="{StaticResource Button.Ghost}"
+                          Height="24" Width="24" MinWidth="24" Padding="0" ToolTip="关闭提示" AutomationProperties.Name="关闭提示"/>
+                </Grid>
+              </Border>
+
+              <Grid Grid.Row="3">
                 <Grid.RowDefinitions>
                   <RowDefinition x:Name="OvPriorityRow" Height="55*" MinHeight="120"/>
                   <RowDefinition x:Name="OvSplitterRow" Height="6"/>
@@ -263,8 +288,21 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="类型" Width="58" Binding="{Binding Kind}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="标题" Width="*" MinWidth="150" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="类型" Width="58">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Kind}" Foreground="{Binding RowTextBrush}" Style="{StaticResource DataGrid.Text}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="标题" Width="*" MinWidth="150">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Title}" Foreground="{Binding TitleBrush}" TextDecorations="{Binding TitleDecorations}"
+                                           Style="{StaticResource DataGrid.Text}" ToolTip="{Binding Title}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
                           <DataGridTemplateColumn Header="进度" Width="74">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>

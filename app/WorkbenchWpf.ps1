@@ -39,6 +39,9 @@ $script:UpdatingGrid = $false
 $script:UpdatingFilters = $false
 $script:Navigating = $false
 $script:LastRefresh = [datetime]::MinValue
+$script:UndoState = $null
+$script:UndoTimer = $null
+$script:SessionCompletedIds = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:Bake = @{ Loading = $true; Mode = 'Stage'; Task = $null; Result = $null }
 $script:NandDetailState = 'Normal'
 $script:Nand = @{
@@ -543,6 +546,157 @@ function Set-TasksArchived($Tasks, [bool]$Archived) {
     }
     Save-State
 }
+function Get-TaskCompletedLocalDate($Task) {
+    if ($null -eq $Task -or -not $Task.completedAt) { return $null }
+    try {
+        $dto = [datetimeoffset]::Parse([string]$Task.completedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+        return $dto.LocalDateTime.Date
+    } catch { return $null }
+}
+function Test-TaskCompletedToday($Task, [datetime]$TodayDate) {
+    if ($null -eq $Task -or -not $Task.done) { return $false }
+    if ($script:SessionCompletedIds -and $script:SessionCompletedIds.Contains([string]$Task.id)) { return $true }
+    $cd = Get-TaskCompletedLocalDate $Task
+    return ($null -ne $cd -and $cd -eq $TodayDate)
+}
+function Get-TaskRowStyle($Task) {
+    $isDone = ($null -ne $Task -and [bool]$Task.done)
+    return @{
+        IsDone           = $isDone
+        RowBrush         = $(if ($isDone) { Get-Brush 'Brush.Done' } else { Get-Brush 'Brush.Text' })
+        TitleDecorations = $(if ($isDone) { [System.Windows.TextDecorations]::Strikethrough } else { $null })
+    }
+}
+function New-TaskUndoSnapshot($Task) {
+    $prevStatus = [string]$Task.status
+    if (-not $prevStatus) { $prevStatus = $(if ($Task.done) { 'Done' } else { 'NotStarted' }) }
+    return @{
+        Task            = $Task
+        PrevStatus      = $prevStatus
+        PrevDone        = [bool]$Task.done
+        PrevCompletedAt = $Task.completedAt
+        PrevArchived    = [bool]$Task.archived
+        PrevArchivedAt  = $Task.archivedAt
+    }
+}
+function Sync-UndoToastUi {
+    $st = $script:UndoState
+    $vis = $(if ($null -ne $st) { 'Visible' } else { 'Collapsed' })
+    $msg = $(if ($null -ne $st) { [string]$st.Message } else { '' })
+    $qaVis = $(if ($null -ne $st -and [bool]$st.CanQuickArchive) { 'Visible' } else { 'Collapsed' })
+    foreach ($pair in @(
+            @{ Bar = $script:Ui.OvUndoBar; Text = $script:Ui.OvUndoText; Quick = $script:Ui.OvQuickArchiveBtn },
+            @{ Bar = $script:Ui.TodoUndoBar; Text = $script:Ui.TodoUndoText; Quick = $script:Ui.TodoQuickArchiveBtn }
+        )) {
+        if ($pair.Bar) { $pair.Bar.Visibility = $vis }
+        if ($pair.Text) { $pair.Text.Text = $msg }
+        if ($pair.Quick) { $pair.Quick.Visibility = $qaVis }
+    }
+}
+function Hide-UndoToast {
+    if ($script:UndoTimer) { try { $script:UndoTimer.Stop() } catch { } }
+    $script:UndoState = $null
+    Sync-UndoToastUi
+}
+function Show-UndoToast([hashtable]$State) {
+    $script:UndoState = $State
+    Sync-UndoToastUi
+    if ($null -eq $script:UndoTimer) {
+        $script:UndoTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:UndoTimer.Interval = [TimeSpan]::FromSeconds(5)
+        $script:UndoTimer.Add_Tick({ Hide-UndoToast })
+    }
+    $script:UndoTimer.Stop()
+    $script:UndoTimer.Interval = [TimeSpan]::FromSeconds(5)
+    $script:UndoTimer.Start()
+}
+function Invoke-UndoAction {
+    $st = $script:UndoState
+    if ($null -eq $st) { return }
+    foreach ($snap in @($st.Tasks)) {
+        $t = $snap.Task
+        if ($null -eq $t) { continue }
+        $t.status = $snap.PrevStatus
+        $t.done = [bool]$snap.PrevDone
+        $t.completedAt = $snap.PrevCompletedAt
+        $t.archived = [bool]$snap.PrevArchived
+        $t.archivedAt = $snap.PrevArchivedAt
+        if (-not $t.done -and $script:SessionCompletedIds) { [void]$script:SessionCompletedIds.Remove([string]$t.id) }
+    }
+    Save-State
+    Hide-UndoToast
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+}
+function Invoke-QuickArchiveAction {
+    $st = $script:UndoState
+    if ($null -eq $st) { return }
+    $targets = @($st.Tasks | ForEach-Object { $_.Task } | Where-Object { $null -ne $_ })
+    if ($targets.Count -eq 0) { Hide-UndoToast; return }
+    Set-TasksArchived $targets $true
+    $title = $(if ($targets.Count -eq 1) { "已将「$($targets[0].title)」完成并归档" } else { "已将 $($targets.Count) 项待办完成并归档" })
+    Show-UndoToast @{ Tasks = $st.Tasks; CanQuickArchive = $false; Message = $title }
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+}
+function Invoke-ArchiveTasksWithUndo($Tasks) {
+    $targets = @($Tasks | Where-Object { $null -ne $_ -and $_.done -and -not $_.archived })
+    if ($targets.Count -eq 0) { return }
+    $snaps = @($targets | ForEach-Object { New-TaskUndoSnapshot $_ })
+    Set-TasksArchived $targets $true
+    $msg = $(if ($targets.Count -eq 1) { "已归档「$($targets[0].title)」" } else { "已归档 $($targets.Count) 项待办" })
+    Show-UndoToast @{ Tasks = $snaps; CanQuickArchive = $false; Message = $msg }
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+}
+function Invoke-TaskCheckToggle($Task) {
+    if ($null -eq $Task) { return }
+    $snap = New-TaskUndoSnapshot $Task
+    $done = (-not [bool]$Task.done)
+    Toggle-Task $Task $done
+    if ($done) {
+        [void]$script:SessionCompletedIds.Add([string]$Task.id)
+        $autoArch = ($script:State.settings -and [bool]$script:State.settings.autoArchiveOnDone)
+        if ($autoArch) {
+            Set-TaskArchived $Task $true
+            Show-UndoToast @{ Tasks = @($snap); CanQuickArchive = $false; Message = "已将「$($Task.title)」完成并归档" }
+        } else {
+            Show-UndoToast @{ Tasks = @($snap); CanQuickArchive = $true; Message = "已将「$($Task.title)」标记为已完成" }
+        }
+    } else {
+        [void]$script:SessionCompletedIds.Remove([string]$Task.id)
+        if ($script:UndoState -and @($script:UndoState.Tasks | Where-Object { $_.Task -and $_.Task.id -eq $Task.id }).Count -gt 0) {
+            Hide-UndoToast
+        }
+    }
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+}
+function New-OverviewRow($Task, [datetimeoffset]$Now) {
+    $rowStyle = Get-TaskRowStyle $Task
+    $isDone = $rowStyle.IsDone
+    if ($isDone) {
+        $st = '已完成 · ' + (Get-DueText $Task)
+        $brush = Get-Brush 'Brush.Done'
+        $weight = 'Normal'
+    } else {
+        $b = Get-WbBucket $Task $Now
+        if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $Task); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
+        elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $Task).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
+        else { $st = Get-DueText $Task; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
+    }
+    $kind = $(if ($Task.kind -eq 'Bake') { 'Bake' } elseif ($Task.kind -eq 'NandEta') { 'NAND' } else { '个人' })
+    $sv = Get-TaskStatusVisual $Task
+    $starV = Get-TaskStarVisual $Task
+    return (New-Row @{
+        Done = $isDone; Kind = $kind; Title = [string]$Task.title
+        TitleDecorations = $rowStyle.TitleDecorations; TitleBrush = $rowStyle.RowBrush; RowTextBrush = $rowStyle.RowBrush
+        WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
+        Stars = $starV.Stars; StarBrush = $starV.Brush
+        TagText = (Get-TaskTagText $Task)
+        Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $Task
+    })
+}
 function Update-Overview {
     $now = [datetimeoffset]::Now
     $v = Get-WbTaskViews $script:State $now
@@ -555,23 +709,17 @@ function Update-Overview {
 
     $sortMode = Get-ComboSelectedTag $script:Ui.OverviewSort 'DueAsc'
     $activeSorted = Sort-WbTasks $v.Active $sortMode
+    $todayDate = $now.LocalDateTime.Date
+    $doneToday = @($script:State.tasks | Where-Object { $null -ne $_ -and -not $_.archived -and $_.done -and (Test-TaskCompletedToday $_ $todayDate) } |
+            Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-WbTaskDue $_ } })
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($t in @($activeSorted)) {
         if ($null -eq $t) { continue }
-        $b = Get-WbBucket $t $now
-        if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $t); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
-        elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $t).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
-        else { $st = Get-DueText $t; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
-        $kind = $(if ($t.kind -eq 'Bake') { 'Bake' } elseif ($t.kind -eq 'NandEta') { 'NAND' } else { '个人' })
-        $sv = Get-TaskStatusVisual $t
-        $starV = Get-TaskStarVisual $t
-        $rows.Add((New-Row @{
-            Done = [bool]$t.done; Kind = $kind; Title = [string]$t.title
-            WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
-            Stars = $starV.Stars; StarBrush = $starV.Brush
-            TagText = (Get-TaskTagText $t)
-            Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $t
-        }))
+        $rows.Add((New-OverviewRow $t $now))
+    }
+    foreach ($t in $doneToday) {
+        if ($null -eq $t) { continue }
+        $rows.Add((New-OverviewRow $t $now))
     }
     Set-GridItems $script:Ui.OverviewGrid $rows
     $priorityCount = $rows.Count
@@ -655,6 +803,38 @@ function Update-TodoTagFilterOptions {
         $cb.SelectedIndex = $selIndex
     } finally { $script:UpdatingFilters = $false }
 }
+function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Views) {
+    if ($Filter -eq 'All') {
+        return @($State.tasks | Where-Object { $null -ne $_ -and -not $_.archived } | Sort-Object { Get-WbTaskDue $_ })
+    }
+    $todayDate = $Now.LocalDateTime.Date
+    $w = Get-WbWeekRange $Now
+    $base = switch ($Filter) {
+        'Today' { @($Views.Today) }
+        'Week' { @($Views.Week) }
+        'Overdue' { @($Views.Overdue) }
+        default { @() }
+    }
+    $list = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($t in $base) {
+        if ($null -ne $t -and $seen.Add([string]$t.id)) { [void]$list.Add($t) }
+    }
+    foreach ($t in @($State.tasks)) {
+        if ($null -eq $t -or $t.archived -or -not $t.done) { continue }
+        if ($seen.Contains([string]$t.id)) { continue }
+        $due = $null
+        try { $due = Get-WbTaskDue $t } catch { continue }
+        $include = $false
+        switch ($Filter) {
+            'Today' { $include = ($due.LocalDateTime.Date -eq $todayDate) -or (Test-TaskCompletedToday $t $todayDate) }
+            'Week' { $include = ($due -ge $w.Start -and $due -lt $w.End) }
+            'Overdue' { $include = ($due -le $Now) }
+        }
+        if ($include -and $seen.Add([string]$t.id)) { [void]$list.Add($t) }
+    }
+    return ,($list.ToArray())
+}
 function Update-Todo {
     if (-not $script:PagesLoaded['Todo']) { return }
     $selected = Get-SelectedTodo
@@ -665,12 +845,7 @@ function Update-Todo {
     if ($script:ShowArchive) {
         $list = @($archived | Sort-Object { $(if ($_.archivedAt) { $_.archivedAt } else { $_.completedAt }) } -Descending)
     } else {
-        $list = switch ($script:Filter) {
-            'Today' { $v.Today }
-            'Week' { $v.Week }
-            'Overdue' { $v.Overdue }
-            default { @($script:State.tasks | Where-Object { -not $_.archived } | Sort-Object { Get-WbTaskDue $_ }) }
-        }
+        $list = Get-TodoBucketTasks $script:State $script:Filter $now $v
     }
     $statusFilter = Get-ComboSelectedTag $script:Ui.TodoStatusFilter 'All'
     if ($statusFilter -ne 'All') {
@@ -699,6 +874,7 @@ function Update-Todo {
     $rows = @{ Test = (New-Object System.Collections.Generic.List[object]); Personal = (New-Object System.Collections.Generic.List[object]) }
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
+        $rowStyle = Get-TaskRowStyle $t
         $sv = Get-TaskStatusVisual $t
         $starV = Get-TaskStarVisual $t
         $noteV = Get-TaskNotesVisual $t
@@ -708,7 +884,8 @@ function Update-Todo {
         if ($t.kind -eq 'NandEta') { $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' }) }
         $category = Get-TodoCategory $t
         $values = @{
-            Done = [bool]$t.done; Title = [string]$t.title
+            Done = $rowStyle.IsDone; Title = [string]$t.title
+            TitleDecorations = $rowStyle.TitleDecorations; TitleBrush = $rowStyle.RowBrush; RowTextBrush = $rowStyle.RowBrush
             WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
             Stars = $starV.Stars; StarBrush = $starV.Brush; StarToolTip = $starV.ToolTip
             TagText = $tagText
@@ -792,9 +969,7 @@ function Invoke-GridCheck($Grid, $Event) {
     if ($src -is [System.Windows.Controls.CheckBox]) {
         $row = $src.DataContext
         if ($row -and $row.PSObject.Properties['Task'] -and $row.Task) {
-            Toggle-Task $row.Task (-not [bool]$row.Task.done)
-            if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview }
-            if ($script:Ui.PageTodo.Visibility -eq 'Visible') { Update-Todo }
+            Invoke-TaskCheckToggle $row.Task
             $Event.Handled = $true
         }
     }
@@ -880,7 +1055,7 @@ function Add-GridContextMenu($Grid) {
     $archiveSel.Add_Click({
             param($s, $e)
             $tasks = @(& $getGridTasks $Grid | Where-Object { $_.done -and -not $_.archived })
-            if ($tasks.Count -gt 0) { Set-TasksArchived $tasks $true; Update-Todo; Update-Overview }
+            if ($tasks.Count -gt 0) { Invoke-ArchiveTasksWithUndo $tasks }
         }.GetNewClosure())
     $cm.Add_Opened({
             param($s, $e)
@@ -898,10 +1073,7 @@ function Add-GridContextMenu($Grid) {
     $toggle.Add_Click({
             param($s, $e)
             $t = Get-SelectedTask $Grid
-            if ($t) {
-                Toggle-Task $t (-not [bool]$t.done)
-                Update-Todo; Update-Overview
-            }
+            if ($t) { Invoke-TaskCheckToggle $t }
         }.GetNewClosure())
     $locate = New-Object System.Windows.Controls.MenuItem
     $locate.Header = '在待办页定位'; $locate.Style = $script:Window.Resources['MenuItem.Base']
@@ -1973,6 +2145,10 @@ function Update-Settings {
     $u.SettingsRecovery.Visibility = $(if ($rec) { 'Visible' } else { 'Collapsed' })
     $u.SettingsDataPath.Text = '数据位置：' + $script:StateDir
     $u.SettingsDataPath.ToolTip = $script:StateDir
+    if ($u.SettingsAutoArchiveOnDone) {
+        $script:UpdatingFilters = $true
+        try { $u.SettingsAutoArchiveOnDone.IsChecked = [bool]$script:State.settings.autoArchiveOnDone } finally { $script:UpdatingFilters = $false }
+    }
     Update-StatusBar
 }
 function Save-SettingsRoot {
@@ -2033,6 +2209,16 @@ function Initialize-Settings {
             try { [System.Windows.Clipboard]::SetText($script:StateDir) }
             catch { [void][System.Windows.MessageBox]::Show('复制路径失败：' + $_.Exception.Message, '个人工作台') }
         })
+    if ($u.SettingsAutoArchiveOnDone) {
+        $saveAutoArchive = {
+            if ($script:UpdatingFilters) { return }
+            $script:State.settings.autoArchiveOnDone = [bool]$script:Ui.SettingsAutoArchiveOnDone.IsChecked
+            Save-State
+            Update-StatusBar
+        }
+        $u.SettingsAutoArchiveOnDone.Add_Checked($saveAutoArchive)
+        $u.SettingsAutoArchiveOnDone.Add_Unchecked($saveAutoArchive)
+    }
     Update-Settings
 }
 
@@ -2149,7 +2335,8 @@ $script:UiNamesShell = @(
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
     'KpiTodayCard', 'KpiWeekCard', 'KpiOverdueCard', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar',
-    'OverviewSort', 'OvPriorityRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard',
+    'OverviewSort', 'OvUndoBar', 'OvUndoText', 'OvUndoBtn', 'OvQuickArchiveBtn', 'OvUndoClose',
+    'OvPriorityRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
     'PageNand', 'PageBake', 'PageTodo', 'PageSettings',
     'StatusText', 'StatusRight'
@@ -2172,6 +2359,7 @@ $script:UiNamesByPage = @{
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
         'TodoStatusFilter', 'TodoTagFilter', 'TodoSort', 'TodoSelectAllDone',
         'TodoActionBar', 'TodoSelectionHint', 'TodoSetInProgress', 'TodoSetNotStarted',
+        'TodoUndoBar', 'TodoUndoText', 'TodoUndoBtn', 'TodoQuickArchiveBtn', 'TodoUndoClose',
         'TodoArchiveToggle', 'TodoNew', 'TodoBakeNew', 'TodoEdit', 'TodoNand', 'TodoArchive', 'TodoUnarchive',
         'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText',
         'TodoTestRow', 'TodoSplitterRow', 'TodoPersonalRow', 'TodoTestCard', 'TodoPersonalCard',
@@ -2181,7 +2369,7 @@ $script:UiNamesByPage = @{
     Settings = @(
         'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
-        'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint'
+        'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone'
     )
 }
 function Get-UiElementsForScope($Scope, [string[]]$Names) {
@@ -2258,6 +2446,9 @@ function Initialize-ShellAndOverview {
     $u.OvBake.Add_Click({ Show-Page 'Bake' })
     $u.OvCheck.Add_Click({ Start-SyncScan $true })
     $u.OvNew.Add_Click({ Save-Task $null })
+    if ($u.OvUndoBtn) { $u.OvUndoBtn.Add_Click({ Invoke-UndoAction }) }
+    if ($u.OvQuickArchiveBtn) { $u.OvQuickArchiveBtn.Add_Click({ Invoke-QuickArchiveAction }) }
+    if ($u.OvUndoClose) { $u.OvUndoClose.Add_Click({ Hide-UndoToast }) }
 
     foreach ($g in @($u.OverviewGrid, $u.OverviewTestGrid)) {
         $g.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] { param($s, $e) Invoke-GridCheck $s $e }, $true)
@@ -2499,11 +2690,12 @@ function Initialize-Todo {
     }
     $u.TodoArchive.Add_Click({
             $sel = @(Get-SelectedTodos | Where-Object { $_.done })
-            if ($sel.Count -gt 0) {
-                foreach ($t in $sel) { Set-TaskArchived $t $true }
-                Update-Todo; Update-Overview
-            }
+            if ($sel.Count -gt 0) { Invoke-ArchiveTasksWithUndo $sel }
         })
+    if ($u.TodoUndoBtn) { $u.TodoUndoBtn.Add_Click({ Invoke-UndoAction }) }
+    if ($u.TodoQuickArchiveBtn) { $u.TodoQuickArchiveBtn.Add_Click({ Invoke-QuickArchiveAction }) }
+    if ($u.TodoUndoClose) { $u.TodoUndoClose.Add_Click({ Hide-UndoToast }) }
+    Sync-UndoToastUi
     $u.TodoUnarchive.Add_Click({
             $sel = @(Get-SelectedTodos)
             if ($sel.Count -gt 0) {
@@ -2552,6 +2744,11 @@ function Write-Marker {
             NandSessionLeft = $script:Ui.NandSessionGrid.Items.Count; NandSessionRight = $script:Ui.NandSessionGrid2.Items.Count
             NandJsonText = [string]$script:Ui.NandJson.Text; NandJsonAfterSwitch = [string]$script:Nand.JsonAfterSwitch
             TodoRows = (Get-TodoRowCount); OvRows = $script:Ui.OverviewGrid.Items.Count; OvBindRows = $script:Ui.OverviewTestGrid.Items.Count
+            OvActiveRows = @($script:Ui.OverviewGrid.Items | Where-Object { -not $_.Done }).Count
+            OvDoneRows = @($script:Ui.OverviewGrid.Items | Where-Object { $_.Done }).Count
+            OvUndoVisible = ($script:Ui.OvUndoBar -and $script:Ui.OvUndoBar.Visibility -eq 'Visible')
+            OvClickedRowRetained = $(if ($script:State.tasks.Count -gt 0) { @($script:Ui.OverviewGrid.Items | Where-Object { $_.Task -and $_.Task.id -eq $script:State.tasks[0].id -and $_.Done }).Count -eq 1 } else { $false })
+            KpiToday = [int]$script:Ui.KpiToday.Text; KpiWeek = [int]$script:Ui.KpiWeek.Text; KpiOverdue = [int]$script:Ui.KpiOverdue.Text
             Form = "$([int]$script:Window.Width)x$([int]$script:Window.Height)"
             ActualForm = "$([int]$script:Window.ActualWidth)x$([int]$script:Window.ActualHeight)"
             ClickDone = $(if ($script:State.tasks.Count -gt 0) { [bool]$script:State.tasks[0].done } else { $null })
@@ -2578,7 +2775,7 @@ try {
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
     Write-Diag 'boot'
-    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
+    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
     Initialize-AppShellIdentity
     Initialize-AppIcon
     # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
@@ -2678,7 +2875,7 @@ try {
             if ($script:Closed) { return }
             $script:Closed = $true
             Write-Diag 'Closed'
-            foreach ($timer in @($script:UiTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
+            foreach ($timer in @($script:UiTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
             if ($script:Sync.Busy -and $script:Sync.Ps) { try { $script:Sync.Ps.Stop() } catch { }; try { $script:Sync.Rs.Dispose() } catch { } }
             try { Stop-NandJobs } catch { }
             try { Write-Marker } catch { }
@@ -2712,6 +2909,7 @@ try {
             }
             if ($env:WB_SMOKE) { Write-Diag 'Run-Smoke start'; Run-Smoke; Write-Diag 'Run-Smoke done' }
             if ($env:WB_TODO_TEST) { Write-Diag 'Run-TodoFeatures start'; Run-TodoFeatures; Write-Diag 'Run-TodoFeatures done' }
+            if ($env:WB_PROP1_TEST) { Write-Diag 'Run-Prop1UxTest start'; Run-Prop1UxTest; Write-Diag 'Run-Prop1UxTest done' }
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     try { Update-Reminders } catch { }

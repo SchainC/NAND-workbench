@@ -68,6 +68,15 @@
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>
+                      <TextBlock Text="待办交互设置" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <CheckBox x:Name="SettingsAutoArchiveOnDone" Style="{StaticResource CheckBox.Base}"
+                                Content="勾选「完成」时自动归档（极简模式，双页同步生效）"/>
+                      <TextBlock Text="默认关闭：勾选「完成」仅标记为已完成，总览当日任务会灰显沉底保留；开启后勾选「完成」将立即归档并通过提示条支持撤销。"
+                                 Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
                       <TextBlock Text="最近检查结果" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
                       <TextBox x:Name="SettingsMessages" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="110"
                                FontFamily="{StaticResource Font.Mono}" FontSize="11" BorderThickness="0" Background="{DynamicResource Brush.Surface}"/>

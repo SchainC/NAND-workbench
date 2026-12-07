@@ -14,7 +14,7 @@ function Get-WbStateDir {
 function New-WbState {
     return @{
         schemaVersion = 1
-        settings      = @{ logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null }
+        settings      = @{ logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null; autoArchiveOnDone = $false }
         tasks         = @()
         shown         = @{}
         lastSync      = $null
@@ -47,6 +47,7 @@ function Update-WbStateDefaults($State) {
     foreach ($k in @($fresh.Keys)) { if (-not $State.ContainsKey($k)) { $State[$k] = $fresh[$k] } }
     if ($null -eq $State['settings'] -or $State['settings'] -isnot [hashtable]) { $State['settings'] = @{ logRoot = $null; syncMinutes = 30 } }
     foreach ($k in @($fresh['settings'].Keys)) { if (-not $State['settings'].ContainsKey($k)) { $State['settings'][$k] = $fresh['settings'][$k] } }
+    $State['settings']['autoArchiveOnDone'] = [bool]$State['settings']['autoArchiveOnDone']
     if ($State['tasks'] -isnot [System.Array]) { $State['tasks'] = @() }
     if ($State['syncMessages'] -isnot [System.Array]) { $State['syncMessages'] = @() }
     if ($null -eq $State['shown'] -or $State['shown'] -isnot [hashtable]) { $State['shown'] = @{} }

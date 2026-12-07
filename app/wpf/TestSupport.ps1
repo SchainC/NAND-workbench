@@ -47,8 +47,7 @@ function Run-Smoke {
         }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'click' -and $script:Ui.OverviewGrid.Items.Count -gt 0) {
             $row = $script:Ui.OverviewGrid.Items[0]
-            Toggle-Task $row.Task (-not [bool]$row.Task.done)
-            Update-Overview
+            Invoke-TaskCheckToggle $row.Task
         }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'estimate') {
             $target = $null
@@ -288,14 +287,14 @@ function Set-FtCombo($Combo, [string]$Tag) {
 }
 function Get-VisualDescendants($Element) {
     $out = New-Object System.Collections.Generic.List[object]
-    if ($null -eq $Element) { return ,([object[]]@()) }
+    if ($null -eq $Element) { return @() }
     $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Element)
     for ($i = 0; $i -lt $count; $i++) {
         $c = [System.Windows.Media.VisualTreeHelper]::GetChild($Element, $i)
         [void]$out.Add($c)
-        foreach ($d in (Get-VisualDescendants $c)) { [void]$out.Add($d) }
+        foreach ($d in @(Get-VisualDescendants $c)) { [void]$out.Add($d) }
     }
-    return ,([object[]]$out.ToArray())
+    return $out.ToArray()
 }
 function Invoke-FtSaveTask($Task, [hashtable]$Fields) {
     # 用 DispatcherTimer 在模态对话框的消息循环里自动填表并点击确定。
@@ -448,9 +447,15 @@ function Run-TodoFeatures {
 
         Show-Page 'Overview'
         [void](Set-FtCombo $script:Ui.OverviewSort 'PriorityDesc')
-        $ovPri = @($script:Ui.OverviewGrid.Items | ForEach-Object { [int]$_.Task.priority })
+        $ovItems = @($script:Ui.OverviewGrid.Items)
+        $ovPri = @($ovItems | Where-Object { -not $_.Done } | ForEach-Object { [int]$_.Task.priority })
         $ovDescOk = $true
         for ($i = 1; $i -lt $ovPri.Count; $i++) { if ($ovPri[$i] -gt $ovPri[$i - 1]) { $ovDescOk = $false } }
+        $seenDone = $false
+        foreach ($r in $ovItems) {
+            if ($r.Done) { $seenDone = $true }
+            elseif ($seenDone) { $ovDescOk = $false }
+        }
         Add-FtCheck '总览按星级降序' $ovDescOk ("星级 $($ovPri -join ',')")
         [void](Set-FtCombo $script:Ui.OverviewSort 'DueAsc')
         Show-Page 'Todo'
@@ -479,4 +484,152 @@ function Run-TodoFeatures {
         [System.IO.File]::WriteAllText($out, (ConvertTo-Json -InputObject @{ Checks = $checks; Failed = $failed } -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         Write-Diag ("Run-TodoFeatures wrote $out checks=$($checks.Count) failed=$failed")
     } catch { try { Write-Diag ('Run-TodoFeatures write failed: ' + $_.Exception.Message) } catch { } }
+}
+
+# ------------------------------ Proposal 1 UX 自动化（WB_PROP1_TEST） ------------------------------
+function Invoke-GridRowCheckBox($Grid, [string]$Title) {
+    $Grid.UpdateLayout(); Pump-Ui
+    $row = Get-FtRowByTitle $Grid $Title
+    if ($null -eq $row) { throw "找不到行：$Title" }
+    $Grid.ScrollIntoView($row)
+    $Grid.UpdateLayout(); Pump-Ui
+    $container = $Grid.ItemContainerGenerator.ContainerFromItem($row)
+    if ($null -eq $container) { throw "找不到行容器：$Title" }
+    [void]$container.ApplyTemplate()
+    $container.UpdateLayout(); Pump-Ui
+    $cell = $Grid.Columns[0].GetCellContent($row)
+    if ($cell) { [void]$cell.ApplyTemplate(); $cell.UpdateLayout() }
+    $cb = @(Get-VisualDescendants $(if ($cell) { $cell } else { $container }) | Where-Object { $_ -is [System.Windows.Controls.CheckBox] })[0]
+    if ($null -eq $cb -and $cell -and [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cell) -gt 0) {
+        $child0 = [System.Windows.Media.VisualTreeHelper]::GetChild($cell, 0)
+        if ($child0 -is [System.Windows.Controls.CheckBox]) { $cb = $child0 }
+    }
+    if ($null -eq $cb) {
+        $cellInfo = $(if ($cell) { "$($cell.GetType().Name) children=$([System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cell))" } else { 'cell=null' })
+        $contInfo = "$($container.GetType().Name) children=$([System.Windows.Media.VisualTreeHelper]::GetChildrenCount($container))"
+        throw "找不到 CheckBox：$Title ($cellInfo; $contInfo)"
+    }
+    Invoke-FtClick $cb
+    $Grid.UpdateLayout(); Pump-Ui
+}
+
+function Test-RowStrikeAndMuted($Row, $DoneBrush) {
+    if ($null -eq $Row -or $null -eq $Row.TitleDecorations) { return $false }
+    $hasStrike = ($Row.TitleDecorations.Count -gt 0 -and [string]$Row.TitleDecorations[0].Location -eq 'Strikethrough')
+    return ($hasStrike -and $Row.TitleBrush.Color -eq $DoneBrush.Color)
+}
+
+function Run-Prop1UxTest {
+    $script:FtResults = New-Object System.Collections.Generic.List[object]
+    try {
+        Show-Page 'Overview'
+        $script:Window.UpdateLayout(); Pump-Ui
+        $doneBrush = Get-Brush 'Brush.Done'
+        $textBrush = Get-Brush 'Brush.Text'
+
+        # 1. 初始态：昨日已完成不进入总览，本日/本周/逾期计数正确，UndoBar 折叠
+        $ovRowYest = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 昨日已完成'
+        Add-FtCheck '总览不显示昨日已完成项' ($null -eq $ovRowYest)
+        Add-FtCheck '初始 OvUndoBar 折叠' ($script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
+        $initTodayKpi = [int]$script:Ui.KpiToday.Text
+
+        # 2. 总览点击复选框：标记为 Done（不归档），KPI -1，灰显沉底保留，弹出 OvUndoBar
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 今日待办'
+        $tToday = Get-FtTask 'P1 今日待办'
+        Add-FtCheck '点击完成写入 Done 且未归档' ([string]$tToday.status -ceq 'Done' -and [bool]$tToday.done -and -not [bool]$tToday.archived)
+        Add-FtCheck '点击完成后本日 KPI 减 1' ([int]$script:Ui.KpiToday.Text -eq ($initTodayKpi - 1)) ("KPI $($script:Ui.KpiToday.Text)")
+        $ovItems = @($script:Ui.OverviewGrid.Items)
+        $ovRowDone = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
+        $isBottom = ($ovItems.Count -gt 0 -and $ovItems[$ovItems.Count - 1].Task.id -eq $tToday.id)
+        Add-FtCheck '已完成行沉底保留在总览末尾' ($null -ne $ovRowDone -and $isBottom -and [bool]$ovRowDone.Done)
+        Add-FtCheck '已完成行带删除线与灰显文字' (Test-RowStrikeAndMuted $ovRowDone $doneBrush)
+        Add-FtCheck '显示 OvUndoBar 与立即归档按钮' ($script:Ui.OvUndoBar.Visibility -eq 'Visible' -and $script:Ui.OvQuickArchiveBtn.Visibility -eq 'Visible' -and $script:Ui.OvUndoText.Text -like '*P1 今日待办*')
+
+        # 3. 点击撤销：恢复 NotStarted，KPI 恢复，隐藏 OvUndoBar
+        Invoke-FtClick $script:Ui.OvUndoBtn
+        $script:Window.UpdateLayout(); Pump-Ui
+        $tToday = Get-FtTask 'P1 今日待办'
+        $ovRowRestored = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
+        Add-FtCheck '撤销恢复为 NotStarted 且清 completedAt' ([string]$tToday.status -ceq 'NotStarted' -and -not [bool]$tToday.done -and $null -eq $tToday.completedAt)
+        Add-FtCheck '撤销后本日 KPI 恢复' ([int]$script:Ui.KpiToday.Text -eq $initTodayKpi)
+        Add-FtCheck '撤销后移除删除线与恢复默认前景色' ($null -ne $ovRowRestored -and $null -eq $ovRowRestored.TitleDecorations -and $ovRowRestored.TitleBrush.Color -eq $textBrush.Color)
+        Add-FtCheck '撤销后 OvUndoBar 隐藏' ($script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
+
+        # 4. 再次点击完成 + 点击立即归档：archived=$true 并从总览移除
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 今日待办'
+        Invoke-FtClick $script:Ui.OvQuickArchiveBtn
+        $script:Window.UpdateLayout(); Pump-Ui
+        $tToday = Get-FtTask 'P1 今日待办'
+        $ovAfterArch = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
+        Add-FtCheck '立即归档写入 archived=true 并从总览移除' ([bool]$tToday.archived -and $null -eq $ovAfterArch -and $script:Ui.OvQuickArchiveBtn.Visibility -eq 'Collapsed')
+        Invoke-FtClick $script:Ui.OvUndoClose
+        Add-FtCheck '点击关闭按钮立即收起 OvUndoBar' ($script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
+
+        # 5. 总览沉底已完成行再次勾选复选框：原地取消完成（NotStarted）
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 逾期任务'
+        $tOver = Get-FtTask 'P1 逾期任务'
+        Add-FtCheck '逾期任务标记为 Done' ([bool]$tOver.done)
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 逾期任务'
+        $tOver = Get-FtTask 'P1 逾期任务'
+        Add-FtCheck '总览已完成行再次勾选恢复 NotStarted' ([string]$tOver.status -ceq 'NotStarted' -and -not [bool]$tOver.done -and $script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
+
+        # 6. 待办页筛选一致性：Today / Week / Overdue 保留未归档已完成项 + 删除线样式
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 今日保留完成'
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 本周待办'
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 逾期任务'
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 测试 Bake'
+        Invoke-FtClick $script:Ui.OvUndoClose
+
+        Show-Page 'Todo'
+        $testGrid = $script:Ui.TodoTestGrid
+        $personalGrid = $script:Ui.TodoPersonalGrid
+        Set-TodoFilter 'Today'
+        $rToday = Get-FtRowByTitle $personalGrid 'P1 今日保留完成'
+        $rTestDone = Get-FtRowByTitle $testGrid 'P1 测试 Bake'
+        Add-FtCheck '待办 Today 保留未归档已完成项且带删除线' (Test-RowStrikeAndMuted $rToday $doneBrush)
+        Add-FtCheck '待办测试区已完成项带删除线与灰显' (Test-RowStrikeAndMuted $rTestDone $doneBrush)
+
+        Set-TodoFilter 'Week'
+        $rWeek = Get-FtRowByTitle $personalGrid 'P1 本周待办'
+        Add-FtCheck '待办 Week 保留未归档已完成项' ($null -ne $rWeek -and [bool]$rWeek.Done)
+
+        Set-TodoFilter 'Overdue'
+        $rOver = Get-FtRowByTitle $personalGrid 'P1 逾期任务'
+        $rYest = Get-FtRowByTitle $personalGrid 'P1 昨日已完成'
+        Add-FtCheck '待办 Overdue 保留未归档已完成项' ($null -ne $rOver -and $null -ne $rYest)
+
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'NotStarted')
+        Add-FtCheck '进度筛选未开始时排除已完成项' ((Get-FtRowByTitle $personalGrid 'P1 逾期任务') -eq $null)
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'All')
+        Add-FtCheck '进度恢复全部状态后重新显示已完成项' ((Get-FtRowByTitle $personalGrid 'P1 逾期任务') -ne $null)
+
+        # 7. 设置页 autoArchiveOnDone 开关 + 自动归档 + 撤销恢复
+        Show-Page 'Settings'
+        $chk = $script:Ui.SettingsAutoArchiveOnDone
+        Add-FtCheck '设置页 autoArchiveOnDone 默认未勾选' (-not [bool]$chk.IsChecked -and -not [bool]$script:State.settings.autoArchiveOnDone)
+        $chk.IsChecked = $true
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '开启 autoArchiveOnDone 写入设置' ([bool]$script:State.settings.autoArchiveOnDone)
+
+        Show-Page 'Overview'
+        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 自动归档项'
+        $tAuto = Get-FtTask 'P1 自动归档项'
+        Add-FtCheck '极简模式下勾选直接完成并归档且移出总览' ([bool]$tAuto.done -and [bool]$tAuto.archived -and (Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 自动归档项') -eq $null)
+        Add-FtCheck '极简模式提示条显示撤销且隐藏立即归档' ($script:Ui.OvUndoBar.Visibility -eq 'Visible' -and $script:Ui.OvQuickArchiveBtn.Visibility -eq 'Collapsed')
+
+        Invoke-FtClick $script:Ui.OvUndoBtn
+        $script:Window.UpdateLayout(); Pump-Ui
+        $tAuto = Get-FtTask 'P1 自动归档项'
+        Add-FtCheck '极简模式撤销同时还原 done=false 与 archived=false' (-not [bool]$tAuto.done -and [string]$tAuto.status -ceq 'NotStarted' -and -not [bool]$tAuto.archived -and $null -eq $tAuto.archivedAt -and $null -ne (Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 自动归档项'))
+    } catch {
+        Add-FtCheck 'Run-Prop1UxTest 异常' $false $_.Exception.Message
+    }
+    try {
+        $out = Join-Path $script:StateDir 'prop1-ux.json'
+        $checks = $script:FtResults.ToArray()
+        $failed = 0
+        foreach ($c in $checks) { if (-not $c.Pass) { $failed++ } }
+        [System.IO.File]::WriteAllText($out, (ConvertTo-Json -InputObject @{ Checks = $checks; Failed = $failed } -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Diag ("Run-Prop1UxTest wrote $out checks=$($checks.Count) failed=$failed")
+    } catch { try { Write-Diag ('Run-Prop1UxTest write failed: ' + $_.Exception.Message) } catch { } }
 }

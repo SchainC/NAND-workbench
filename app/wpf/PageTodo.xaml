@@ -13,6 +13,7 @@
                 <RowDefinition Height="36"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
               </Grid.RowDefinitions>
               <!-- Row 0: 单行页头（标题 + 分段筛选胶囊 + 右侧主操作） -->
@@ -94,8 +95,32 @@
                 <TextBlock x:Name="TodoArchiveBannerText" Text="归档模式：此处显示已归档事项，可选择取消归档。"
                            Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}"/>
               </Border>
-              <!-- Row 4: 双分区表格（空分区自动收起） -->
-              <Grid Grid.Row="4">
+              <!-- Row 4: 非阻塞完成/归档撤销提示条 -->
+              <Border x:Name="TodoUndoBar" Grid.Row="4" Background="{DynamicResource Brush.SurfaceAlt}"
+                      BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" CornerRadius="7"
+                      Padding="12,5" Margin="0,0,0,4" Visibility="Collapsed">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Grid.Column="0" Width="6" Height="6" CornerRadius="3" Background="{DynamicResource Brush.Green}"
+                          VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBlock x:Name="TodoUndoText" Grid.Column="1" Text="" Style="{StaticResource Text.Body}"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  <Button x:Name="TodoUndoBtn" Grid.Column="2" Content="撤销" Style="{StaticResource Button.Base}"
+                          Height="24" MinWidth="54" Padding="10,0" Margin="10,0,6,0"/>
+                  <Button x:Name="TodoQuickArchiveBtn" Grid.Column="3" Content="立即归档" Style="{StaticResource Button.Primary}"
+                          Height="24" MinWidth="74" Padding="10,0" Margin="0,0,6,0"/>
+                  <Button x:Name="TodoUndoClose" Grid.Column="4" Content="✕" Style="{StaticResource Button.Ghost}"
+                          Height="24" Width="24" MinWidth="24" Padding="0" ToolTip="关闭提示" AutomationProperties.Name="关闭提示"/>
+                </Grid>
+              </Border>
+              <!-- Row 5: 双分区表格（空分区自动收起） -->
+              <Grid Grid.Row="5">
                 <Grid.RowDefinitions>
                   <RowDefinition x:Name="TodoTestRow" Height="50*" MinHeight="130"/>
                   <RowDefinition x:Name="TodoSplitterRow" Height="6"/>
@@ -118,7 +143,14 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="标题" Width="*" MinWidth="150" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="标题" Width="*" MinWidth="150">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Title}" Foreground="{Binding TitleBrush}" TextDecorations="{Binding TitleDecorations}"
+                                           Style="{StaticResource DataGrid.Text}" ToolTip="{Binding Title}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
                           <DataGridTemplateColumn Header="进度" Width="72">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
@@ -152,8 +184,20 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="来源" Width="84" Binding="{Binding Source}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="同步" Width="68" Binding="{Binding Sync}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="来源" Width="84">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Source}" Foreground="{Binding RowTextBrush}" Style="{StaticResource DataGrid.Text}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="同步" Width="68">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Sync}" Foreground="{Binding RowTextBrush}" Style="{StaticResource DataGrid.Text}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
                           <DataGridTemplateColumn Header="备注" Width="44">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
@@ -191,7 +235,14 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="标题" Width="*" MinWidth="160" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="标题" Width="*" MinWidth="160">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Title}" Foreground="{Binding TitleBrush}" TextDecorations="{Binding TitleDecorations}"
+                                           Style="{StaticResource DataGrid.Text}" ToolTip="{Binding Title}"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
                           <DataGridTemplateColumn Header="进度" Width="72">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>

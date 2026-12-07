@@ -53,6 +53,7 @@ try {
     $loaded = Load-WbState $legacyDir
     $st = $loaded.State
     Assert-Eq 1 $st['schemaVersion'] '迁移后 schemaVersion 保持 1'
+    Assert-True ($st['settings'].ContainsKey('autoArchiveOnDone') -and -not [bool]$st['settings']['autoArchiveOnDone']) '旧数据 settings.autoArchiveOnDone 默认为 false'
     $td = Find-WbTask $st 'done1'
     $tt = Find-WbTask $st 'todo1'
     Assert-Eq 'Done' $td['status'] '旧数据 done=true 推导为 Done'

@@ -61,7 +61,9 @@ foreach ($case in $cases) {
         }
         if ($case -eq 'click') {
             if (-not $m.ClickDone) { $fail.Add('ClickDone 不是 true') }
-            if ($m.OvRows -ge 10) { $fail.Add("点击完成后 OvRows=$($m.OvRows) 未减少") }
+            if ($m.OvActiveRows -ge 10) { $fail.Add("点击完成后活跃行 OvActiveRows=$($m.OvActiveRows) 未减少") }
+            if ($m.OvRows -lt 10 -or -not $m.OvClickedRowRetained) { $fail.Add("点击完成后已完成行未灰显沉底保留：OvRows=$($m.OvRows) Retained=$($m.OvClickedRowRetained)") }
+            if (-not $m.OvUndoVisible) { $fail.Add('点击完成后 OvUndoBar 未显示') }
         }
         if ($case -eq 'nand-single') {
             if ($m.NandResultCount -ne 1 -or (@($m.NandResultDies) -join ',') -ne '85') { $fail.Add('单日志结果不符') }
