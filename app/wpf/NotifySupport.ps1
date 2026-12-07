@@ -142,13 +142,22 @@ function global:Initialize-TrayIcon {
     $tray = New-Object System.Windows.Forms.NotifyIcon
     $tray.Icon = $icon
     $tray.Text = '个人工作台'
-    $tray.ContextMenuStrip = $menu
     $ctx.TrayIcon = $tray
     $ctx.TrayOwnedIcon = $icon
     $ctx.TrayMenu = $menu
     $ctx.MuteItem = $muteItem
     Sync-WbTrayMuteMenu
 
+    # 不交给 NotifyIcon 自动弹出，避免高缩放下菜单落到屏幕左上角。
+    $tray.Add_MouseUp({
+            param($sender, $eventArgs)
+            if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+                $trayMenu = $global:WbNotify.TrayMenu
+                if ($trayMenu -and -not $trayMenu.IsDisposed) {
+                    $trayMenu.Show([System.Windows.Forms.Cursor]::Position)
+                }
+            }
+        })
     $openItem.Add_Click({ Restore-WbMainWindow })
     $scanItem.Add_Click({ if ($global:WbNotify.ScanAction) { & $global:WbNotify.ScanAction $true } })
     $muteItem.Add_Click({

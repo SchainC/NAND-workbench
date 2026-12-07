@@ -105,6 +105,41 @@ function Get-WbRemoteRelativePath([string]$Root, [string]$FullPath) {
     return $relative
 }
 
+function Get-WbRemoteHostName([string]$UncRoot) {
+    if ($UncRoot -match '^\\\\([^\\]+)\\[^\\]+') { return $Matches[1] }
+    return ''
+}
+
+function Get-WbSessionTestComputer {
+    param(
+        [string]$Path,
+        $State
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '本机' }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    foreach ($root in @(Get-WbLogRoots $State)) {
+        foreach ($kind in @('remote', 'rdp')) {
+            $base = Join-Path $root $(if ($kind -eq 'remote') { '_wb_remote' } else { '_wb_rdp' })
+            try { $relative = Get-WbRemoteRelativePath $base $full } catch { continue }
+            $parts = @($relative -split '[\\/]')
+            if ($parts.Count -eq 0 -or -not $parts[0]) { continue }
+            if ($kind -eq 'rdp') { return $parts[0] }
+            $sourceId = $parts[0]
+            foreach ($source in @($State.settings.sessionSources)) {
+                if ([string]$source.id -eq $sourceId) {
+                    $hostName = Get-WbRemoteHostName ([string]$source.uncRoot)
+                    if ($hostName) { return $hostName }
+                    if ([string]$source.name) { return [string]$source.name }
+                    break
+                }
+            }
+            return $sourceId
+        }
+    }
+    if ($full -match '^\\\\([^\\]+)\\') { return $Matches[1] }
+    return '本机'
+}
+
 function Copy-WbRemoteFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,

@@ -40,46 +40,91 @@
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>
-                      <TextBlock Text="日志同步设置" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
-                      <Grid>
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="100"/>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="82"/>
-                          <ColumnDefinition Width="92"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="统一日志目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-                        <TextBox x:Name="SettingsRoot" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"/>
-                        <Button x:Name="SettingsBrowse" Grid.Column="2" Content="浏览…" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
-                        <Button x:Name="SettingsOpen" Grid.Column="3" Content="打开目录" Style="{StaticResource Button.Base}"/>
-                      </Grid>
-                      <TextBlock x:Name="SettingsLast" Text="打开时检查一次，之后每 30 分钟检查；上次检查：尚未检查"
-                                 Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
+                      <TextBlock Text="日志同步" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <DataGrid x:Name="SettingsRootGrid" Style="{StaticResource DataGrid.Base}"
+                                RowHeight="28" ColumnHeaderHeight="30" MinHeight="64" MaxHeight="150">
+                        <DataGrid.Columns>
+                          <DataGridTextColumn Header="日志目录" Width="*" Binding="{Binding Path}">
+                            <DataGridTextColumn.ElementStyle>
+                              <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+                                <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+                                <Setter Property="ToolTip" Value="{Binding Path}"/>
+                              </Style>
+                            </DataGridTextColumn.ElementStyle>
+                          </DataGridTextColumn>
+                          <DataGridTemplateColumn Header="状态" Width="104">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <StackPanel Orientation="Horizontal" Margin="8,0" VerticalAlignment="Center">
+                                  <Ellipse Width="6" Height="6" VerticalAlignment="Center">
+                                    <Ellipse.Style>
+                                      <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource Brush.Green}"/>
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding StatusText}" Value="无法访问">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </Ellipse.Style>
+                                  </Ellipse>
+                                  <TextBlock Text="{Binding StatusText}" Style="{StaticResource DataGrid.Text}" Margin="6,0,0,0"/>
+                                </StackPanel>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                      </DataGrid>
                       <Grid Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="100"/>
-                          <ColumnDefinition Width="90"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="SettingsRootAdd" Grid.Column="0" Content="＋ 添加日志目录"
+                                Style="{StaticResource Button.Subtle}" Foreground="{DynamicResource Brush.Accent}" MinWidth="132"/>
+                        <Button x:Name="SettingsOpen" Grid.Column="2" Content="打开目录" Style="{StaticResource Button.Base}"
+                                MinWidth="84" Margin="0,0,6,0" IsEnabled="False"/>
+                        <Button x:Name="SettingsRootRemove" Grid.Column="3" Content="移除" Style="{StaticResource Button.Base}"
+                                MinWidth="64" IsEnabled="False" ToolTip="仅移除配置，不删除磁盘文件"/>
+                      </Grid>
+                      <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="64"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="每" Style="{StaticResource Text.Body}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox x:Name="SettingsSyncMinutes" Grid.Column="1" Style="{StaticResource TextBox.Base}"
+                                 Text="30" TextAlignment="Center" ToolTip="同步间隔：1–1440 分钟，失焦或按 Enter 后保存"/>
+                        <TextBlock Grid.Column="2" Text="分钟自动检查" Style="{StaticResource Text.Body}"
+                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <Button x:Name="SettingsSave" Grid.Column="4" Content="立即检查" Style="{StaticResource Button.Primary}" MinWidth="92"/>
+                      </Grid>
+                      <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="Auto"/>
                           <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="同步间隔" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-                        <TextBox x:Name="SettingsSyncMinutes" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="30" Margin="0,0,6,0"/>
-                        <TextBlock Grid.Column="2" Text="分钟（1–1440）" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <Button x:Name="SettingsSyncSave" Grid.Column="3" Content="保存间隔" Style="{StaticResource Button.Base}" HorizontalAlignment="Left"/>
+                        <TextBlock x:Name="SettingsLast" Grid.Column="0" Text="上次检查：尚未检查" Style="{StaticResource Text.Caption}"/>
+                        <TextBlock x:Name="SettingsTest" Grid.Column="1" Text="尚未设置日志目录"
+                                   Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="12,0,0,0"/>
                       </Grid>
-                      <Grid Margin="0,8,0,0">
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="186"/>
-                          <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="SettingsSave" Grid.Column="0" Content="保存目录并立即检查" Style="{StaticResource Button.Primary}" MinWidth="176" HorizontalAlignment="Left"/>
-                        <TextBlock x:Name="SettingsTest" Grid.Column="1" Text="尚未设置；只扫描该目录及其子目录中的 session*.dat。"
-                                   Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                      </Grid>
+                      <TextBlock Text="第一个目录用于保存 SMB / RDP 同步镜像；移除目录仅修改配置，不删除文件。"
+                                 Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
-                    <StackPanel>
+                    <Expander IsExpanded="False" Background="Transparent" BorderThickness="0"
+                              Foreground="{DynamicResource Brush.Text}">
+                      <Expander.Header>
+                        <TextBlock Text="远程同步（SMB / RDP）" Style="{StaticResource Text.Section}"/>
+                      </Expander.Header>
+                      <StackPanel Margin="0,12,0,0">
+                        <StackPanel>
                       <TextBlock Text="内网测试机来源（SMB 只读）" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
                       <DataGrid x:Name="SettingsSourceGrid" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28" MinHeight="110" MaxHeight="200">
                         <DataGrid.Columns>
@@ -115,10 +160,9 @@
                       </StackPanel>
                       <TextBlock x:Name="SettingsSourceHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
                                  Text="使用当前 Windows 登录身份或 cmdkey 预配置凭据；应用不保存密码。镜像写入统一日志目录下的 _wb_remote。"/>
-                    </StackPanel>
-                  </Border>
-                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
-                    <StackPanel>
+                        </StackPanel>
+                        <Separator Margin="0,12" Background="{DynamicResource Brush.Line}"/>
+                        <StackPanel>
                       <TextBlock Text="RDP 映射盘同步助手（445 受限时）" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
                       <Grid>
                         <Grid.ColumnDefinitions>
@@ -141,7 +185,9 @@
                       </StackPanel>
                       <TextBlock x:Name="SettingsRdpHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
                                  Text="适用于 445 端口受限但可 RDP 连接的内网机台：导出 .rdp 映射本机盘符后，在测试机运行一次同步命令即可自动回传到 \\tsclient\...\_wb_rdp。"/>
-                    </StackPanel>
+                        </StackPanel>
+                      </StackPanel>
+                    </Expander>
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>

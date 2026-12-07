@@ -301,7 +301,9 @@ function Set-SidebarCollapsed([bool]$Collapsed) {
     if ($u.SidebarFooterCaption) { $u.SidebarFooterCaption.Visibility = $vis }
     if ($u.SidebarToggle) {
         $u.SidebarToggle.HorizontalAlignment = $(if ($Collapsed) { 'Center' } else { 'Right' })
-        $u.SidebarToggle.Content = $(if ($Collapsed) { [string][char]0xE76C } else { [string][char]0xE76B })
+        if ($u.SidebarToggleChevron) {
+            $u.SidebarToggleChevron.RenderTransform = [System.Windows.Media.RotateTransform]::new($(if ($Collapsed) { 180 } else { 0 }))
+        }
         $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
         [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
     }
@@ -1107,6 +1109,19 @@ function Add-GridContextMenu($Grid) {
             $tasks = @(& $getGridTasks $Grid | Where-Object { $_.done -and -not $_.archived })
             if ($tasks.Count -gt 0) { Invoke-ArchiveTasksWithUndo $tasks }
         }.GetNewClosure())
+    $delete = New-Object System.Windows.Controls.MenuItem
+    $delete.Header = '删除'; $delete.Style = $script:Window.Resources['MenuItem.Base']
+    $delete.Add_Click({
+            param($s, $e)
+            $tasks = & $getGridTasks $Grid
+            if ($tasks.Count -eq 0) { return }
+            $prompt = $(if ($tasks.Count -eq 1) { "删除待办「$($tasks[0].title)」？" } else { "删除选中的 $($tasks.Count) 项待办？" })
+            if ([System.Windows.MessageBox]::Show($script:Window, $prompt, '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
+            $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+            foreach ($t in $tasks) { [void]$ids.Add([string]$t.id) }
+            $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
+            Save-State; Update-Todo; Update-Overview
+        }.GetNewClosure())
     $cm.Add_Opened({
             param($s, $e)
             $tasks = & $getGridTasks $Grid
@@ -1117,6 +1132,8 @@ function Add-GridContextMenu($Grid) {
             $setInProgress.IsEnabled = ($tasks.Count -gt 0)
             $setDone.IsEnabled = ($tasks.Count -gt 0)
             $archiveSel.IsEnabled = (@($tasks | Where-Object { $_.done -and -not $_.archived }).Count -gt 0)
+            $delete.IsEnabled = ($tasks.Count -gt 0)
+            $delete.Header = $(if ($tasks.Count -gt 1) { "删除 ($($tasks.Count))" } else { '删除' })
         }.GetNewClosure())
     $toggle = New-Object System.Windows.Controls.MenuItem
     $toggle.Header = '完成 / 取消完成'; $toggle.Style = $script:Window.Resources['MenuItem.Base']
@@ -1135,6 +1152,8 @@ function Add-GridContextMenu($Grid) {
     [void]$cm.Items.Add($edit); [void]$cm.Items.Add($view)
     [void]$cm.Items.Add($setNotStarted); [void]$cm.Items.Add($setInProgress); [void]$cm.Items.Add($setDone); [void]$cm.Items.Add($archiveSel)
     [void]$cm.Items.Add($toggle); [void]$cm.Items.Add($locate)
+    [void]$cm.Items.Add((New-Object System.Windows.Controls.Separator))
+    [void]$cm.Items.Add($delete)
     $Grid.ContextMenu = $cm
 }
 
@@ -1711,6 +1730,7 @@ function Get-NandResultForSegmentIndex([int]$Index) {
     return (Get-NandResultForChainId ([string]$script:Nand.Segments[$Index].ChainId))
 }
 function Update-NandSessionRows {
+    Ensure-ModuleLoaded @('SessionRemote')
     $u = $script:Ui
     $was = $script:Nand.UpdatingList; $script:Nand.UpdatingList = $true
     try {
@@ -1718,6 +1738,7 @@ function Update-NandSessionRows {
         for ($i = 0; $i -lt $script:Nand.Segments.Count; $i++) {
             $seg = $script:Nand.Segments[$i]
             $name = [System.IO.Path]::GetFileName([string]$seg.SessionPath)
+            $testComputer = Get-WbSessionTestComputer -Path ([string]$seg.SessionPath) -State $script:State
             $r = Get-NandResultForSegmentIndex $i
             $die = '—'; $plan = '—'; $status = '待计算'; $eta = '—'
             if ($seg.Die) { $die = [string]$seg.Die }
@@ -1729,31 +1750,24 @@ function Update-NandSessionRows {
                 $status = $(if ($t.Complete -and $t.Eta) { '预计结束' } else { Get-PlanStatusText $t })
                 if ($t.Eta) { $eta = Format-WbTime $t.Eta -Seconds; $etaCount++ }
             }
-            $rows += (New-Row @{ Index = ($i + 1); FileName = $name; Die = $die; Script = $plan; Status = $status; Eta = $eta; Segment = $seg })
-            $script:Nand.ItemTexts += ('[{0}] {1} · Die {2} · {3} · {4} · {5}' -f ($i + 1), $name, $die, $plan, $status, $eta)
+            $rows += (New-Row @{ Index = ($i + 1); FileName = $name; TestComputer = $testComputer; Die = $die; Script = $plan; Status = $status; Eta = $eta; Segment = $seg })
+            $script:Nand.ItemTexts += ('[{0}] {1} · {2} · Die {3} · {4} · {5} · {6}' -f ($i + 1), $name, $testComputer, $die, $plan, $status, $eta)
         }
-        $half = [Math]::Ceiling($rows.Count / 2)
-        $leftRows = @(); $rightRows = @()
-        for ($k = 0; $k -lt $rows.Count; $k++) { if ($k -lt $half) { $leftRows += $rows[$k] } else { $rightRows += $rows[$k] } }
-        Set-GridItems $u.NandSessionGrid $leftRows
-        Set-GridItems $u.NandSessionGrid2 $rightRows
+        Set-GridItems $u.NandSessionGrid $rows
         $u.NandSessionEmpty.Visibility = $(if ($script:Nand.Segments.Count -gt 0) { 'Collapsed' } else { 'Visible' })
         $u.NandSessionTitle.Text = "Session 列表（共 $($script:Nand.Segments.Count) 项 · $etaCount 项已得出 ETA）"
     } finally { $script:Nand.UpdatingList = $was }
 }
 function Get-NandSelection {
-    $left = $script:Ui.NandSessionGrid; $right = $script:Ui.NandSessionGrid2
-    if ($right.SelectedIndex -ge 0) { return $left.Items.Count + $right.SelectedIndex }
-    return $left.SelectedIndex
+    return $script:Ui.NandSessionGrid.SelectedIndex
 }
 function Set-NandSelection([int]$Index) {
-    $left = $script:Ui.NandSessionGrid; $right = $script:Ui.NandSessionGrid2
-    if ($Index -lt 0 -or $Index -ge ($left.Items.Count + $right.Items.Count)) { return }
+    $grid = $script:Ui.NandSessionGrid
+    if ($Index -lt 0 -or $Index -ge $grid.Items.Count) { return }
     $was = $script:Nand.UpdatingList; $script:Nand.UpdatingList = $true
     try {
-        $left.SelectedIndex = -1; $right.SelectedIndex = -1
-        if ($Index -lt $left.Items.Count) { $left.SelectedIndex = $Index; $left.ScrollIntoView($left.Items[$Index]) }
-        else { $local = $Index - $left.Items.Count; $right.SelectedIndex = $local; $right.ScrollIntoView($right.Items[$local]) }
+        $grid.SelectedIndex = $Index
+        $grid.ScrollIntoView($grid.Items[$Index])
     } finally { $script:Nand.UpdatingList = $was }
     if (-not $was) { Select-NandResult }
 }
@@ -1806,23 +1820,30 @@ function Update-NandView {
     $t = $script:Nand.Timing
     if ($null -eq $t) { return }
     $u = $script:Ui
+    $formatStageDuration = {
+        param($Seconds)
+        return (Format-WbDuration $Seconds).Replace(' ', '').Replace('分钟', '分')
+    }
     $rows = @()
     foreach ($st in $t.Stages) {
         $kindText = $(if ($st.Kind -eq 'Cycle') { '循环' } else { '单次' })
         $doneText = ''
         if ($st.Kind -eq 'Cycle') {
             $progressText = $(if ($st.Segments -eq 0) { '0' } else { [string]$st.Progress })
-            $doneText = "$progressText / $([int]$st.Duplication)"
+            $doneText = "$progressText/$([int]$st.Duplication)"
         }
         $obsText = '—'
-        if ($null -ne $st.ObservedFirst) { $obsText = (Format-WbTime $st.ObservedFirst -Seconds) + ' ~ ' + (Format-WbTime $st.ObservedLast -Seconds) }
+        if ($null -ne $st.ObservedFirst) {
+            $obsEnd = $(if ($st.ObservedFirst.Date -eq $st.ObservedLast.Date) { $st.ObservedLast.ToString('HH:mm:ss') } else { Format-WbTime $st.ObservedLast -Seconds })
+            $obsText = (Format-WbTime $st.ObservedFirst -Seconds) + ' ~ ' + $obsEnd
+        }
         $estText = $(if ($script:Nand.Estimates.ContainsKey($st.Key)) { [string]$script:Nand.Estimates[$st.Key] } else { '' })
         $canEstimate = ($st.Kind -eq 'Once' -and ($st.Status -eq 'Unknown' -or $st.Status -eq 'UserEstimate'))
         $statusText = Get-StageStatusText $st.Status
         $statusBrush = $(if ($st.Status -eq 'Done') { Get-Brush 'Brush.Green' } elseif ($st.Status -in @('Estimated', 'UserEstimate')) { Get-Brush 'Brush.Accent' } elseif ($st.Status -in @('NeedsConfirm', 'Unknown')) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
         $rows += (New-Row @{
                 Index = $st.Index; Stage = ($st.Key + '  (' + $st.Folder + ')'); Kind = $kindText; Progress = $doneText
-                ObservedRange = $obsText; Observed = (Format-WbDuration $st.ObservedSeconds); Remaining = (Format-WbDuration $st.RemainingSeconds)
+                ObservedRange = $obsText; Observed = (& $formatStageDuration $st.ObservedSeconds); Remaining = (& $formatStageDuration $st.RemainingSeconds)
                 StatusText = $statusText; StatusBrush = $statusBrush; EstimateText = $estText; EstimateReadOnly = (-not $canEstimate); StageKey = $st.Key; StageInfo = $st
             })
     }
@@ -1935,7 +1956,6 @@ function Start-NandRecalc {
     $prevChain = [string]$n.SelectedChain
     if (-not $prevChain) {
         $selRow = $script:Ui.NandSessionGrid.SelectedItem
-        if (-not $selRow) { $selRow = $script:Ui.NandSessionGrid2.SelectedItem }
         if ($selRow) { $prevChain = [string]$selRow.Segment.ChainId }
     }
     Stop-NandJobs
@@ -2246,12 +2266,12 @@ function Update-SettingsRdpHint {
     $logRoot = [string]$script:State.settings.logRoot
     $hostText = $(if ($u.SettingsRdpHost) { $u.SettingsRdpHost.Text.Trim() } else { '' })
     if (-not $logRoot) {
-        $u.SettingsRdpHint.Text = '请先在上方设置「统一日志目录」（本地盘符路径，如 D:\TestLogs\Session），再生成 \\tsclient 镜像路径。'
+        $u.SettingsRdpHint.Text = '请先在上方设置至少一个「日志目录」（第一个需为本地盘符路径，如 D:\TestLogs\Session），再生成 \\tsclient 镜像路径。'
         Set-DynamicForeground $u.SettingsRdpHint 'Brush.TextMuted'
         return
     }
     if ($logRoot -notmatch '^[A-Za-z]:\\') {
-        $u.SettingsRdpHint.Text = '当前统一日志目录不是本地盘符路径，无法自动映射为 \\tsclient 路径。'
+        $u.SettingsRdpHint.Text = '当前第一个日志目录不是本地盘符路径，无法自动映射为 \\tsclient 路径。'
         Set-DynamicForeground $u.SettingsRdpHint 'Brush.Orange'
         return
     }
@@ -2272,7 +2292,7 @@ function Export-SettingsRdpFile {
     if (-not $hostAddr) { [void][System.Windows.MessageBox]::Show('请填写测试机 IP 或主机名（如 10.0.0.10）。', '个人工作台'); return }
     $logRoot = [string]$script:State.settings.logRoot
     if (-not $logRoot -or $logRoot -notmatch '^([A-Za-z]):') {
-        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的「统一日志目录」，以确定要映射的盘符。', '个人工作台'); return
+        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的第一个「日志目录」，以确定要映射的盘符。', '个人工作台'); return
     }
     $drive = $Matches[1].ToUpperInvariant()
     $content = New-WbRdpFileContent -HostAddress $hostAddr -DriveLetter $drive
@@ -2296,7 +2316,7 @@ function Copy-SettingsRdpCommand([switch]$Once) {
     if (-not $srcDir) { [void][System.Windows.MessageBox]::Show('请填写测试机日志目录（如 D:\TestLogs\Log）。', '个人工作台'); return }
     $logRoot = [string]$script:State.settings.logRoot
     if (-not $logRoot -or $logRoot -notmatch '^[A-Za-z]:\\') {
-        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的「统一日志目录」。', '个人工作台'); return
+        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的第一个「日志目录」。', '个人工作台'); return
     }
     $targetUnc = Get-WbRdpTargetPath -LogRoot $logRoot -HostAddress $hostAddr
     if ($Once) {
@@ -2314,12 +2334,53 @@ function Copy-SettingsRdpCommand([switch]$Once) {
         [void][System.Windows.MessageBox]::Show('复制命令失败：' + $_.Exception.Message, '个人工作台')
     }
 }
+function Get-SettingsRootRows {
+    $rows = @()
+    foreach ($root in @(Get-WbLogRoots $script:State)) {
+        $rows += [pscustomobject]@{
+            Path = [string]$root
+            StatusText = $(if ([System.IO.Directory]::Exists($root)) { '可访问' } else { '无法访问' })
+        }
+    }
+    return $rows
+}
+function Add-SettingsRoot([string]$Path) {
+    $path = Convert-WbLogRootPath $Path
+    if (-not $path) { [void][System.Windows.MessageBox]::Show('请选择日志目录。', '个人工作台'); return }
+    $roots = @(Get-WbLogRoots $script:State)
+    if (@($roots | Where-Object { [string]$_ -ieq $path }).Count -gt 0) {
+        Update-Settings
+        return
+    }
+    Set-WbLogRoots -State $script:State -Roots (@($roots) + @($path))
+    $script:Sync.Cache = @{}
+    Save-State
+    Update-Settings
+    Start-SyncScan $true
+}
+function Remove-SettingsRoot {
+    $selected = $script:Ui.SettingsRootGrid.SelectedItem
+    if ($null -eq $selected) { [void][System.Windows.MessageBox]::Show('请先在列表中选择要移除的日志目录。', '个人工作台'); return }
+    if ([System.Windows.MessageBox]::Show($script:Window, "移除日志目录「$($selected.Path)」？不会删除磁盘上的文件。", '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
+    $roots = @(Get-WbLogRoots $script:State | Where-Object { [string]$_ -ine [string]$selected.Path })
+    Set-WbLogRoots -State $script:State -Roots $roots
+    $script:Sync.Cache = @{}
+    Save-State
+    Update-Settings
+    if ($roots.Count -gt 0) { Start-SyncScan $true }
+}
+function Open-SettingsRoot {
+    $selected = $script:Ui.SettingsRootGrid.SelectedItem
+    $path = $(if ($null -ne $selected) { [string]$selected.Path } else { '' })
+    if ([System.IO.Directory]::Exists($path)) { Start-Process explorer.exe -ArgumentList ('"' + $path + '"') }
+    else { [void][System.Windows.MessageBox]::Show('目录不存在或无法访问。', '个人工作台') }
+}
 function Update-Settings {
     if (-not $script:PagesLoaded['Settings']) { return }
     $u = $script:Ui
-    $u.SettingsRoot.Text = [string]$script:State.settings.logRoot
     $u.SettingsPlanRoot.Text = [string]$script:State.settings.planRoot
     $u.SettingsSyncMinutes.Text = [string]$script:State.settings.syncMinutes
+    Set-GridItems $u.SettingsRootGrid @(Get-SettingsRootRows)
     Set-GridItems $u.SettingsSourceGrid @(Get-SettingsSourceRows)
     $sourceCount = @($script:State.settings.sessionSources).Count
     $mirrorPath = $(if ($script:State.settings.logRoot) { Join-Path $script:State.settings.logRoot '_wb_remote' } else { '尚未设置本地日志目录' })
@@ -2339,13 +2400,14 @@ function Update-Settings {
     }
     $last = '尚未检查'
     if ($script:State.lastSync) { $last = ([datetimeoffset]::Parse([string]$script:State.lastSync)).LocalDateTime.ToString('yyyy-MM-dd HH:mm') }
-    $u.SettingsLast.Text = '打开时检查一次，之后每 ' + [string]$script:State.settings.syncMinutes + ' 分钟检查；上次检查：' + $last
+    $u.SettingsLast.Text = '上次检查：' + $last
     $msgs = @($script:State.syncMessages)
     $u.SettingsMessages.Text = $(if ($msgs.Count -eq 0) { '（暂无）' } else { ($msgs -join "`r`n") })
-    $root = [string]$script:State.settings.logRoot
-    if ($root -and [System.IO.Directory]::Exists($root)) { $u.SettingsTest.Text = '目录可以访问'; Set-DynamicForeground $u.SettingsTest 'Brush.Green' }
-    elseif ($root) { $u.SettingsTest.Text = "无法访问：$root（已保留上次 ETA）"; Set-DynamicForeground $u.SettingsTest 'Brush.Orange' }
-    else { $u.SettingsTest.Text = '尚未设置；只扫描该目录及其子目录中的 session*.dat。'; Set-DynamicForeground $u.SettingsTest 'Brush.TextMuted' }
+    $roots = @(Get-WbLogRoots $script:State)
+    $accessibleRoots = @($roots | Where-Object { [System.IO.Directory]::Exists($_) }).Count
+    if ($roots.Count -eq 0) { $u.SettingsTest.Text = '尚未设置；只扫描已选目录及其子目录中的 session*.dat。'; Set-DynamicForeground $u.SettingsTest 'Brush.TextMuted' }
+    elseif ($accessibleRoots -eq $roots.Count) { $u.SettingsTest.Text = "$($roots.Count) 个日志目录均可访问"; Set-DynamicForeground $u.SettingsTest 'Brush.Green' }
+    else { $u.SettingsTest.Text = "$($roots.Count) 个日志目录，$accessibleRoots 个可访问；无法访问的目录已保留上次 ETA"; Set-DynamicForeground $u.SettingsTest 'Brush.Orange' }
     $rec = ''
     if ($script:Load.Recovered) { $rec = '主状态文件无法读取，已从上一份备份恢复。' }
     elseif ($script:Load.Errors.Count -gt 0) { $rec = '状态文件无法读取且没有可用备份，已新建空状态。' }
@@ -2368,12 +2430,11 @@ function Update-Settings {
     Update-StatusBar
 }
 function Save-SettingsRoot {
-    $script:State.settings.logRoot = $script:Ui.SettingsRoot.Text.Trim()
-    $script:Sync.Cache = @{}
-    Save-State
+    $roots = @(Get-WbLogRoots $script:State)
+    if ($roots.Count -eq 0) { [void][System.Windows.MessageBox]::Show('请先选择至少一个日志目录。', '个人工作台'); return }
     Update-SyncTimerInterval
-    Start-SyncScan $false
     Update-Settings
+    Start-SyncScan $true
 }
 function Save-SettingsPlanRoot {
     $script:State.settings.planRoot = $script:Ui.SettingsPlanRoot.Text.Trim()
@@ -2383,22 +2444,26 @@ function Save-SettingsPlanRoot {
 function Initialize-Settings {
     Ensure-ModuleLoaded @('SessionRemote')
     $u = $script:Ui
-    $u.SettingsBrowse.Add_Click({
+    $u.SettingsRootAdd.Add_Click({
             Add-Type -AssemblyName System.Windows.Forms
             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
             try {
-                $dlg.Description = '选择统一日志目录'
-                if ([System.IO.Directory]::Exists($script:Ui.SettingsRoot.Text)) { $dlg.SelectedPath = $script:Ui.SettingsRoot.Text }
-                if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $script:Ui.SettingsRoot.Text = $dlg.SelectedPath }
+                $dlg.Description = '选择要添加的日志目录'
+                $selected = $script:Ui.SettingsRootGrid.SelectedItem
+                $initial = $(if ($null -ne $selected) { [string]$selected.Path } else { [string]$script:State.settings.logRoot })
+                if ([System.IO.Directory]::Exists($initial)) { $dlg.SelectedPath = $initial }
+                if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Add-SettingsRoot $dlg.SelectedPath }
             } finally { $dlg.Dispose() }
         })
-    $u.SettingsOpen.Add_Click({
-            $path = $script:Ui.SettingsRoot.Text.Trim()
-            if ([System.IO.Directory]::Exists($path)) { Start-Process explorer.exe -ArgumentList ('"' + $path + '"') }
-            else { [void][System.Windows.MessageBox]::Show('目录不存在或无法访问。', '个人工作台') }
+    $u.SettingsOpen.Add_Click({ Open-SettingsRoot })
+    $u.SettingsRootRemove.Add_Click({ Remove-SettingsRoot })
+    $u.SettingsRootGrid.Add_SelectionChanged({
+            $hasSelection = $null -ne $script:Ui.SettingsRootGrid.SelectedItem
+            $script:Ui.SettingsOpen.IsEnabled = $hasSelection
+            $script:Ui.SettingsRootRemove.IsEnabled = $hasSelection
         })
     $u.SettingsSave.Add_Click({ Save-SettingsRoot })
-    $u.SettingsSyncSave.Add_Click({ Save-SettingsSyncMinutes })
+    $u.SettingsSyncMinutes.Add_LostFocus({ Save-SettingsSyncMinutes })
     $u.SettingsSyncMinutes.Add_KeyDown({
             param($s, $e)
             if ($e.Key -eq [System.Windows.Input.Key]::Enter) { Save-SettingsSyncMinutes; $e.Handled = $true }
@@ -2430,10 +2495,6 @@ function Initialize-Settings {
     $u.SettingsPlanRoot.Add_KeyDown({
             param($s, $e)
             if ($e.Key -eq [System.Windows.Input.Key]::Enter) { Save-SettingsPlanRoot; $e.Handled = $true }
-        })
-    $u.SettingsRoot.Add_KeyDown({
-            param($s, $e)
-            if ($e.Key -eq [System.Windows.Input.Key]::Enter) { Save-SettingsRoot; $e.Handled = $true }
         })
     $u.SettingsOpenData.Add_Click({
             if (-not [System.IO.Directory]::Exists($script:StateDir)) { [void][System.IO.Directory]::CreateDirectory($script:StateDir) }
@@ -2479,13 +2540,15 @@ function Initialize-Settings {
 }
 
 $script:SyncCode = @'
-param($root, $statePath, $cache, $appDir, $nowIso, $sourceFingerprint)
+param($roots, $statePath, $cache, $appDir, $nowIso, $sourceFingerprint)
 $ErrorActionPreference = 'Stop'
 foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'SessionSync', 'SessionRemote') { . (Join-Path $appDir ($m + '.ps1')) }
 $loaded = Load-WbState (Split-Path -Parent $statePath)
 $now = [datetimeoffset]::Parse($nowIso)
+$roots = @($roots | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+$root = $(if ($roots.Count -gt 0) { [string]$roots[0] } else { '' })
 $remote = Invoke-WbRemoteMirror -Root $root -State $loaded.State -Now $now
-$res = Invoke-WbSyncScan -Root $root -State $loaded.State -Now $now -Cache $cache
+$res = Invoke-WbSyncScan -Roots $roots -State $loaded.State -Now $now -Cache $cache
 $res.SourceResults = @($remote.SourceResults)
 $res.SourceStatus = $loaded.State.settings.syncSourceStatus
 $res.SourceFingerprint = $sourceFingerprint
@@ -2504,12 +2567,13 @@ foreach ($t in @($loaded.State.tasks)) {
 $res.TaskUpdates = $updates
 $res.Pending = $pending
 $res.Root = $root
+$res.Roots = @($roots)
 $res.StateDir = (Split-Path -Parent $statePath)
 $res
 '@
 function Get-WbSyncFingerprint {
     $payload = @{
-        root    = [string]$script:State.settings.logRoot
+        roots   = @(Get-WbLogRoots $script:State)
         sources = @($script:State.settings.sessionSources)
     }
     $json = ConvertTo-Json -InputObject $payload -Depth 6 -Compress
@@ -2526,9 +2590,9 @@ function Update-SyncTimerInterval {
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes($minutes)
 }
 function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
-    $root = [string]$script:State.settings.logRoot
-    if (-not $root) {
-        if ($Manual) { [void][System.Windows.MessageBox]::Show('请先在「设置」中选择统一日志目录。', '个人工作台') }
+    $roots = @(Get-WbLogRoots $script:State)
+    if ($roots.Count -eq 0) {
+        if ($Manual) { [void][System.Windows.MessageBox]::Show('请先在「设置」中至少选择一个日志目录。', '个人工作台') }
         return
     }
     if ($script:Sync.Busy) { if ($Manual) { $script:Ui.StatusText.Text = '正在检查，请稍候…' }; return }
@@ -2538,7 +2602,7 @@ function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
         $rs.Open()
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
-        [void]$ps.AddScript($script:SyncCode).AddArgument($root).AddArgument((Join-Path $script:StateDir 'state.json')).AddArgument($script:Sync.Cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument((Get-WbSyncFingerprint))
+        [void]$ps.AddScript($script:SyncCode).AddArgument([string[]]$roots).AddArgument((Join-Path $script:StateDir 'state.json')).AddArgument($script:Sync.Cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument((Get-WbSyncFingerprint))
         $script:Sync.Async = $ps.BeginInvoke(); $script:Sync.Ps = $ps; $script:Sync.Rs = $rs; $script:Sync.Busy = $true
         Update-StatusBar
     } catch {
@@ -2560,8 +2624,16 @@ function Complete-SyncScan {
         $script:State.lastSync = [datetimeoffset]::Now.ToString('o'); $script:State.lastSyncOk = $false
         $script:State.syncMessages = @("检查失败：$err"); $script:State.lastUpdated = 0
     } else {
-        # 结果必须对应当前状态目录、当前日志目录和来源指纹，否则丢弃，避免切页或改设置后串结果。
-        if ([string]$res.StateDir -ne [string]$script:StateDir -or [string]$res.Root -ne [string]$script:State.settings.logRoot -or [string]$res.SourceFingerprint -ne (Get-WbSyncFingerprint)) { return }
+        # 结果必须对应当前状态目录、当前日志目录列表和来源指纹，否则丢弃，避免切页或改设置后串结果。
+        $currentRoots = @(Get-WbLogRoots $script:State)
+        $resultRoots = @($res.Roots)
+        $rootsMatch = ($resultRoots.Count -eq $currentRoots.Count)
+        if ($rootsMatch) {
+            for ($i = 0; $i -lt $currentRoots.Count; $i++) {
+                if ([string]$resultRoots[$i] -ne [string]$currentRoots[$i]) { $rootsMatch = $false; break }
+            }
+        }
+        if ([string]$res.StateDir -ne [string]$script:StateDir -or -not $rootsMatch -or [string]$res.SourceFingerprint -ne (Get-WbSyncFingerprint)) { return }
         if ($null -eq $script:State.settings.syncSourceStatus -or $script:State.settings.syncSourceStatus -isnot [hashtable]) { $script:State.settings.syncSourceStatus = @{} }
         foreach ($id in @($res.SourceStatus.Keys)) { $script:State.settings.syncSourceStatus[$id] = $res.SourceStatus[$id] }
         $n = 0
@@ -2621,7 +2693,7 @@ function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 # ------------------------------ 主窗口接线 ------------------------------
 $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
-    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle',
+    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleChevron',
     'SidebarFooterPanel', 'SidebarFooterCaption',
     'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings',
     'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings',
@@ -2638,7 +2710,7 @@ $script:UiNamesShell = @(
 $script:UiNamesByPage = @{
     Nand = @(
         'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
-        'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionGrid2', 'NandSessionEmpty',
+        'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionEmpty',
         'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
         'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandSplitGrid', 'NandDiagSection', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail'
     )
@@ -2661,11 +2733,11 @@ $script:UiNamesByPage = @{
         'TodoPersonalTitle', 'TodoPersonalGrid', 'TodoPersonalEmpty'
     )
     Settings = @(
-        'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
+        'SettingsRootGrid', 'SettingsRootAdd', 'SettingsRootRemove', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
         'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone',
         'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
-        'SettingsSyncMinutes', 'SettingsSyncSave', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
+        'SettingsSyncMinutes', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
         'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpOnceCmd', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
@@ -2842,14 +2914,6 @@ function Initialize-Nand {
         })
     $u.NandSessionGrid.Add_SelectionChanged({
             if ($script:Nand.UpdatingList) { return }
-            $script:Nand.UpdatingList = $true
-            try { $script:Ui.NandSessionGrid2.SelectedIndex = -1 } finally { $script:Nand.UpdatingList = $false }
-            Select-NandResult
-        })
-    $u.NandSessionGrid2.Add_SelectionChanged({
-            if ($script:Nand.UpdatingList) { return }
-            $script:Nand.UpdatingList = $true
-            try { $script:Ui.NandSessionGrid.SelectedIndex = -1 } finally { $script:Nand.UpdatingList = $false }
             Select-NandResult
         })
     $u.NandStageGrid.Add_SelectionChanged({ Update-NandDetail })
@@ -3040,7 +3104,7 @@ function Write-Marker {
             Recovered = $script:Load.Recovered; LoadErrors = @($script:Load.Errors)
             Strip = $script:Ui.StripText.Text; SmokeError = [string]$script:SmokeError
             NandStatus = $script:Ui.NandDetail.Text; NandRows = $script:Ui.NandStageGrid.Items.Count; NandDetail = $script:Ui.NandDetail.Text
-            NandSessionLeft = $script:Ui.NandSessionGrid.Items.Count; NandSessionRight = $script:Ui.NandSessionGrid2.Items.Count
+            NandSessionRows = $script:Ui.NandSessionGrid.Items.Count
             NandJsonText = [string]$script:Ui.NandJson.Text; NandJsonAfterSwitch = [string]$script:Nand.JsonAfterSwitch
             TodoRows = (Get-TodoRowCount); OvRows = $script:Ui.OverviewGrid.Items.Count; OvBindRows = $script:Ui.OverviewTestGrid.Items.Count
             OvActiveRows = @($script:Ui.OverviewGrid.Items | Where-Object { -not $_.Done }).Count
@@ -3080,6 +3144,10 @@ try {
     Initialize-AppIcon
     # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
     . (Join-Path $script:AppDir 'TaskStore.ps1')
+    # SessionRemote 在独立模块作用域中运行，也需要读取统一日志目录。
+    foreach ($name in @('Convert-WbLogRootPath', 'Get-WbLogRoots')) {
+        Set-Item -Path ('function:global:' + $name) -Value (Get-Item ('function:' + $name)).ScriptBlock -Force
+    }
     $script:LoadedModules['TaskStore'] = $true
     $script:StateDir = Get-WbStateDir
     Write-Diag 'phase: libs'
@@ -3167,7 +3235,7 @@ try {
     $script:SyncTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes(30)
     Update-SyncTimerInterval
-    $script:SyncTimer.Add_Tick({ try { if ($script:State.settings.logRoot) { Start-SyncScan $false } } catch { Write-AppLog ('定时检查出错：' + $_.Exception.Message) } })
+    $script:SyncTimer.Add_Tick({ try { if (@(Get-WbLogRoots $script:State).Count -gt 0) { Start-SyncScan $false } } catch { Write-AppLog ('定时检查出错：' + $_.Exception.Message) } })
 
     $script:Window.Dispatcher.Add_UnhandledException({
             param($s, $e)
@@ -3232,7 +3300,7 @@ try {
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     Initialize-Notifications
                     try { Update-Reminders } catch { }
-                    if ($script:State.settings.logRoot) { try { Start-SyncScan $false -SkipSave } catch { } }
+                    if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false -SkipSave } catch { } }
                 }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
             if ($AutoCloseSeconds -gt 0) {
                 $script:CloseTimer = New-Object System.Windows.Threading.DispatcherTimer

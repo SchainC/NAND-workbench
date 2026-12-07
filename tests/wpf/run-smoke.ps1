@@ -81,6 +81,8 @@ foreach ($case in $cases) {
         if ($case -eq 'remote-source') {
             $r = $m.RemoteSourceTest
             if (-not $r -or $r.SourceCount -ne 1 -or $r.SourceName -ne '隔离测试机' -or $r.SourceUnc -ne '\\test-host\NandLogs' -or $r.SyncMinutes -ne 5 -or $r.GridRows -ne 1) { $fail.Add('远程来源设置页回归失败：' + ($r | ConvertTo-Json -Compress)) }
+            if ($r.RootCount -ne 2 -or $r.RootGridRows -ne 2 -or -not $r.RootAddVisible) { $fail.Add('多日志目录添加回归失败：' + ($r | ConvertTo-Json -Compress)) }
+            if ((@($r.TestComputerColumnCounts) -join ',') -ne '1,1' -or (@($r.TestComputers) -join ',') -ne 'test-host,10.0.0.20,本机') { $fail.Add('测试电脑列回归失败：' + ($r | ConvertTo-Json -Compress)) }
         }
         if ($case -eq 'recovery') {
             if (-not $m.Recovered) { $fail.Add('未标记从备份恢复') }

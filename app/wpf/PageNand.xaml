@@ -50,7 +50,7 @@
 
               <Grid Grid.Row="2">
                 <Grid.RowDefinitions>
-                  <RowDefinition Height="26"/>
+                  <RowDefinition Height="30"/>
                   <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0">
@@ -61,37 +61,29 @@
                   </Grid.ColumnDefinitions>
                   <TextBlock x:Name="NandSessionTitle" Grid.Column="0" Text="Session 列表（共 0 项 · 0 项已得出 ETA）"
                              Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
-                  <Button x:Name="NandRemove" Grid.Column="1" Content="移除选中" Style="{StaticResource Button.Ghost}" Height="24" MinWidth="76" Margin="0,0,4,0"/>
-                  <Button x:Name="NandClear" Grid.Column="2" Content="清空" Style="{StaticResource Button.Ghost}" Height="24" MinWidth="54"/>
+                  <Button x:Name="NandRemove" Grid.Column="1" Content="移除选中" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="76" Margin="0,0,6,0"/>
+                  <Button x:Name="NandClear" Grid.Column="2" Content="清空" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="54"/>
                 </Grid>
                 <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
                   <Grid>
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="*"/>
-                      <ColumnDefinition Width="8"/>
-                      <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <DataGrid x:Name="NandSessionGrid" Grid.Column="0" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28">
+                    <DataGrid x:Name="NandSessionGrid" Style="{StaticResource DataGrid.Base}" RowHeight="28" ColumnHeaderHeight="30">
                       <DataGrid.Columns>
-                        <DataGridTextColumn Header="#" Width="30" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                        <DataGridTextColumn Header="文件名" Width="3*" MinWidth="52" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="Die" Width="46" Binding="{Binding Die}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="脚本" Width="2*" MinWidth="60" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="状态" Width="3*" MinWidth="64" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="预计结束 (ETA)" Width="112" Binding="{Binding Eta}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="#" Width="36" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
+                        <DataGridTextColumn Header="文件名" Width="3*" MinWidth="160" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="测试电脑" Width="120" Binding="{Binding TestComputer}">
+                          <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+                              <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+                            </Style>
+                          </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Die" Width="56" Binding="{Binding Die}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                        <DataGridTextColumn Header="测试脚本" Width="2*" MinWidth="140" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="状态" Width="110" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        <DataGridTextColumn Header="预计结束" Width="150" Binding="{Binding Eta}" ElementStyle="{StaticResource DataGrid.Number}"/>
                       </DataGrid.Columns>
                     </DataGrid>
-                    <DataGrid x:Name="NandSessionGrid2" Grid.Column="2" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28">
-                      <DataGrid.Columns>
-                        <DataGridTextColumn Header="#" Width="30" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                        <DataGridTextColumn Header="文件名" Width="3*" MinWidth="52" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="Die" Width="46" Binding="{Binding Die}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="脚本" Width="2*" MinWidth="60" Binding="{Binding Script}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="状态" Width="3*" MinWidth="64" Binding="{Binding Status}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                        <DataGridTextColumn Header="预计结束 (ETA)" Width="112" Binding="{Binding Eta}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                      </DataGrid.Columns>
-                    </DataGrid>
-                    <TextBlock x:Name="NandSessionEmpty" Grid.ColumnSpan="3" Text="尚未选择 session 日志" Style="{StaticResource Text.Caption}"
+                    <TextBlock x:Name="NandSessionEmpty" Text="尚未选择 session 日志" Style="{StaticResource Text.Caption}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                   </Grid>
                 </Border>
@@ -160,20 +152,33 @@
                   </Grid>
                   <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
                     <Grid>
-                      <DataGrid x:Name="NandStageGrid" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="30">
+                      <DataGrid x:Name="NandStageGrid" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="30"
+                                CanUserResizeColumns="False">
                         <DataGrid.Columns>
                           <DataGridTextColumn Header="#" Width="32" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                          <DataGridTextColumn Header="阶段" Width="2*" Binding="{Binding Stage}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="类型" Width="52" Binding="{Binding Kind}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                          <DataGridTextColumn Header="完成 / 目标" Width="94" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTextColumn Header="观测起止" Width="142" Binding="{Binding ObservedRange}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="已观测" Width="90" Binding="{Binding Observed}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTextColumn Header="剩余" Width="90" Binding="{Binding Remaining}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTemplateColumn Header="状态" Width="74">
+                          <DataGridTextColumn Header="阶段" Width="*" MinWidth="120" Binding="{Binding Stage}">
+                            <DataGridTextColumn.ElementStyle>
+                              <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+                                <Setter Property="ToolTip" Value="{Binding Stage}"/>
+                              </Style>
+                            </DataGridTextColumn.ElementStyle>
+                          </DataGridTextColumn>
+                          <DataGridTextColumn Header="类型" Width="48" Binding="{Binding Kind}" ElementStyle="{StaticResource DataGrid.Center}"/>
+                          <DataGridTextColumn Header="完成 / 目标" Width="96" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTextColumn Header="观测起止" Width="180" Binding="{Binding ObservedRange}">
+                            <DataGridTextColumn.ElementStyle>
+                              <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+                                <Setter Property="ToolTip" Value="{Binding ObservedRange}"/>
+                              </Style>
+                            </DataGridTextColumn.ElementStyle>
+                          </DataGridTextColumn>
+                          <DataGridTextColumn Header="已观测" Width="82" Binding="{Binding Observed}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTextColumn Header="剩余" Width="88" Binding="{Binding Remaining}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTemplateColumn Header="状态" Width="80">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" Margin="8,0"
-                                           VerticalAlignment="Center"/>
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusText}"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>

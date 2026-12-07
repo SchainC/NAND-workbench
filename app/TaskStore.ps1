@@ -15,7 +15,7 @@ function New-WbState {
     return @{
         schemaVersion = 1
         settings      = @{
-            logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null
+            logRoot = $null; logRoots = @(); planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null
             autoArchiveOnDone = $false
             notifyPopup = $true; notifyFlash = $true; notifyBalloon = $true; closeToTray = $true; notifyMuted = $false
             sessionSources = @(); syncSourceStatus = @{}
@@ -27,6 +27,49 @@ function New-WbState {
         lastUpdated   = 0
         syncMessages  = @()
     }
+}
+
+function Convert-WbLogRootPath([string]$Value) {
+    $value = ([string]$Value).Trim().Trim('"')
+    if (-not $value) { return '' }
+    try { $value = [System.IO.Path]::GetFullPath($value) } catch { }
+    if ($value -match '^[A-Za-z]:\\$') { return $value }
+    return $value.TrimEnd('\')
+}
+
+function Get-WbLogRoots($State) {
+    if ($null -eq $State -or $null -eq $State['settings']) { return ,([string[]]@()) }
+    $list = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $rawRoots = @()
+    if ($null -ne $State['settings']['logRoots']) { $rawRoots = @($State['settings']['logRoots']) }
+    foreach ($item in $rawRoots) {
+        if ($null -eq $item) { continue }
+        $value = Convert-WbLogRootPath ([string]$item)
+        if (-not $value) { continue }
+        if ($seen.Add($value)) { [void]$list.Add($value) }
+    }
+    if ($list.Count -eq 0 -and $State['settings']['logRoot']) {
+        $value = Convert-WbLogRootPath ([string]$State['settings']['logRoot'])
+        if ($value -and $seen.Add($value)) { [void]$list.Add($value) }
+    }
+    return ([string[]]$list.ToArray())
+}
+
+function Set-WbLogRoots($State, [string[]]$Roots) {
+    $list = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in @($Roots)) {
+        if ($null -eq $item) { continue }
+        $value = Convert-WbLogRootPath ([string]$item)
+        if (-not $value) { continue }
+        if ($seen.Add($value)) { [void]$list.Add($value) }
+    }
+    $normalized = [string[]]$list.ToArray()
+    if ($null -eq $State['settings']) { $State['settings'] = @{} }
+    $State['settings']['logRoots'] = $normalized
+    $State['settings']['logRoot'] = $(if ($normalized.Count -gt 0) { $normalized[0] } else { $null })
+    return $normalized
 }
 
 function ConvertTo-WbHashtable($Obj) {
@@ -54,6 +97,7 @@ function Update-WbStateDefaults($State) {
     foreach ($k in @($fresh['settings'].Keys)) { if (-not $State['settings'].ContainsKey($k)) { $State['settings'][$k] = $fresh['settings'][$k] } }
     $State['settings']['autoArchiveOnDone'] = [bool]$State['settings']['autoArchiveOnDone']
     if ($State['settings']['sessionSources'] -isnot [System.Array]) { $State['settings']['sessionSources'] = @() }
+    [void](Set-WbLogRoots -State $State -Roots @(Get-WbLogRoots $State))
     if ($null -eq $State['settings']['syncSourceStatus'] -or $State['settings']['syncSourceStatus'] -isnot [hashtable]) { $State['settings']['syncSourceStatus'] = @{} }
     $syncMinutes = 30
     try { $syncMinutes = [int]$State['settings']['syncMinutes'] } catch { $syncMinutes = 30 }

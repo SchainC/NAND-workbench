@@ -259,7 +259,35 @@ try {
     Assert-True ($reloaded.settings.sessionSources.Count -eq 1 -and $reloaded.settings.sessionSources[0].name -eq 'T1') 'sessionSources 持久化往返正确'
     Assert-True ($reloaded.settings.syncSourceStatus -is [hashtable]) 'syncSourceStatus 保持为 hashtable'
 
-    # 12. 活动未关闭句柄（OpenHandle）真流长度探测：写入方保持打开并追加数据（包括不修改 mtime 的极端场景）。
+    # 12. 多日志目录：旧 logRoot 自动迁移、去重，并同步扫描多个目录。
+    $legacyRootsState = New-WbState
+    $legacyRootsState.settings.logRoot = (Join-Path $run 'legacy-logs')
+    $legacyRootsState.settings.logRoots = @()
+    [void](Update-WbStateDefaults $legacyRootsState)
+    Assert-True (@(Get-WbLogRoots $legacyRootsState).Count -eq 1) '旧版 logRoot 应自动迁移到 logRoots'
+    $multiRoot1 = Join-Path $run 'multi-root-1'
+    $multiRoot2 = Join-Path $run 'multi-root-2'
+    [void][System.IO.Directory]::CreateDirectory($multiRoot1)
+    [void][System.IO.Directory]::CreateDirectory($multiRoot2)
+    Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $multiRoot1 'session100001.dat') -Force
+    Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $multiRoot2 'session100002.dat') -Force
+    $multiRootState = New-WbState
+    [void](Set-WbLogRoots -State $multiRootState -Roots @($multiRoot1, $multiRoot2, $multiRoot1))
+    Assert-True (@(Get-WbLogRoots $multiRootState).Count -eq 2) 'logRoots 应去重并保留多个目录'
+    Assert-True ([string]$multiRootState.settings.logRoot -eq $multiRoot1) '第一个日志目录应作为主日志目录'
+    $multiScan = Invoke-WbSyncScan -Roots @($multiRoot1, $multiRoot2) -State $multiRootState -Now $now -Cache @{}
+    Assert-True ($multiScan.Ok -and $multiScan.Scanned -eq 2) '同步扫描应覆盖多个日志目录'
+
+    # 13. 测试电脑识别：本机、SMB 来源、RDP 映射盘和直接 UNC 路径。
+    $computerState = New-WbState
+    Set-WbLogRoots -State $computerState -Roots @($mirrorRoot)
+    $computerState.settings.sessionSources = @(@{ id = 'src_ip'; name = 'SMB机'; uncRoot = '\\10.0.0.10\Logs'; enabled = $true; sameDirJson = $false })
+    Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $run 'local\session1.dat') -State $computerState) -eq '本机') '本机 Session 应显示本机'
+    Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_remote\src_ip\Lot\session1.dat') -State $computerState) -eq '10.0.0.10') 'SMB 镜像 Session 应显示来源 IP'
+    Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_rdp\10.0.0.20\session1.dat') -State $computerState) -eq '10.0.0.20') 'RDP 镜像 Session 应显示测试机 IP'
+    Assert-True ((Get-WbSessionTestComputer -Path '\\10.0.0.30\Logs\session1.dat' -State $computerState) -eq '10.0.0.30') '直接 UNC Session 应显示共享主机'
+
+    # 14. 活动未关闭句柄（OpenHandle）真流长度探测：写入方保持打开并追加数据（包括不修改 mtime 的极端场景）。
     $liveDir = Join-Path $run 'live_probe'
     $liveFile = Join-Path $liveDir 'session_live.dat'
     $liveDst = Join-Path $run 'live_probe_dst'

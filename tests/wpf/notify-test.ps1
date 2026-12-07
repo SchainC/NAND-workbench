@@ -121,9 +121,36 @@ try {
     $main.Show()
     Pump-Wpf 200
     $script:LocatedTaskId = ''
-    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -SaveAction { } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id }
+    $script:ScanCount = 0
+    $script:SaveCount = 0
+    $script:ExitCount = 0
+    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id }
     Assert-True ($global:WbNotify.TrayIcon -and $global:WbNotify.TrayIcon.Visible) 'NotifyIcon 已创建并可见'
     Assert-True ($global:WbNotify.TrayMenu.Items.Count -eq 5) '托盘菜单包含打开、检查、静音、分隔符与退出'
+    Assert-True ($null -eq $global:WbNotify.TrayIcon.ContextMenuStrip) '禁用 NotifyIcon 自动菜单定位'
+    $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $cursorPoint = [System.Drawing.Point]::new($workArea.Right - 20, $workArea.Bottom - 20)
+    [System.Windows.Forms.Cursor]::Position = $cursorPoint
+    $mouseArgs = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, $cursorPoint.X, $cursorPoint.Y, 0)
+    $onMouseUp = $global:WbNotify.TrayIcon.GetType().GetMethod('OnMouseUp', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    [void]$onMouseUp.Invoke($global:WbNotify.TrayIcon, @($mouseArgs))
+    Pump-Wpf 120
+    $trayMenu = $global:WbNotify.TrayMenu
+    $nearCursor = $trayMenu.Left -le ($cursorPoint.X + 2) -and $trayMenu.Right -ge ($cursorPoint.X - 2) -and $trayMenu.Top -le ($cursorPoint.Y + 2) -and $trayMenu.Bottom -ge ($cursorPoint.Y - 2)
+    Assert-True ($trayMenu.Visible -and $nearCursor) '托盘右键菜单贴近实际鼠标位置' "cursor=$cursorPoint menu=$($trayMenu.Bounds)"
+    $trayMenu.Close()
+    Pump-Wpf 50
+    $main.Hide()
+    $trayMenu.Items[0].PerformClick()
+    Pump-Wpf 100
+    Assert-True ($main.IsVisible) '打开个人工作台菜单恢复主窗口'
+    $trayMenu.Items[1].PerformClick()
+    Assert-True ($script:ScanCount -eq 1) '立即检查日志菜单触发手动扫描'
+    $muteBefore = [bool]$state.settings.notifyMuted
+    $trayMenu.Items[2].PerformClick()
+    Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq 1) '静音提醒菜单切换并保存设置'
+    $trayMenu.Items[4].PerformClick()
+    Assert-True ($script:ExitCount -eq 1) '退出菜单触发退出操作'
     $expectedStructSize = $(if ([IntPtr]::Size -eq 8) { 32 } else { 20 })
     $actualStructSize = [System.Runtime.InteropServices.Marshal]::SizeOf([System.Activator]::CreateInstance([WbNotifyFlashInfo]))
     Assert-True ($actualStructSize -eq $expectedStructSize) "FLASHWINFO 布局为 $expectedStructSize 字节" "actual=$actualStructSize"

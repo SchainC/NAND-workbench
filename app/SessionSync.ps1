@@ -12,6 +12,7 @@ function Get-WbPathKey([string]$Path) {
 function Invoke-WbSyncScan {
     param(
         [string]$Root,
+        [string[]]$Roots,
         [Parameter(Mandatory)]$State,
         [Parameter(Mandatory)][datetimeoffset]$Now,
         [Parameter(Mandatory)][hashtable]$Cache
@@ -20,13 +21,35 @@ function Invoke-WbSyncScan {
         Ok = $true; Message = $null; CheckedAt = $Now.ToString('o')
         Scanned = 0; Changed = 0; Updated = @(); Notes = @(); Candidates = @(); Completed = @()
     }
-    if (-not $Root) { $res.Ok = $false; $res.Message = '尚未设置统一日志目录'; return $res }
-    if (-not [System.IO.Directory]::Exists($Root)) { $res.Ok = $false; $res.Message = "无法访问统一日志目录：$Root，已保留上次 ETA"; return $res }
+    $scanRoots = @()
+    if ($Roots) { $scanRoots = @($Roots) } elseif ($Root) { $scanRoots = @($Root) }
+    $scanRoots = @($scanRoots | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
+    if ($scanRoots.Count -eq 0) { $res.Ok = $false; $res.Message = '尚未设置统一日志目录'; return $res }
+    $res.Roots = $scanRoots
 
     $files = New-Object System.Collections.ArrayList
-    try {
-        foreach ($f in [System.IO.Directory]::EnumerateFiles($Root, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) { [void]$files.Add($f) }
-    } catch { $res.Notes += '部分子目录无法访问：' + $_.Exception.Message }
+    $fileKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $accessible = 0
+    foreach ($scanRoot in $scanRoots) {
+        if (-not [System.IO.Directory]::Exists($scanRoot)) {
+            $res.Ok = $false
+            $res.Notes += "无法访问日志目录：$scanRoot（已保留上次 ETA）"
+            continue
+        }
+        $accessible++
+        try {
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($scanRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
+                $key = Get-WbPathKey $f
+                if ($fileKeys.Add($key)) { [void]$files.Add($f) }
+            }
+        } catch { $res.Notes += '部分子目录无法访问：' + $_.Exception.Message }
+    }
+    if ($accessible -eq 0) {
+        $res.Ok = $false
+        $res.Message = '所有日志目录均无法访问，已保留上次 ETA'
+        return $res
+    }
+    if (-not $res.Ok -and -not $res.Message) { $res.Message = '部分日志目录无法访问；已扫描可访问目录' }
     $res.Scanned = $files.Count
 
     $changed = @{}; $parsed = @{}

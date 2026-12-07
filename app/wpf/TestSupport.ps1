@@ -38,6 +38,28 @@ function Run-Smoke {
             $script:Ui.SettingsRdpHost.Text = '10.0.0.10'
             $script:Ui.SettingsRdpSourceDir.Text = 'D:\TestLogs\Log'
             Update-SettingsRdpHint
+
+            # 直接调用目录添加逻辑，避免自动化测试弹出文件夹选择框。
+            $smokeRoot1 = Join-Path $script:StateDir 'logs-1'
+            $smokeRoot2 = Join-Path $script:StateDir 'logs-2'
+            [void][System.IO.Directory]::CreateDirectory($smokeRoot1)
+            [void][System.IO.Directory]::CreateDirectory($smokeRoot2)
+            Set-WbLogRoots -State $script:State -Roots @()
+            foreach ($root in @($smokeRoot1, $smokeRoot2)) { Add-SettingsRoot $root }
+            $smokeRoots = @(Get-WbLogRoots $script:State)
+            $smokeTestComputers = @()
+            $smokeColumnCounts = @()
+            $sourceId = [string]@($script:State.settings.sessionSources)[0].id
+            $smokeRemoteSession = Join-Path (Join-Path (Join-Path $smokeRoot1 '_wb_remote') $sourceId) 'Lot\session1.dat'
+            Ensure-PageLoaded 'Nand'
+            $script:Nand.Segments = @(
+                (New-NandSegment $smokeRemoteSession 'Continue' '' ([guid]::NewGuid().ToString('N')))
+                (New-NandSegment (Join-Path $smokeRoot2 '_wb_rdp\10.0.0.20\session2.dat') 'Continue' '' ([guid]::NewGuid().ToString('N')))
+                (New-NandSegment (Join-Path $smokeRoot1 'session3.dat') 'Continue' '' ([guid]::NewGuid().ToString('N')))
+            )
+            Update-NandSessionRows
+            foreach ($row in @($script:Ui.NandSessionGrid.Items)) { $smokeTestComputers += [string]$row.TestComputer }
+            $smokeColumnCounts += @($script:Ui.NandSessionGrid.Columns | Where-Object { [string]$_.Header -eq '测试电脑' }).Count
             $script:SmokeRemote = @{
                 SourceCount = @($script:State.settings.sessionSources).Count
                 SourceName = @($script:State.settings.sessionSources)[0].name
@@ -46,6 +68,11 @@ function Run-Smoke {
                 GridRows = $script:Ui.SettingsSourceGrid.Items.Count
                 Hint = [string]$script:Ui.SettingsSourceHint.Text
                 RdpHint = [string]$script:Ui.SettingsRdpHint.Text
+                RootCount = $smokeRoots.Count
+                RootGridRows = $script:Ui.SettingsRootGrid.Items.Count
+                RootAddVisible = $script:Ui.SettingsRootAdd.Visibility -eq 'Visible'
+                TestComputerColumnCounts = @($smokeColumnCounts)
+                TestComputers = @($smokeTestComputers)
             }
         }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'archive') {
