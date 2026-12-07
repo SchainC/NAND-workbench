@@ -11,7 +11,7 @@ function Invoke-WbSyncScan {
     )
     $res = @{
         Ok = $true; Message = $null; CheckedAt = $Now.ToString('o')
-        Scanned = 0; Changed = 0; Updated = @(); Notes = @(); Candidates = @()
+        Scanned = 0; Changed = 0; Updated = @(); Notes = @(); Candidates = @(); Completed = @()
     }
     if (-not $Root) { $res.Ok = $false; $res.Message = '尚未设置统一日志目录'; return $res }
     if (-not [System.IO.Directory]::Exists($Root)) { $res.Ok = $false; $res.Message = "无法访问统一日志目录：$Root，已保留上次 ETA"; return $res }
@@ -90,6 +90,14 @@ function Invoke-WbSyncScan {
         if ($b['lastEventTime']) { $prevLast = [datetime]::Parse([string]$b['lastEventTime'], [System.Globalization.CultureInfo]::InvariantCulture) }
         if ($null -eq $timing.LastEventTime -or $timing.LastEventTime -le $prevLast) {
             $res.Notes += "《$title》：没有新的有效进度，已保留原 ETA"; continue
+        }
+        if ($timing.Status -in @('Done', 'LikelyDone')) {
+            $res.Completed += @{ TaskId = $task['id']; Title = $title; Status = $timing.Status; LastEventTime = $timing.LastEventTime.ToString('o') }
+            if ($timing.Status -eq 'LikelyDone') {
+                $b['pending'] = 'likelyDone'
+                $res.Notes += "《$title》：疑似已完成（全部步骤已执行且循环达标，仅最后一步缺完成标记）"
+                continue
+            }
         }
         if (-not $timing.Complete) {
             $b['pending'] = 'incomplete'

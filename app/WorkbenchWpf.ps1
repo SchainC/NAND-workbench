@@ -27,6 +27,10 @@ $script:LazyModules = @()
 $script:PagesLoaded = @{ Overview = $true }
 $script:PresetsLoaded = $false
 $script:Mutex = $null
+$script:ForceExit = $false
+$script:NotifyInitialized = $false
+$script:NotifyMutexSuffix = ''
+$script:IsAutomatedRun = [bool]($AutoCloseSeconds -gt 0 -or $ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST -or $env:WB_WPF_DIAG -or $env:WB_DISABLE_TRAY)
 $script:Closed = $false
 $script:ContentRendered = $false
 $script:SmokeError = ''
@@ -37,6 +41,7 @@ $script:Filter = 'All'
 $script:ShowArchive = $false
 $script:UpdatingGrid = $false
 $script:UpdatingFilters = $false
+$script:UpdatingSettings = $false
 $script:Navigating = $false
 $script:LastRefresh = [datetime]::MinValue
 $script:UndoState = $null
@@ -79,6 +84,50 @@ function Save-State {
         Write-AppLog ('状态保存失败：' + $_.Exception.Message)
         if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $_.Exception.Message }
     }
+}
+
+function Initialize-Notifications {
+    if ($script:NotifyInitialized -or $env:WB_DISABLE_TRAY) { return }
+    if ($script:IsAutomatedRun -and -not $env:WB_NOTIFY_TEST) { return }
+    try {
+        . (Join-Path $script:WpfDir 'NotifySupport.ps1')
+        Initialize-WbNotifySupport -Window $script:Window -State $script:State -StateDir $script:StateDir -MutexSuffix $script:NotifyMutexSuffix -IconPath $script:AppIconPath -Automated $script:IsAutomatedRun -SaveAction ${function:Save-State} -ScanAction ${function:Start-SyncScan} -ExitAction ${function:Request-WorkbenchExit} -LocateAction ${function:Show-BoundTodo}
+        $script:NotifyInitialized = $true
+        Write-Diag 'NotifySupport ready'
+    } catch { Write-AppLog ('提醒模块初始化失败：' + $_.Exception.Message) }
+}
+function Request-WorkbenchExit {
+    $script:ForceExit = $true
+    if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { Dispose-WbNotifications }
+    if ($script:Window) { $script:Window.Close() }
+}
+function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [string]$Status, [string]$LastEventTime) {
+    if (-not $TaskId -or -not $LastEventTime) { return $false }
+    $key = "$TaskId|nand-done|$LastEventTime"
+    if ($script:State.shown.ContainsKey($key)) { return $false }
+    $script:State.shown[$key] = [datetimeoffset]::Now.ToString('o')
+    if (Get-Command Send-WbNotification -ErrorAction SilentlyContinue) {
+        $title = $(if ($Status -eq 'LikelyDone') { '疑似已完成' } else { '测试已完成' })
+        $time = $LastEventTime
+        try { $time = [datetime]::Parse($LastEventTime, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToString('yyyy-MM-dd HH:mm:ss') } catch { }
+        $detail = $(if ($Status -eq 'LikelyDone') { "全部步骤已执行且循环达标，仅最后一步缺完成标记`n最后记录：$time" } else { "最后记录：$time" })
+        Send-WbNotification -Title $title -TaskTitle $TaskTitle -Detail $detail -TaskId $TaskId -Status $Status
+    }
+    return $true
+}
+function Send-NandResultNotifications($Results) {
+    $foreground = [bool]$script:Window.IsActive
+    if (Get-Command Test-WbMainWindowForeground -ErrorAction SilentlyContinue) { $foreground = Test-WbMainWindowForeground }
+    if ($foreground) { return }
+    $changed = $false
+    foreach ($result in @($Results)) {
+        $timing = $result.Timing
+        if ($null -eq $timing -or $timing.Status -notin @('Done', 'LikelyDone')) { continue }
+        $task = Find-BoundTask (Get-NandKey $timing)
+        if ($null -eq $task -or $task.done -or $task.archived) { continue }
+        if (Send-NandCompletionNotification ([string]$task.id) ([string]$task.title) ([string]$timing.Status) ($timing.LastEventTime.ToString('o'))) { $changed = $true }
+    }
+    if ($changed) { Save-State }
 }
 
 function Initialize-AppShellIdentity {
@@ -1948,6 +1997,7 @@ function Complete-NandRecalcIfReady {
     if ($gen -ne $n.Generation) { return }
     $selectedChain = [string]$n.SelectedChain
     Apply-NandResults $results $selectedChain
+    Send-NandResultNotifications $results
     Update-StatusBar
 }
 function Invoke-NandRecalcSync {
@@ -2149,6 +2199,13 @@ function Update-Settings {
         $script:UpdatingFilters = $true
         try { $u.SettingsAutoArchiveOnDone.IsChecked = [bool]$script:State.settings.autoArchiveOnDone } finally { $script:UpdatingFilters = $false }
     }
+    $script:UpdatingSettings = $true
+    try {
+        $u.SettingsCloseToTray.IsChecked = [bool]$script:State.settings.closeToTray
+        $u.SettingsNotifyPopup.IsChecked = [bool]$script:State.settings.notifyPopup
+        $u.SettingsNotifyFlash.IsChecked = [bool]$script:State.settings.notifyFlash
+        $u.SettingsNotifyBalloon.IsChecked = [bool]$script:State.settings.notifyBalloon
+    } finally { $script:UpdatingSettings = $false }
     Update-StatusBar
 }
 function Save-SettingsRoot {
@@ -2219,6 +2276,27 @@ function Initialize-Settings {
         $u.SettingsAutoArchiveOnDone.Add_Checked($saveAutoArchive)
         $u.SettingsAutoArchiveOnDone.Add_Unchecked($saveAutoArchive)
     }
+    foreach ($pair in @(
+            @('closeToTray', $u.SettingsCloseToTray), @('notifyPopup', $u.SettingsNotifyPopup),
+            @('notifyFlash', $u.SettingsNotifyFlash), @('notifyBalloon', $u.SettingsNotifyBalloon)
+        )) {
+        $pair[1].Tag = $pair[0]
+        $handler = {
+            param($s, $e)
+            if ($script:UpdatingSettings) { return }
+            $script:State.settings[[string]$s.Tag] = [bool]$s.IsChecked
+            Save-State
+            if (Get-Command Sync-WbTrayMuteMenu -ErrorAction SilentlyContinue) { Sync-WbTrayMuteMenu }
+        }
+        $pair[1].Add_Checked($handler)
+        $pair[1].Add_Unchecked($handler)
+    }
+    $u.SettingsTestNotify.Add_Click({
+            Initialize-Notifications
+            if (Get-Command Show-CompletionPopup -ErrorAction SilentlyContinue) {
+                [void](Show-CompletionPopup -Title '测试提醒' -TaskTitle '个人工作台提醒预览' -Detail '这是一张驻留提醒卡片，点击「知道了」或「查看待办」关闭。' -Status 'Done')
+            }
+        })
     Update-Settings
 }
 
@@ -2300,6 +2378,9 @@ function Complete-SyncScan {
         elseif ($n -gt 0) { $msgs = @("本次更新了 $n 项待办的截止时间") + $msgs }
         $script:State.lastSync = $res.CheckedAt; $script:State.lastSyncOk = [bool]$res.Ok
         $script:State.syncMessages = $msgs; $script:State.lastUpdated = $n
+        foreach ($completed in @($res.Completed)) {
+            [void](Send-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime))
+        }
     }
     Save-State
     if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview }
@@ -2321,6 +2402,12 @@ function Update-Reminders {
     $script:Ui.StripPanel.Visibility = 'Visible'
     Register-WbShown $script:State $due $now
     Save-State
+    if (Get-Command Send-WbNotification -ErrorAction SilentlyContinue) {
+        foreach ($task in $due) {
+            $detail = '到期时间：' + (Get-WbTaskDue $task).LocalDateTime.ToString('yyyy-MM-dd HH:mm')
+            Send-WbNotification -Title '到期提醒' -TaskTitle ([string]$task.title) -Detail $detail -TaskId ([string]$task.id) -Status 'Due'
+        }
+    }
 }
 function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 
@@ -2369,7 +2456,8 @@ $script:UiNamesByPage = @{
     Settings = @(
         'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
-        'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone'
+        'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone',
+        'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify'
     )
 }
 function Get-UiElementsForScope($Scope, [string[]]$Names) {
@@ -2788,7 +2876,8 @@ try {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $hb = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:StateDir.ToUpperInvariant()))
-        $mutexName = 'Local\PersonalWorkbench_' + (([System.BitConverter]::ToString($hb)) -replace '-', '').Substring(0, 16)
+        $script:NotifyMutexSuffix = (([System.BitConverter]::ToString($hb)) -replace '-', '').Substring(0, 16)
+        $mutexName = 'Local\PersonalWorkbench_' + $script:NotifyMutexSuffix
     } finally { $sha.Dispose() }
     $created = $false
     $script:Mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$created)
@@ -2796,7 +2885,12 @@ try {
         $got = $false
         try { $got = $script:Mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
         if (-not $got) {
-            if (-not $env:WB_WPF_DIAG) { [void][System.Windows.MessageBox]::Show('个人工作台已经在运行。', '个人工作台') }
+            if (-not $script:IsAutomatedRun) {
+                try {
+                    . (Join-Path $script:WpfDir 'NotifySupport.ps1')
+                    [void](Send-WbInstanceWake $script:NotifyMutexSuffix)
+                } catch { Write-Diag ('单实例唤醒失败：' + $_.Exception.Message) }
+            }
             exit $script:DuplicateExitCode
         }
     }
@@ -2871,6 +2965,16 @@ try {
             $e.Handled = $true
         })
 
+    $script:Window.Add_Closing({
+            param($s, $e)
+            if ($script:ForceExit -or $script:IsAutomatedRun -or [System.Environment]::HasShutdownStarted -or -not [bool]$script:State.settings.closeToTray) { return }
+            Initialize-Notifications
+            if ($global:WbNotify -and $global:WbNotify.TrayIcon) {
+                $e.Cancel = $true
+                $s.Hide()
+            }
+        })
+
     $script:Window.Add_Closed({
             if ($script:Closed) { return }
             $script:Closed = $true
@@ -2878,6 +2982,7 @@ try {
             foreach ($timer in @($script:UiTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
             if ($script:Sync.Busy -and $script:Sync.Ps) { try { $script:Sync.Ps.Stop() } catch { }; try { $script:Sync.Rs.Dispose() } catch { } }
             try { Stop-NandJobs } catch { }
+            if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { try { Dispose-WbNotifications } catch { } }
             try { Write-Marker } catch { }
             try { $script:Mutex.ReleaseMutex() } catch { }; try { $script:Mutex.Dispose() } catch { }
         })
@@ -2912,6 +3017,7 @@ try {
             if ($env:WB_PROP1_TEST) { Write-Diag 'Run-Prop1UxTest start'; Run-Prop1UxTest; Write-Diag 'Run-Prop1UxTest done' }
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
+                    Initialize-Notifications
                     try { Update-Reminders } catch { }
                     if ($script:State.settings.logRoot) { try { Start-SyncScan $false -SkipSave } catch { } }
                 }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
@@ -2924,7 +3030,9 @@ try {
         })
 
     $script:UiTimer.Start(); $script:SyncTimer.Start()
-    [void]$script:Window.ShowDialog()
+    $script:WpfApplication = [System.Windows.Application]::new()
+    $script:WpfApplication.ShutdownMode = [System.Windows.ShutdownMode]::OnLastWindowClose
+    [void]$script:WpfApplication.Run($script:Window)
     $script:UiTimer.Stop(); $script:SyncTimer.Stop()
     foreach ($h in @($script:NativeIconHandles)) { try { if ('WbShellNative' -as [type]) { [void][WbShellNative]::DestroyIcon($h) } } catch { } }
     $script:NativeIconHandles = @()

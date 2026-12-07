@@ -14,7 +14,11 @@ function Get-WbStateDir {
 function New-WbState {
     return @{
         schemaVersion = 1
-        settings      = @{ logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null; autoArchiveOnDone = $false }
+        settings      = @{
+            logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null
+            autoArchiveOnDone = $false
+            notifyPopup = $true; notifyFlash = $true; notifyBalloon = $true; closeToTray = $true; notifyMuted = $false
+        }
         tasks         = @()
         shown         = @{}
         lastSync      = $null

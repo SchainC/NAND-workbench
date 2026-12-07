@@ -77,6 +77,16 @@
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                     <StackPanel>
+                      <TextBlock Text="提醒与系统托盘" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <CheckBox x:Name="SettingsCloseToTray" Content="关闭窗口时最小化到系统托盘常驻（后台继续检测与提醒）" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,8"/>
+                      <CheckBox x:Name="SettingsNotifyPopup" Content="到期 / 测试完成时弹出桌面右下角提醒卡片（驻留直至手动关闭）" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,8"/>
+                      <CheckBox x:Name="SettingsNotifyFlash" Content="窗口在后台时闪烁任务栏图标" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,8"/>
+                      <CheckBox x:Name="SettingsNotifyBalloon" Content="系统通知已开启时叠加 Windows 托盘气泡" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,10"/>
+                      <Button x:Name="SettingsTestNotify" Content="测试提醒" Style="{StaticResource Button.Base}" HorizontalAlignment="Left" MinWidth="88"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
                       <TextBlock Text="最近检查结果" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
                       <TextBox x:Name="SettingsMessages" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="110"
                                FontFamily="{StaticResource Font.Mono}" FontSize="11" BorderThickness="0" Background="{DynamicResource Brush.Surface}"/>
