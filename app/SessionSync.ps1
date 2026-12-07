@@ -2,6 +2,13 @@
 # 只有匹配到绑定测试、进度可信且能得到完整 ETA 时，才改动待办的截止时间；其余情况一律保留原值并给出原因。
 # 本文件不修改任何日志或 JSON，也不负责保存状态（由调用方保存）。
 
+function Get-WbPathKey([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $full = $Path.Trim()
+    try { $full = [System.IO.Path]::GetFullPath($full) } catch { }
+    return $full.TrimEnd('\', '/').ToLowerInvariant()
+}
+
 function Invoke-WbSyncScan {
     param(
         [string]$Root,
@@ -28,7 +35,7 @@ function Invoke-WbSyncScan {
             $fi = [System.IO.FileInfo]::new($f)
             $sig = [string]$fi.Length + '|' + [string]$fi.LastWriteTimeUtc.Ticks
         } catch { continue }
-        $k = $f.ToLowerInvariant()
+        $k = Get-WbPathKey $f
         if ($Cache.ContainsKey($k) -and $Cache[$k] -eq $sig) { continue }
         try { $sess = Read-WbSession $f } catch { $res.Notes += "无法读取日志：$f"; continue }
         $Cache[$k] = $sig; $parsed[$k] = $sess; $changed[$k] = $true; $res.Changed++
@@ -37,7 +44,7 @@ function Invoke-WbSyncScan {
     $boundPaths = @{}
     foreach ($task in @($State['tasks'])) {
         if ($task['kind'] -ne 'NandEta' -or $null -eq $task['binding']) { continue }
-        foreach ($seg in @($task['binding']['segments'])) { if ($seg['sessionPath']) { $boundPaths[([string]$seg['sessionPath']).ToLowerInvariant()] = $true } }
+        foreach ($seg in @($task['binding']['segments'])) { if ($seg['sessionPath']) { $boundPaths[(Get-WbPathKey ([string]$seg['sessionPath']))] = $true } }
     }
     # 续跑候选：脚本同名且 Die 相同的新文件，需要用户确认后才纳入
     foreach ($k in @($parsed.Keys)) {
@@ -65,7 +72,7 @@ function Invoke-WbSyncScan {
         }
         $touched = $false; $missing = $false
         foreach ($seg in @($b['segments'])) {
-            $k = ([string]$seg['sessionPath']).ToLowerInvariant()
+            $k = Get-WbPathKey ([string]$seg['sessionPath'])
             if ($changed.ContainsKey($k)) { $touched = $true }
             if (-not [System.IO.File]::Exists([string]$seg['sessionPath'])) { $missing = $true }
         }
@@ -76,7 +83,7 @@ function Invoke-WbSyncScan {
             $plan = New-WbPlan ([string]$b['planPath'])
             $segs = @()
             foreach ($seg in @($b['segments'])) {
-                $k = ([string]$seg['sessionPath']).ToLowerInvariant()
+                $k = Get-WbPathKey ([string]$seg['sessionPath'])
                 if ($parsed.ContainsKey($k)) { $s = $parsed[$k] } else { $s = Read-WbSession ([string]$seg['sessionPath']) }
                 $segPlan = $null
                 if ($seg['json']) { $segPlan = New-WbPlan ([string]$seg['json']) }

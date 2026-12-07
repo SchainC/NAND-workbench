@@ -10,7 +10,7 @@ $seed = Join-Path $Repo 'tests\wpf\seed.ps1'
 $fixtures = Join-Path $Repo 'tests\wpf\fixtures'
 $run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
 [void][IO.Directory]::CreateDirectory($run)
-$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
+$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
 $rows = @()
 
 function Get-SmokeSpec([string]$Case) {
@@ -21,6 +21,7 @@ function Get-SmokeSpec([string]$Case) {
         'nand-multi' { return @{ Smoke = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' + (Join-Path $fixtures 'multi-session120000.dat') + '|' + (Join-Path $fixtures 'QA PE Multi.json'); Page = 'Nand' } }
         'estimate' { return @{ Smoke = 'Nand|' + (Join-Path $fixtures 'estimate-session.dat') + '|' + (Join-Path $fixtures 'QA PE Estimate.json') + '|estimate'; Page = 'Nand' } }
         'recovery' { return @{ Smoke = 'Settings'; Page = 'Settings' } }
+        'remote-source' { return @{ Smoke = 'Settings|||remote'; Page = 'Settings' } }
         default { return @{ Smoke = $Case; Page = $Case } }
     }
 }
@@ -76,6 +77,10 @@ foreach ($case in $cases) {
         }
         if ($case -eq 'estimate') {
             if (-not $m.EstimateTest -or $m.EstimateTest.Status -ne 'UserEstimate' -or $m.EstimateTest.Remaining -ne 420) { $fail.Add('手填预计时长未生效：' + ($m.EstimateTest | ConvertTo-Json -Compress)) }
+        }
+        if ($case -eq 'remote-source') {
+            $r = $m.RemoteSourceTest
+            if (-not $r -or $r.SourceCount -ne 1 -or $r.SourceName -ne '隔离测试机' -or $r.SourceUnc -ne '\\test-host\NandLogs' -or $r.SyncMinutes -ne 5 -or $r.GridRows -ne 1) { $fail.Add('远程来源设置页回归失败：' + ($r | ConvertTo-Json -Compress)) }
         }
         if ($case -eq 'recovery') {
             if (-not $m.Recovered) { $fail.Add('未标记从备份恢复') }

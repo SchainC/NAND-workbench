@@ -184,7 +184,7 @@ function Read-WbSession {
     $full = [System.IO.Path]::GetFullPath($Path)
     if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
     # 以共享读写方式打开，不妨碍测试程序继续写日志
-    $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
     $length = $fs.Length
     $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
     try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
@@ -238,7 +238,7 @@ function Read-WbSessionHeader {
     param([Parameter(Mandatory)][string]$Path)
     $full = [System.IO.Path]::GetFullPath($Path)
     if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
-    $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
     try {
         $buf = New-Object byte[] 65536
         $n = $fs.Read($buf, 0, $buf.Length)
@@ -274,7 +274,7 @@ function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath, [string]$Pl
     }
     $selectedDir = ''
     if ($SelectedPlanPath) { try { $selectedDir = [System.IO.Path]::GetDirectoryName($SelectedPlanPath) } catch { } }
-    foreach ($dir in @($selectedDir, $Session.Dir)) {
+    foreach ($dir in @($Session.Dir, $selectedDir)) {
         if (-not $dir) { continue }
         $candidate = Join-Path $dir $name
         if ([System.IO.File]::Exists($candidate)) { return $candidate }

@@ -57,6 +57,18 @@
                                  Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
                       <Grid Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="100"/>
+                          <ColumnDefinition Width="90"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="同步间隔" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsSyncMinutes" Grid.Column="1" Style="{StaticResource TextBox.Base}" Text="30" Margin="0,0,6,0"/>
+                        <TextBlock Grid.Column="2" Text="分钟（1–1440）" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <Button x:Name="SettingsSyncSave" Grid.Column="3" Content="保存间隔" Style="{StaticResource Button.Base}" HorizontalAlignment="Left"/>
+                      </Grid>
+                      <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="186"/>
                           <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
@@ -64,6 +76,70 @@
                         <TextBlock x:Name="SettingsTest" Grid.Column="1" Text="尚未设置；只扫描该目录及其子目录中的 session*.dat。"
                                    Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                       </Grid>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                      <TextBlock Text="内网测试机来源（SMB 只读）" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <DataGrid x:Name="SettingsSourceGrid" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28" MinHeight="110" MaxHeight="200">
+                        <DataGrid.Columns>
+                          <DataGridTextColumn Header="名称" Width="2*" Binding="{Binding Name}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="UNC 根目录" Width="4*" Binding="{Binding UncRoot}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="启用" Width="54" Binding="{Binding EnabledText}" ElementStyle="{StaticResource DataGrid.Center}"/>
+                          <DataGridTextColumn Header="同目录 JSON" Width="90" Binding="{Binding JsonText}" ElementStyle="{StaticResource DataGrid.Center}"/>
+                          <DataGridTextColumn Header="最近状态" Width="3*" Binding="{Binding StatusText}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                        </DataGrid.Columns>
+                      </DataGrid>
+                      <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="54"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="76"/>
+                          <ColumnDefinition Width="2*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="名称" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsSourceName" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"/>
+                        <TextBlock Grid.Column="2" Text="UNC 根目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsSourceUnc" Grid.Column="3" Style="{StaticResource TextBox.Base}"/>
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <CheckBox x:Name="SettingsSourceEnabled" Content="启用" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                        <CheckBox x:Name="SettingsSourceJson" Content="同时拉取同目录 JSON" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"/>
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button x:Name="SettingsSourceNew" Content="新增" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsSourceSave" Content="保存来源" Style="{StaticResource Button.Primary}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsSourceDelete" Content="删除" Style="{StaticResource Button.Danger}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsSourceTest" Content="测试连接" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsSourceCheck" Content="保存并立即检查" Style="{StaticResource Button.Base}"/>
+                      </StackPanel>
+                      <TextBlock x:Name="SettingsSourceHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                 Text="使用当前 Windows 登录身份或 cmdkey 预配置凭据；应用不保存密码。镜像写入统一日志目录下的 _wb_remote。"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                      <TextBlock Text="RDP 映射盘同步助手（445 受限时）" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="72"/>
+                          <ColumnDefinition Width="1*"/>
+                          <ColumnDefinition Width="102"/>
+                          <ColumnDefinition Width="2*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="测试机 IP" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsRdpHost" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,10,0"
+                                 ToolTip="测试机 IP 或主机名，例如 10.0.0.10"/>
+                        <TextBlock Grid.Column="2" Text="测试机日志目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsRdpSourceDir" Grid.Column="3" Style="{StaticResource TextBox.Base}"
+                                 ToolTip="测试机上的原始日志目录，例如 D:\TestLogs\Log"/>
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button x:Name="SettingsRdpExport" Content="导出 .rdp 连接" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsRdpCopyCmd" Content="复制测试机常驻命令" Style="{StaticResource Button.Primary}"/>
+                      </StackPanel>
+                      <TextBlock x:Name="SettingsRdpHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                 Text="适用于 445 端口受限但可 RDP 连接的内网机台：导出 .rdp 映射本机盘符后，在测试机运行一次同步命令即可自动回传到 \\tsclient\...\_wb_rdp。"/>
                     </StackPanel>
                   </Border>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">

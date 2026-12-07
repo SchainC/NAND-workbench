@@ -18,6 +18,7 @@ function New-WbState {
             logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null
             autoArchiveOnDone = $false
             notifyPopup = $true; notifyFlash = $true; notifyBalloon = $true; closeToTray = $true; notifyMuted = $false
+            sessionSources = @(); syncSourceStatus = @{}
         }
         tasks         = @()
         shown         = @{}
@@ -52,6 +53,12 @@ function Update-WbStateDefaults($State) {
     if ($null -eq $State['settings'] -or $State['settings'] -isnot [hashtable]) { $State['settings'] = @{ logRoot = $null; syncMinutes = 30 } }
     foreach ($k in @($fresh['settings'].Keys)) { if (-not $State['settings'].ContainsKey($k)) { $State['settings'][$k] = $fresh['settings'][$k] } }
     $State['settings']['autoArchiveOnDone'] = [bool]$State['settings']['autoArchiveOnDone']
+    if ($State['settings']['sessionSources'] -isnot [System.Array]) { $State['settings']['sessionSources'] = @() }
+    if ($null -eq $State['settings']['syncSourceStatus'] -or $State['settings']['syncSourceStatus'] -isnot [hashtable]) { $State['settings']['syncSourceStatus'] = @{} }
+    $syncMinutes = 30
+    try { $syncMinutes = [int]$State['settings']['syncMinutes'] } catch { $syncMinutes = 30 }
+    if ($syncMinutes -lt 1) { $syncMinutes = 1 } elseif ($syncMinutes -gt 1440) { $syncMinutes = 1440 }
+    $State['settings']['syncMinutes'] = $syncMinutes
     if ($State['tasks'] -isnot [System.Array]) { $State['tasks'] = @() }
     if ($State['syncMessages'] -isnot [System.Array]) { $State['syncMessages'] = @() }
     if ($null -eq $State['shown'] -or $State['shown'] -isnot [hashtable]) { $State['shown'] = @{} }

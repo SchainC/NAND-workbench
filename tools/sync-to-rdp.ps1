@@ -1,0 +1,146 @@
+﻿# sync-to-rdp.ps1：测试机侧独立运行的轻量镜像脚本（方案 7C，RDP 映射盘回传）。
+# 以只读共享方式扫描测试机上的 session*.dat（及可选同目录 JSON），原子复制到目标目录（如 \\tsclient\...）。
+# 目标映射盘断开时静默等待下次周期，不崩溃、不修改测试机源文件。
+param(
+    [Parameter(Mandatory)][string[]]$SourceRoots,
+    [Parameter(Mandatory)][string]$TargetRoot,
+    [int]$IntervalSeconds = 60,
+    [switch]$IncludeJson,
+    [switch]$RunOnce
+)
+
+$ErrorActionPreference = 'Stop'
+if ($IntervalSeconds -lt 1) { $IntervalSeconds = 1 }
+
+function Get-SyncRelativePath([string]$Root, [string]$FullPath) {
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $fileFull = [System.IO.Path]::GetFullPath($FullPath)
+    $prefix = $rootFull + '\'
+    if (-not $fileFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw '文件路径超出源根目录'
+    }
+    $relative = $fileFull.Substring($prefix.Length)
+    foreach ($part in ($relative -split '[\\/]')) {
+        if ($part -eq '..' -or $part -eq '.') { throw '包含非法相对路径' }
+    }
+    return $relative
+}
+
+function Test-SyncTargetAvailable([string]$Target) {
+    if ([string]::IsNullOrWhiteSpace($Target)) { return $false }
+    try {
+        if ($Target -match '^(\\\\tsclient\\[^\\]+)') {
+            return [System.IO.Directory]::Exists($Matches[1])
+        }
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Target))
+        if ($root -and -not [System.IO.Directory]::Exists($root)) { return $false }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Copy-SyncFileAtomic {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$DestinationPath
+    )
+    $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
+    $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
+    [void][System.IO.Directory]::CreateDirectory($destinationDir)
+    $temp = $destinationFull + '.part-' + [guid]::NewGuid().ToString('N')
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $source = $null
+    $target = $null
+    try {
+        $source = [System.IO.FileStream]::new($SourcePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $sourceLength = $source.Length
+        $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
+        $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $buffer = New-Object byte[] 1048576
+        $remaining = $sourceLength
+        while ($remaining -gt 0) {
+            $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
+            if ($read -le 0) { throw '源文件在复制过程中被截断' }
+            $target.Write($buffer, 0, $read)
+            $remaining -= $read
+        }
+        $target.Flush($true)
+        $target.Dispose(); $target = $null
+        [System.IO.File]::SetLastWriteTimeUtc($temp, $sourceWriteUtc)
+        if ([System.IO.File]::Exists($destinationFull)) {
+            $backup = $destinationFull + '.bak-' + [guid]::NewGuid().ToString('N')
+            try { [System.IO.File]::Replace($temp, $destinationFull, $backup) }
+            finally { if ([System.IO.File]::Exists($backup)) { [System.IO.File]::Delete($backup) } }
+        } else {
+            [System.IO.File]::Move($temp, $destinationFull)
+        }
+    } finally {
+        if ($null -ne $target) { $target.Dispose() }
+        if ($null -ne $source) { $source.Dispose() }
+        if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
+    }
+}
+
+function Invoke-SyncPass {
+    $summary = @{ Available = $false; Copied = 0; Skipped = 0; Errors = 0 }
+    if (-not (Test-SyncTargetAvailable $TargetRoot)) { return $summary }
+    $summary.Available = $true
+    $targetFull = [System.IO.Path]::GetFullPath($TargetRoot).TrimEnd('\', '/')
+    $multi = ($SourceRoots.Count -gt 1)
+    for ($idx = 0; $idx -lt $SourceRoots.Count; $idx++) {
+        $rawRoot = $SourceRoots[$idx]
+        if ([string]::IsNullOrWhiteSpace($rawRoot)) { continue }
+        try {
+            $srcFull = [System.IO.Path]::GetFullPath($rawRoot).TrimEnd('\', '/')
+            if (-not [System.IO.Directory]::Exists($srcFull)) { continue }
+            $destBase = $targetFull
+            if ($multi) {
+                $leaf = [System.IO.Path]::GetFileName($srcFull)
+                if (-not $leaf) { $leaf = 'root' }
+                $destBase = Join-Path $targetFull ("src_$($idx + 1)_$leaf")
+            }
+            $files = New-Object System.Collections.ArrayList
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($srcFull, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
+                [void]$files.Add($f)
+            }
+            if ($IncludeJson) {
+                $jsons = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($f in $files) {
+                    $dir = [System.IO.Path]::GetDirectoryName($f)
+                    foreach ($j in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                        [void]$jsons.Add($j)
+                    }
+                }
+                foreach ($j in $jsons) { [void]$files.Add($j) }
+            }
+            foreach ($file in $files) {
+                try {
+                    $rel = Get-SyncRelativePath $srcFull $file
+                    $dst = Join-Path $destBase $rel
+                    $si = [System.IO.FileInfo]::new($file)
+                    $sig = [string]$si.Length + '|' + [string]$si.LastWriteTimeUtc.Ticks
+                    $dstSig = $null
+                    if ([System.IO.File]::Exists($dst)) {
+                        $di = [System.IO.FileInfo]::new($dst)
+                        $dstSig = [string]$di.Length + '|' + [string]$di.LastWriteTimeUtc.Ticks
+                    }
+                    if ($dstSig -eq $sig) { $summary.Skipped++; continue }
+                    Copy-SyncFileAtomic -SourcePath $file -DestinationPath $dst
+                    $summary.Copied++
+                } catch {
+                    $summary.Errors++
+                }
+            }
+        } catch {
+            $summary.Errors++
+        }
+    }
+    return $summary
+}
+
+while ($true) {
+    $res = Invoke-SyncPass
+    if ($RunOnce) { break }
+    Start-Sleep -Seconds $IntervalSeconds
+}

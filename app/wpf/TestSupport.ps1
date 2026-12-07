@@ -27,6 +27,27 @@ function Run-Smoke {
             }
         }
         Show-Page $parts[0]
+        if ($parts.Count -ge 4 -and $parts[3] -eq 'remote' -and $parts[0] -eq 'Settings') {
+            $script:Ui.SettingsSourceName.Text = '隔离测试机'
+            $script:Ui.SettingsSourceUnc.Text = '\\test-host\NandLogs'
+            $script:Ui.SettingsSourceEnabled.IsChecked = $true
+            $script:Ui.SettingsSourceJson.IsChecked = $true
+            Save-SettingsSource
+            $script:Ui.SettingsSyncMinutes.Text = '5'
+            Save-SettingsSyncMinutes
+            $script:Ui.SettingsRdpHost.Text = '10.0.0.10'
+            $script:Ui.SettingsRdpSourceDir.Text = 'D:\TestLogs\Log'
+            Update-SettingsRdpHint
+            $script:SmokeRemote = @{
+                SourceCount = @($script:State.settings.sessionSources).Count
+                SourceName = @($script:State.settings.sessionSources)[0].name
+                SourceUnc = @($script:State.settings.sessionSources)[0].uncRoot
+                SyncMinutes = [int]$script:State.settings.syncMinutes
+                GridRows = $script:Ui.SettingsSourceGrid.Items.Count
+                Hint = [string]$script:Ui.SettingsSourceHint.Text
+                RdpHint = [string]$script:Ui.SettingsRdpHint.Text
+            }
+        }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'archive') {
             $t1 = New-WbTask -Title '归档保留验证' -Due ([datetimeoffset]::Now.AddHours(1))
             $t2 = New-WbTask -Title '归档恢复验证' -Due ([datetimeoffset]::Now.AddHours(2))

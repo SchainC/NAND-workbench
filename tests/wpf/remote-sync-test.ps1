@@ -1,0 +1,229 @@
+﻿# remote-sync-test.ps1：方案 7（SMB 只读镜像 + 快速 TCP 探测 + RDP 映射盘同步助手 + 路径键归一化）单元测试。
+# 用法：powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\wpf\remote-sync-test.ps1
+param(
+    [string]$Repo = '',
+    [string]$OutputRoot = (Join-Path $env:TEMP 'wb-wpf-remote')
+)
+$ErrorActionPreference = 'Stop'
+if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
+
+. (Join-Path $Repo 'app\SessionRemote.ps1')
+. (Join-Path $Repo 'app\TaskStore.ps1')
+. (Join-Path $Repo 'app\NandParser.ps1')
+. (Join-Path $Repo 'app\NandTiming.ps1')
+. (Join-Path $Repo 'app\SessionSync.ps1')
+
+$run = Join-Path $OutputRoot ('remote-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
+[void][System.IO.Directory]::CreateDirectory($run)
+$script:Pass = 0
+$script:Fail = 0
+$failures = New-Object System.Collections.Generic.List[string]
+function Assert-True([bool]$Condition, [string]$Message) {
+    if ($Condition) { $script:Pass++ }
+    else { $script:Fail++; $failures.Add($Message) }
+}
+function Write-TestFile([string]$Path, [string]$Text) {
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($Path))
+    [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+try {
+    $fixturesDir = Join-Path $Repo 'tests\wpf\fixtures'
+    $sourceA = Join-Path $run 'sourceA\Lot1'
+    $sourceB = Join-Path $run 'sourceB\Lot2'
+    $mirrorRoot = Join-Path $run 'mirror'
+    $fixtureSession = Join-Path $fixturesDir 'session100000.dat'
+    $fixtureJson = Join-Path $fixturesDir 'QA PE Single.json'
+    [void][System.IO.Directory]::CreateDirectory($sourceA)
+    [void][System.IO.Directory]::CreateDirectory($sourceB)
+    Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $sourceA 'session100000.dat') -Force
+    Copy-Item -LiteralPath $fixtureJson -Destination (Join-Path $sourceA 'QA PE Single.json') -Force
+    Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $sourceB 'session100000.dat') -Force
+
+    $state = New-WbState
+    $state.settings.logRoot = $mirrorRoot
+    $state.settings.sessionSources = @(
+        @{ id = 'src_a'; name = 'A'; uncRoot = (Join-Path $run 'sourceA'); enabled = $true; sameDirJson = $true },
+        @{ id = 'src_b'; name = 'B'; uncRoot = (Join-Path $run 'sourceB'); enabled = $true; sameDirJson = $false }
+    )
+    $now = [datetimeoffset]::Now
+
+    # 1. 活动写入：源文件保持可写共享，复制后继续追加，再验证增量更新与跳过。
+    $activePath = Join-Path $sourceA 'session100000.dat'
+    $writer = [System.IO.FileStream]::new($activePath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes('<active-write>')
+        $writer.Write($bytes, 0, $bytes.Length); $writer.Flush()
+        $first = Invoke-WbRemoteMirror -Root $mirrorRoot -State $state -Now $now
+        Assert-True ($first.SourceResults[0].Copied -eq 2) '首次活动文件镜像应复制 session 与同目录 JSON'
+        $mirrorA = Join-Path $mirrorRoot '_wb_remote\src_a\Lot1\session100000.dat'
+        Assert-True ([System.IO.File]::Exists($mirrorA)) '活动 session 镜像不存在'
+        $writer.Write($bytes, 0, $bytes.Length); $writer.Flush()
+        $second = Invoke-WbRemoteMirror -Root $mirrorRoot -State $state -Now $now
+        Assert-True ($second.SourceResults[0].Copied -eq 1) '追加后应只复制变化的 session'
+        Assert-True ($second.SourceResults[0].Skipped -eq 1) '来源 A 的未变化 JSON 应跳过'
+        Assert-True ($second.SourceResults[1].Copied -eq 0 -and $second.SourceResults[1].Skipped -eq 1) '来源 B 的未变化 session 应跳过'
+        $third = Invoke-WbRemoteMirror -Root $mirrorRoot -State $state -Now $now
+        Assert-True ($third.SourceResults[0].Copied -eq 0) '未变化时不应重复复制'
+    } finally { $writer.Dispose() }
+
+    $mirrorB = Join-Path $mirrorRoot '_wb_remote\src_b\Lot2\session100000.dat'
+    Assert-True ([System.IO.File]::Exists($mirrorB)) '多来源同名 session 未分别镜像'
+    Assert-True ([System.IO.File]::Exists((Join-Path $mirrorRoot '_wb_remote\src_a\Lot1\QA PE Single.json'))) '同目录 JSON 未镜像'
+
+    # 2. 来源不可达：保留旧镜像，其他来源仍可处理。
+    $oldHash = (Get-FileHash -LiteralPath $mirrorA -Algorithm SHA256).Hash
+    $state.settings.sessionSources[0].uncRoot = Join-Path $run 'missing-share'
+    $failedSource = Invoke-WbRemoteMirror -Root $mirrorRoot -State $state -Now $now
+    Assert-True (-not $failedSource.Ok) '不可达来源应使总体结果为失败'
+    Assert-True ((Get-FileHash -LiteralPath $mirrorA -Algorithm SHA256).Hash -eq $oldHash) '来源失败时旧镜像被破坏'
+
+    # 3. 目标被独占锁：复制失败不得破坏旧目标。
+    $lockTarget = Join-Path $run 'locked-target.dat'
+    Write-TestFile $lockTarget 'old-content'
+    $lock = [System.IO.FileStream]::new($lockTarget, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $copyFailed = $false
+    try {
+        try { Copy-WbRemoteFileWithRetry -SourcePath $fixtureSession -DestinationPath $lockTarget -Retries 0 } catch { $copyFailed = $true }
+    } finally { $lock.Dispose() }
+    Assert-True $copyFailed '目标独占锁时复制应失败'
+    Assert-True ([System.IO.File]::ReadAllText($lockTarget) -eq 'old-content') '复制失败后旧目标内容变化'
+
+    # 4. JSON 优先级：planRoot 优先于 session 同目录。
+    $planRoot = Join-Path $run 'planRoot'
+    $planFile = Join-Path $planRoot 'QA PE Single.json'
+    $sessionJson = Join-Path $sourceA 'QA PE Single.json'
+    Write-TestFile $planFile '{"source":"planRoot"}'
+    $session = @{ Script = 'D:\remote\QA PE Single.json'; Dir = $sourceA }
+    $resolved = Find-WbSessionPlanPath $session '' $planRoot
+    Assert-True ($resolved -eq $planFile) 'planRoot 同名 JSON 未优先'
+    [System.IO.File]::Delete($planFile)
+    $resolved = Find-WbSessionPlanPath $session '' $planRoot
+    Assert-True ($resolved -eq $sessionJson) 'planRoot 无同名文件时未回退 session 同目录 JSON'
+
+    # 5. 非法相对路径必须拒绝。
+    $outside = Join-Path $run 'outside\session1.dat'
+    $invalidRejected = $false
+    try { [void](Get-WbRemoteRelativePath $sourceA $outside) } catch { $invalidRejected = $true }
+    Assert-True $invalidRejected '共享根目录外的路径未被拒绝'
+
+    # 6. 解析器应以 Delete 共享模式读取仍被打开的 session。
+    $readerShare = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $reader = [System.IO.FileStream]::new($fixtureSession, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $readerShare)
+    try {
+        $parsed = Read-WbSession $fixtureSession
+        $parsedHdr = Read-WbSessionHeader $fixtureSession
+        Assert-True ($null -ne $parsed -and $null -ne $parsedHdr) 'Read-WbSession / Read-WbSessionHeader 在 Delete 共享锁下返回空'
+    } finally { $reader.Dispose() }
+
+    # 7. 快速 TCP 探测（可达端口返回 true；关闭端口与不可达主机在 ~500ms 内快速返回 false）。
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $probePort = $listener.LocalEndpoint.Port
+    try {
+        Assert-True (Test-WbRemoteTcpPort -HostName '127.0.0.1' -Port $probePort -TimeoutMs 500) '本地监听端口探测应返回 true'
+    } finally {
+        $listener.Stop()
+    }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $closedOk = Test-WbRemoteTcpPort -HostName '127.0.0.1' -Port $probePort -TimeoutMs 500
+    $sw.Stop()
+    Assert-True (-not $closedOk) '已关闭的本地端口应返回 false'
+    Assert-True ($sw.ElapsedMilliseconds -lt 1500) "TCP 探测耗时过长：$($sw.ElapsedMilliseconds) ms"
+
+    $swUnc = [System.Diagnostics.Stopwatch]::StartNew()
+    $uncProbe = Test-WbRemoteSource @{ uncRoot = '\\nonexistent-wb-host.invalid\share' }
+    $swUnc.Stop()
+    Assert-True (-not $uncProbe.Ok -and $uncProbe.Category -eq 'Network' -and $uncProbe.Code -eq 53) '不可达 UNC 来源应快速归类为 Network[53]'
+    Assert-True ($swUnc.ElapsedMilliseconds -lt 2500) "UNC 快速探测耗时过长：$($swUnc.ElapsedMilliseconds) ms"
+
+    # 8. RDP 辅助函数校验（方案 7C，仅使用 RFC 5737 / 示例路径）。
+    $rdpText = New-WbRdpFileContent -HostAddress '10.0.0.10' -DriveLetter 'd:'
+    Assert-True ($rdpText -match 'full address:s:10\.0\.0\.10') '.rdp 应包含 full address'
+    Assert-True ($rdpText -match 'drivestoredirect:s:D:') '.rdp 应规范化 drivestoredirect:s:D:'
+    Assert-True ($rdpText -match 'redirectclipboard:i:1') '.rdp 应启用剪贴板重定向'
+
+    $rdpTarget = Get-WbRdpTargetPath -LogRoot 'D:\个人工作台\session\' -HostAddress '10.0.0.10'
+    Assert-True ($rdpTarget -eq '\\tsclient\D\个人工作台\session\_wb_rdp\10.0.0.10') "Get-WbRdpTargetPath 返回非预期：$rdpTarget"
+
+    $rdpCmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester 'D:\TestLogs\Log' -TargetUncOnTester $rdpTarget -IntervalSeconds 60
+    Assert-True ($rdpCmd -match 'Register-ScheduledTask' -and $rdpCmd -match 'sync-to-rdp\.ps1' -and $rdpCmd -match 'D:\\TestLogs\\Log' -and $rdpCmd -match '\\\\tsclient\\D\\') 'Get-WbRdpRegisterCommand 生成内容不完整'
+
+    # 9. tools/sync-to-rdp.ps1 -RunOnce 端到端镜像测试（含中文路径、活动写入、增量跳过与断开静默）。
+    $rdpScript = Join-Path $Repo 'tools\sync-to-rdp.ps1'
+    $rdpSrc = Join-Path $run 'tester_logs\SubDir'
+    $rdpDst = Join-Path $run '个人工作台\session\_wb_rdp\10.0.0.10'
+    [void][System.IO.Directory]::CreateDirectory($rdpSrc)
+    $rdpSessionSrc = Join-Path $rdpSrc 'session200000.dat'
+    $rdpJsonSrc = Join-Path $rdpSrc 'QA PE Single.json'
+    Copy-Item -LiteralPath $fixtureSession -Destination $rdpSessionSrc -Force
+    Copy-Item -LiteralPath $fixtureJson -Destination $rdpJsonSrc -Force
+
+    $rdpWriter = [System.IO.FileStream]::new($rdpSessionSrc, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    try {
+        $extra = [System.Text.Encoding]::UTF8.GetBytes("`r`n<rdp-active>")
+        $rdpWriter.Write($extra, 0, $extra.Length); $rdpWriter.Flush()
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots (Join-Path $run 'tester_logs') -TargetRoot $rdpDst -IncludeJson -RunOnce
+        Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 首次 RunOnce 退出码应为 0'
+        $rdpSessionDst = Join-Path $rdpDst 'SubDir\session200000.dat'
+        $rdpJsonDst = Join-Path $rdpDst 'SubDir\QA PE Single.json'
+        Assert-True ([System.IO.File]::Exists($rdpSessionDst)) 'sync-to-rdp.ps1 应镜像中文目标路径下的 session'
+        Assert-True ([System.IO.File]::Exists($rdpJsonDst)) 'sync-to-rdp.ps1 -IncludeJson 应镜像同目录 JSON'
+        $dstWriteBefore = [System.IO.File]::GetLastWriteTimeUtc($rdpSessionDst).Ticks
+        Start-Sleep -Milliseconds 30
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots (Join-Path $run 'tester_logs') -TargetRoot $rdpDst -IncludeJson -RunOnce
+        Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 增量跳过 RunOnce 退出码应为 0'
+        Assert-True ([System.IO.File]::GetLastWriteTimeUtc($rdpSessionDst).Ticks -eq $dstWriteBefore) '未变化文件不应被重写'
+    } finally {
+        $rdpWriter.Dispose()
+    }
+    # 模拟 \\tsclient 断开（不可达映射盘根）时静默退出，不崩溃
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots (Join-Path $run 'tester_logs') -TargetRoot '\\tsclient\Z\个人工作台\session\_wb_rdp\10.0.0.10' -RunOnce
+    Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 在 tsclient 断开时应静默退出（exit 0）'
+
+    # 10. SessionSync 路径键归一化（大小写、斜杠、.. 相对段、8.3 短路径）。
+    $longSyncDir = Join-Path $run 'LongSyncFolderName\Sub_Dir_Name'
+    [void][System.IO.Directory]::CreateDirectory($longSyncDir)
+    $syncSession = Join-Path $longSyncDir 'session100000.dat'
+    $syncPlan = Join-Path $longSyncDir 'QA PE Single.json'
+    Copy-Item -LiteralPath $fixtureSession -Destination $syncSession -Force
+    Copy-Item -LiteralPath $fixtureJson -Destination $syncPlan -Force
+
+    $kCanonical = Get-WbPathKey $syncSession
+    $kVariant = Get-WbPathKey ($longSyncDir + '\..\Sub_Dir_Name\SESSION100000.DAT')
+    Assert-True ($kCanonical -eq $kVariant) 'Get-WbPathKey 应统一大小写与相对路径'
+    $fso = New-Object -ComObject Scripting.FileSystemObject
+    $shortPath = $fso.GetFile($syncSession).ShortPath
+    Assert-True ((Get-WbPathKey $shortPath) -eq $kCanonical) 'Get-WbPathKey 应把 8.3 短路径归一化为长路径'
+
+    $syncState = New-WbState
+    $syncTask = New-WbTask -Title 'PathKey同步验证' -Due ([datetimeoffset]::Parse('2026-12-03T08:00:00+08:00')) -Kind 'NandEta' -AutoSync $true -Binding @{
+        die = '85'; script = $syncPlan; planPath = $syncPlan
+        planHash = (Get-FileHash -LiteralPath $syncPlan -Algorithm SHA256).Hash
+        segments = @(@{ sessionPath = $shortPath; relation = 'Continue'; json = $null })
+        lastEventTime = '2026-01-01T00:00:00'; eta = $null; pending = $null; pendingSession = $null
+    }
+    $syncState.tasks = @($syncTask)
+    $syncRes = Invoke-WbSyncScan -Root $longSyncDir -State $syncState -Now ([datetimeoffset]::Parse('2026-12-03T09:00:00+08:00')) -Cache @{}
+    Assert-True ($syncRes.Ok -and (@($syncRes.Updated) -contains $syncTask.id)) 'SessionSync 应通过 Get-WbPathKey 正确匹配 8.3 短路径绑定的任务'
+    Assert-True (@($syncRes.Candidates).Count -eq 0) '已绑定任务的短路径 session 不应被重复识别为候选文件'
+
+    # 11. TaskStore 校验：sessionSources、syncSourceStatus 与 syncMinutes 夹取。
+    $tsDir = Join-Path $run 'taskstore'
+    $tsState = New-WbState
+    $tsState.settings.syncMinutes = 9999
+    $tsState.settings.sessionSources = @(@{ id = 'src_1'; name = 'T1'; uncRoot = '\\10.0.0.10\Logs'; enabled = $true; sameDirJson = $false })
+    Save-WbState $tsDir $tsState
+    $reloaded = (Load-WbState $tsDir).State
+    Assert-True ($reloaded.settings.syncMinutes -eq 1440) 'syncMinutes 上界应夹取为 1440'
+    Assert-True ($reloaded.settings.sessionSources.Count -eq 1 -and $reloaded.settings.sessionSources[0].name -eq 'T1') 'sessionSources 持久化往返正确'
+    Assert-True ($reloaded.settings.syncSourceStatus -is [hashtable]) 'syncSourceStatus 保持为 hashtable'
+} finally {
+    $result = [pscustomobject]@{
+        Passed = ($failures.Count -eq 0); Pass = $script:Pass; Fail = $script:Fail; Failures = @($failures.ToArray()); Run = $run
+        CheckedAt = [datetimeoffset]::Now.ToString('o')
+    }
+    [System.IO.File]::WriteAllText((Join-Path $run 'results.json'), ($result | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    $result | ConvertTo-Json -Depth 5
+    if ($failures.Count -gt 0) { exit 1 }
+}

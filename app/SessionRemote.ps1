@@ -1,0 +1,323 @@
+﻿# SessionRemote.ps1：方案 7 的 SMB/UNC 只读镜像模块与 RDP 映射盘同步助手（方案 7C）。
+# 只读取测试机共享目录，并将快照写入本地镜像；不修改、删除或重命名测试机文件。
+
+function Get-WbRemoteErrorInfo($Exception) {
+    $code = 0
+    $current = $Exception
+    while ($null -ne $current) {
+        if ($current -is [System.Runtime.InteropServices.COMException] -or $current -is [System.ComponentModel.Win32Exception]) {
+            if ($current.HResult -ne 0) { $code = $current.HResult -band 0xFFFF; break }
+        }
+        $current = $current.InnerException
+    }
+    if ($code -eq 0 -and $null -ne $Exception) { $code = $Exception.HResult -band 0xFFFF }
+    $category = 'Unknown'
+    switch ($code) {
+        5 { $category = 'AccessDenied' }
+        53 { $category = 'Network' }
+        67 { $category = 'Share' }
+        1219 { $category = 'Logon' }
+        1326 { $category = 'Logon' }
+        1909 { $category = 'Policy' }
+        1920 { $category = 'Policy' }
+        1231 { $category = 'Network' }
+        64 { $category = 'Network' }
+        123 { $category = 'Path' }
+        3 { $category = 'Path' }
+        2 { $category = 'Path' }
+    }
+    $message = $(if ($null -ne $Exception) { [string]$Exception.Message } else { '未知错误' })
+    return @{ Category = $category; Code = $code; Message = $message }
+}
+
+function Test-WbRemoteTcpPort {
+    param(
+        [string]$HostName,
+        [int]$Port,
+        [int]$TimeoutMs = 500
+    )
+    if ([string]::IsNullOrWhiteSpace($HostName) -or $Port -le 0) { return $false }
+    if ($TimeoutMs -lt 50) { $TimeoutMs = 50 }
+    $client = $null
+    $iar = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect($HostName.Trim(), $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $iar -and $null -ne $iar.AsyncWaitHandle) {
+            try { $iar.AsyncWaitHandle.Close() } catch { }
+        }
+        if ($null -ne $client) {
+            try { $client.Close() } catch { }
+            try { $client.Dispose() } catch { }
+        }
+    }
+}
+
+function Test-WbRemoteSource($Source) {
+    $root = [string]$Source.uncRoot
+    if (-not $root) { return @{ Ok = $false; Category = 'Path'; Code = 0; Message = '未填写 UNC 根目录' } }
+    if ($root -match '^\\\\([^\\]+)\\[^\\]+') {
+        $hostName = $Matches[1]
+        if (-not (Test-WbRemoteTcpPort -HostName $hostName -Port 445 -TimeoutMs 500)) {
+            if (Test-WbRemoteTcpPort -HostName $hostName -Port 3389 -TimeoutMs 500) {
+                return @{
+                    Ok       = $false
+                    Category = 'Firewall445'
+                    Code     = 53
+                    Message  = 'SMB 445 不可达，但 RDP 3389 可达（跨网段 445 可能被策略拦截，建议改用下方「RDP 映射盘同步助手」或联系 IT 放行 445）'
+                }
+            }
+            return @{
+                Ok       = $false
+                Category = 'Network'
+                Code     = 53
+                Message  = "无法连接主机 $hostName 的 445 端口（主机离线或网络不可达）"
+            }
+        }
+    }
+    try {
+        # 直接枚举以保留 Windows 原始错误码（53/67/5 等）；Directory.Exists 会吞掉这些信息。
+        [void][System.IO.Directory]::EnumerateFiles($root, 'session*.dat', [System.IO.SearchOption]::TopDirectoryOnly)
+        return @{ Ok = $true; Category = $null; Code = 0; Message = '共享目录可以访问' }
+    } catch {
+        $info = Get-WbRemoteErrorInfo $_.Exception
+        return @{ Ok = $false; Category = $info.Category; Code = $info.Code; Message = $info.Message }
+    }
+}
+
+function Get-WbRemoteRelativePath([string]$Root, [string]$FullPath) {
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $fileFull = [System.IO.Path]::GetFullPath($FullPath)
+    $prefix = $rootFull + '\'
+    if (-not $fileFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw '文件路径超出共享根目录'
+    }
+    $relative = $fileFull.Substring($prefix.Length)
+    foreach ($part in ($relative -split '[\\/]')) {
+        if ($part -eq '..' -or $part -eq '.') { throw '共享文件包含非法相对路径' }
+    }
+    return $relative
+}
+
+function Copy-WbRemoteFileAtomic {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$DestinationPath
+    )
+    $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
+    $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
+    [void][System.IO.Directory]::CreateDirectory($destinationDir)
+    $temp = $destinationFull + '.part-' + [guid]::NewGuid().ToString('N')
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $source = $null
+    $target = $null
+    try {
+        $source = [System.IO.FileStream]::new($SourcePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $sourceLength = $source.Length
+        $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
+        $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $buffer = New-Object byte[] 1048576
+        $remaining = $sourceLength
+        while ($remaining -gt 0) {
+            $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
+            if ($read -le 0) { throw '源文件在复制过程中被截断' }
+            $target.Write($buffer, 0, $read)
+            $remaining -= $read
+        }
+        $target.Flush($true)
+        $target.Dispose(); $target = $null
+        [System.IO.File]::SetLastWriteTimeUtc($temp, $sourceWriteUtc)
+        if ([System.IO.File]::Exists($destinationFull)) {
+            $backup = $destinationFull + '.bak-' + [guid]::NewGuid().ToString('N')
+            try { [System.IO.File]::Replace($temp, $destinationFull, $backup) }
+            finally { if ([System.IO.File]::Exists($backup)) { [System.IO.File]::Delete($backup) } }
+        } else {
+            [System.IO.File]::Move($temp, $destinationFull)
+        }
+        return @{ Ok = $true; Length = $sourceLength; LastWriteTimeUtc = $sourceWriteUtc }
+    } finally {
+        if ($null -ne $target) { $target.Dispose() }
+        if ($null -ne $source) { $source.Dispose() }
+        if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
+    }
+}
+
+function Copy-WbRemoteFileWithRetry {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$DestinationPath,
+        [int]$Retries = 2
+    )
+    $lastError = $null
+    for ($attempt = 0; $attempt -le $Retries; $attempt++) {
+        try { return Copy-WbRemoteFileAtomic -SourcePath $SourcePath -DestinationPath $DestinationPath }
+        catch {
+            $lastError = $_
+            if ($attempt -lt $Retries) { Start-Sleep -Milliseconds (150 * ($attempt + 1)) }
+        }
+    }
+    throw $lastError
+}
+
+function Invoke-WbRemoteMirror {
+    param(
+        [string]$Root,
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)][datetimeoffset]$Now
+    )
+    $result = @{
+        Ok = $true; CheckedAt = $Now.ToString('o'); SourceResults = @(); Notes = @()
+        Copied = 0; Skipped = 0
+    }
+    $sources = @($State.settings.sessionSources | Where-Object { $_.enabled })
+    if ($sources.Count -eq 0) { return $result }
+    if (-not $Root) {
+        $result.Ok = $false
+        $result.Notes += '已启用内网来源，但尚未设置本地日志目录'
+        return $result
+    }
+    $mirrorRoot = Join-Path $Root '_wb_remote'
+    if ($null -eq $State.settings.syncSourceStatus -or $State.settings.syncSourceStatus -isnot [hashtable]) {
+        $State.settings.syncSourceStatus = @{}
+    }
+    foreach ($source in $sources) {
+        $sourceId = [string]$source.id
+        $sourceName = [string]$source.name
+        $sourceResult = @{
+            SourceId = $sourceId; Name = $sourceName; Ok = $false; Copied = 0; Skipped = 0
+            ErrorCategory = $null; ErrorCode = 0; Message = $null; CheckedAt = $Now.ToString('o')
+        }
+        try {
+            $test = Test-WbRemoteSource $source
+            if (-not $test.Ok) { throw ([System.ComponentModel.Win32Exception]::new($test.Code, $test.Message)) }
+            $sourceRoot = [System.IO.Path]::GetFullPath([string]$source.uncRoot).TrimEnd('\')
+            $sourceMirror = Join-Path (Join-Path $mirrorRoot $sourceId) ''
+            $files = New-Object System.Collections.ArrayList
+            foreach ($file in [System.IO.Directory]::EnumerateFiles($sourceRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
+                [void]$files.Add($file)
+            }
+            $jsonCandidates = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+            if ($source.sameDirJson) {
+                foreach ($file in $files) {
+                    $dir = [System.IO.Path]::GetDirectoryName($file)
+                    foreach ($json in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                        [void]$jsonCandidates.Add($json)
+                    }
+                }
+            }
+            foreach ($json in $jsonCandidates) { [void]$files.Add($json) }
+            foreach ($file in $files) {
+                $relative = Get-WbRemoteRelativePath $sourceRoot $file
+                $destination = Join-Path $sourceMirror $relative
+                $sourceInfo = [System.IO.FileInfo]::new($file)
+                $signature = [string]$sourceInfo.Length + '|' + [string]$sourceInfo.LastWriteTimeUtc.Ticks
+                $destinationSignature = $null
+                if ([System.IO.File]::Exists($destination)) {
+                    $destinationInfo = [System.IO.FileInfo]::new($destination)
+                    $destinationSignature = [string]$destinationInfo.Length + '|' + [string]$destinationInfo.LastWriteTimeUtc.Ticks
+                }
+                if ($destinationSignature -eq $signature) { $sourceResult.Skipped++; continue }
+                try {
+                    [void](Copy-WbRemoteFileWithRetry -SourcePath $file -DestinationPath $destination -Retries 2)
+                    $sourceResult.Copied++
+                } catch {
+                    $info = Get-WbRemoteErrorInfo $_.Exception
+                    $sourceResult.Ok = $false
+                    $sourceResult.ErrorCategory = $info.Category
+                    $sourceResult.ErrorCode = $info.Code
+                    $sourceResult.Message = "复制失败：$relative（$($info.Message)）"
+                    $result.Notes += "$sourceName：$($sourceResult.Message)"
+                    break
+                }
+            }
+            if (-not $sourceResult.Message) {
+                $sourceResult.Ok = $true
+                $sourceResult.Message = "复制 $($sourceResult.Copied) 个，跳过 $($sourceResult.Skipped) 个"
+            }
+        } catch {
+            $info = Get-WbRemoteErrorInfo $_.Exception
+            $sourceResult.ErrorCategory = $info.Category
+            $sourceResult.ErrorCode = $info.Code
+            $sourceResult.Message = $info.Message
+            $result.Notes += "$sourceName：$($sourceResult.Message)"
+        }
+        $result.Copied += $sourceResult.Copied
+        $result.Skipped += $sourceResult.Skipped
+        if (-not $sourceResult.Ok) { $result.Ok = $false }
+        $State.settings.syncSourceStatus[$sourceId] = $sourceResult
+        $result.SourceResults += $sourceResult
+    }
+    return $result
+}
+
+function New-WbRdpFileContent {
+    param(
+        [Parameter(Mandatory)][string]$HostAddress,
+        [Parameter(Mandatory)][string]$DriveLetter
+    )
+    $hostClean = $HostAddress.Trim()
+    if (-not $hostClean) { throw '请填写测试机地址。' }
+    $dl = ($DriveLetter.Trim() -replace '[:\\\s]', '').ToUpperInvariant()
+    if ($dl -notmatch '^[A-Z]$') { throw "无效的映射盘符：$DriveLetter" }
+    $lines = @(
+        'screen mode id:i:2'
+        "full address:s:$hostClean"
+        "drivestoredirect:s:$($dl):"
+        'redirectclipboard:i:1'
+    )
+    return ($lines -join "`r`n") + "`r`n"
+}
+
+function Get-WbRdpTargetPath {
+    param(
+        [Parameter(Mandatory)][string]$LogRoot,
+        [Parameter(Mandatory)][string]$HostAddress,
+        [string]$DriveLetter = ''
+    )
+    $fullRoot = [System.IO.Path]::GetFullPath($LogRoot).TrimEnd('\', '/')
+    $drive = ''
+    $sub = ''
+    if ($fullRoot -match '^([A-Za-z]):(?:\\(.*))?$') {
+        $drive = $(if ($DriveLetter.Trim()) { ($DriveLetter.Trim() -replace '[:\\\s]', '').ToUpperInvariant() } else { $Matches[1].ToUpperInvariant() })
+        $sub = $(if ($Matches[2]) { $Matches[2].Trim('\', '/') } else { '' })
+    } elseif ($DriveLetter.Trim()) {
+        $drive = ($DriveLetter.Trim() -replace '[:\\\s]', '').ToUpperInvariant()
+        $sub = $fullRoot.TrimStart('\', '/')
+    } else {
+        throw '统一日志目录必须是带盘符的本地路径，或显式指定盘符。'
+    }
+    if ($drive -notmatch '^[A-Z]$') { throw "无效的映射盘符：$drive" }
+    $alias = ($HostAddress.Trim() -replace '[^A-Za-z0-9._-]', '_').Trim('_')
+    if (-not $alias) { $alias = 'tester' }
+    $base = "\\tsclient\$drive"
+    if ($sub) { $base = "$base\$sub" }
+    return "$base\_wb_rdp\$alias"
+}
+
+function Get-WbRdpRegisterCommand {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPathOnTester,
+        [Parameter(Mandatory)][string]$SourceDirOnTester,
+        [Parameter(Mandatory)][string]$TargetUncOnTester,
+        [int]$IntervalSeconds = 60
+    )
+    if ($IntervalSeconds -lt 5) { $IntervalSeconds = 5 }
+    $esc = { param([string]$V) $V.Replace("'", "''") }
+    $sPath = & $esc $ScriptPathOnTester.Trim()
+    $srcDir = & $esc $SourceDirOnTester.Trim()
+    $dstUnc = & $esc $TargetUncOnTester.Trim()
+    $argStr = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$sPath`" -SourceRoots `"$srcDir`" -TargetRoot `"$dstUnc`" -IntervalSeconds $IntervalSeconds"
+    $argEsc = & $esc $argStr
+    return ('$taskName = ''PersonalWorkbench_RdpSync''; ' +
+        "`$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '$argEsc'; " +
+        '$trigger = New-ScheduledTaskTrigger -AtLogOn; ' +
+        '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; ' +
+        'Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null; ' +
+        'Start-ScheduledTask -TaskName $taskName')
+}

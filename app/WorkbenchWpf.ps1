@@ -436,11 +436,12 @@ function Update-StatusBar {
     $txt = ''
     $colorKey = 'Brush.TextMuted'
     if ($script:Sync.Busy) {
-        $txt = '正在检查统一日志目录…'; $colorKey = 'Brush.TextMuted'
+        $txt = '正在拉取内网 Session 并检查统一日志目录…'; $colorKey = 'Brush.TextMuted'
     } elseif ($s.lastSync) {
         $t = ([datetimeoffset]::Parse([string]$s.lastSync)).LocalDateTime.ToString('HH:mm')
-        if ($s.lastSyncOk) { $txt = "上次检查 $t，扫描正常；更新 $($s.lastUpdated) 项" }
-        else { $txt = "上次检查 $t：目录无法访问，已保留上次 ETA"; $colorKey = 'Brush.Orange' }
+        $sourceCount = @($s.settings.sessionSources).Count
+        if ($s.lastSyncOk) { $txt = "上次检查 $t，扫描正常；更新 $($s.lastUpdated) 项" + $(if ($sourceCount -gt 0) { "；内网来源 $sourceCount 个" } else { '' }) }
+        else { $txt = "上次检查 $t：拉取或目录访问异常，已保留上次 ETA"; $colorKey = 'Brush.Orange' }
     } else {
         $txt = '尚未检查统一日志目录（可在「设置」中选择目录）'
     }
@@ -2161,11 +2162,162 @@ function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [s
 }
 
 # ------------------------------ 设置与同步 ------------------------------
+function Get-SettingsSourceRows {
+    $rows = @()
+    $statuses = $script:State.settings.syncSourceStatus
+    foreach ($source in @($script:State.settings.sessionSources)) {
+        $statusText = '尚未检查'
+        if ($null -ne $statuses -and $statuses.ContainsKey([string]$source.id)) {
+            $status = $statuses[[string]$source.id]
+            if ($status.Ok) { $statusText = "正常：复制 $($status.Copied)，跳过 $($status.Skipped)" }
+            else { $statusText = "失败：$($status.ErrorCategory) [$($status.ErrorCode)]" }
+        }
+        $rows += [pscustomobject]@{
+            Id = [string]$source.id; Name = [string]$source.name; UncRoot = [string]$source.uncRoot
+            EnabledText = $(if ($source.enabled) { '是' } else { '否' })
+            JsonText = $(if ($source.sameDirJson) { '是' } else { '否' })
+            StatusText = $statusText
+        }
+    }
+    return $rows
+}
+function Select-SettingsSourceRow($Row) {
+    if ($null -eq $Row) { return }
+    $source = @($script:State.settings.sessionSources | Where-Object { $_.id -eq $Row.Id })[0]
+    if ($null -eq $source) { return }
+    $script:Ui.SettingsSourceName.Text = [string]$source.name
+    $script:Ui.SettingsSourceUnc.Text = [string]$source.uncRoot
+    $script:Ui.SettingsSourceEnabled.IsChecked = [bool]$source.enabled
+    $script:Ui.SettingsSourceJson.IsChecked = [bool]$source.sameDirJson
+}
+function Clear-SettingsSourceEditor {
+    $script:Ui.SettingsSourceName.Text = ''
+    $script:Ui.SettingsSourceUnc.Text = ''
+    $script:Ui.SettingsSourceEnabled.IsChecked = $true
+    $script:Ui.SettingsSourceJson.IsChecked = $true
+    $script:Ui.SettingsSourceGrid.SelectedItem = $null
+}
+function Save-SettingsSource([switch]$CheckNow) {
+    $name = $script:Ui.SettingsSourceName.Text.Trim()
+    $unc = $script:Ui.SettingsSourceUnc.Text.Trim()
+    if (-not $name) { [void][System.Windows.MessageBox]::Show('请填写测试机名称。', '个人工作台'); return }
+    if ($unc -notmatch '^\\\\[^\\]+\\[^\\]+') { [void][System.Windows.MessageBox]::Show('UNC 根目录格式应为 \\服务器\共享名\路径。', '个人工作台'); return }
+    $selected = $script:Ui.SettingsSourceGrid.SelectedItem
+    $source = $null
+    if ($null -ne $selected) { $source = @($script:State.settings.sessionSources | Where-Object { $_.id -eq $selected.Id })[0] }
+    if ($null -eq $source) {
+        $source = @{ id = ('src_' + [guid]::NewGuid().ToString('N').Substring(0, 8)); name = $name; uncRoot = $unc; enabled = $true; sameDirJson = $true }
+        $script:State.settings.sessionSources = @($script:State.settings.sessionSources) + @($source)
+    } else {
+        $source.name = $name; $source.uncRoot = $unc
+    }
+    $source.enabled = [bool]$script:Ui.SettingsSourceEnabled.IsChecked
+    $source.sameDirJson = [bool]$script:Ui.SettingsSourceJson.IsChecked
+    $script:Sync.Cache = @{}
+    Save-State
+    Update-Settings
+    if ($CheckNow) { Start-SyncScan $true }
+}
+function Remove-SettingsSource {
+    $selected = $script:Ui.SettingsSourceGrid.SelectedItem
+    if ($null -eq $selected) { return }
+    if ([System.Windows.MessageBox]::Show($script:Window, "删除测试机来源「$($selected.Name)」？本地镜像会保留。", '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
+    $script:State.settings.sessionSources = @($script:State.settings.sessionSources | Where-Object { $_.id -ne $selected.Id })
+    if ($script:State.settings.syncSourceStatus -and $script:State.settings.syncSourceStatus.ContainsKey([string]$selected.Id)) { $script:State.settings.syncSourceStatus.Remove([string]$selected.Id) }
+    $script:Sync.Cache = @{}
+    Save-State
+    Clear-SettingsSourceEditor
+    Update-Settings
+}
+function Save-SettingsSyncMinutes {
+    $minutes = 0
+    if (-not [int]::TryParse($script:Ui.SettingsSyncMinutes.Text.Trim(), [ref]$minutes) -or $minutes -lt 1 -or $minutes -gt 1440) {
+        [void][System.Windows.MessageBox]::Show('同步间隔必须是 1–1440 之间的整数分钟。', '个人工作台'); return
+    }
+    $script:State.settings.syncMinutes = $minutes
+    Save-State
+    Update-SyncTimerInterval
+    Update-Settings
+}
+function Update-SettingsRdpHint {
+    $u = $script:Ui
+    if (-not $u.SettingsRdpHint) { return }
+    Ensure-ModuleLoaded @('SessionRemote')
+    $logRoot = [string]$script:State.settings.logRoot
+    $hostText = $(if ($u.SettingsRdpHost) { $u.SettingsRdpHost.Text.Trim() } else { '' })
+    if (-not $logRoot) {
+        $u.SettingsRdpHint.Text = '请先在上方设置「统一日志目录」（本地盘符路径，如 D:\TestLogs\Session），再生成 \\tsclient 镜像路径。'
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.TextMuted'
+        return
+    }
+    if ($logRoot -notmatch '^[A-Za-z]:\\') {
+        $u.SettingsRdpHint.Text = '当前统一日志目录不是本地盘符路径，无法自动映射为 \\tsclient 路径。'
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.Orange'
+        return
+    }
+    $previewHost = $(if ($hostText) { $hostText } else { '10.0.0.10' })
+    try {
+        $target = Get-WbRdpTargetPath -LogRoot $logRoot -HostAddress $previewHost
+        $u.SettingsRdpHint.Text = "将本机盘映射进远程桌面，测试机镜像目标：$target"
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.TextMuted'
+    } catch {
+        $u.SettingsRdpHint.Text = $_.Exception.Message
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.Orange'
+    }
+}
+function Export-SettingsRdpFile {
+    Ensure-ModuleLoaded @('SessionRemote')
+    $u = $script:Ui
+    $hostAddr = $u.SettingsRdpHost.Text.Trim()
+    if (-not $hostAddr) { [void][System.Windows.MessageBox]::Show('请填写测试机 IP 或主机名（如 10.0.0.10）。', '个人工作台'); return }
+    $logRoot = [string]$script:State.settings.logRoot
+    if (-not $logRoot -or $logRoot -notmatch '^([A-Za-z]):') {
+        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的「统一日志目录」，以确定要映射的盘符。', '个人工作台'); return
+    }
+    $drive = $Matches[1].ToUpperInvariant()
+    $content = New-WbRdpFileContent -HostAddress $hostAddr -DriveLetter $drive
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Filter = '远程桌面连接|*.rdp|所有文件|*.*'
+    $safeHost = ($hostAddr -replace '[^A-Za-z0-9._-]', '_').Trim('_')
+    if (-not $safeHost) { $safeHost = 'tester' }
+    $dlg.FileName = "workbench-$safeHost.rdp"
+    if ($dlg.ShowDialog($script:Window)) {
+        [System.IO.File]::WriteAllText($dlg.FileName, $content, (New-Object System.Text.UTF8Encoding($false)))
+        $u.SettingsRdpHint.Text = "已导出 .rdp：$($dlg.FileName)（已配置映射本地 $($drive): 盘）"
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.Green'
+    }
+}
+function Copy-SettingsRdpCommand {
+    Ensure-ModuleLoaded @('SessionRemote')
+    $u = $script:Ui
+    $hostAddr = $u.SettingsRdpHost.Text.Trim()
+    $srcDir = $u.SettingsRdpSourceDir.Text.Trim()
+    if (-not $hostAddr) { [void][System.Windows.MessageBox]::Show('请填写测试机 IP 或主机名（如 10.0.0.10）。', '个人工作台'); return }
+    if (-not $srcDir) { [void][System.Windows.MessageBox]::Show('请填写测试机日志目录（如 D:\TestLogs\Log）。', '个人工作台'); return }
+    $logRoot = [string]$script:State.settings.logRoot
+    if (-not $logRoot -or $logRoot -notmatch '^[A-Za-z]:\\') {
+        [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的「统一日志目录」。', '个人工作台'); return
+    }
+    $targetUnc = Get-WbRdpTargetPath -LogRoot $logRoot -HostAddress $hostAddr
+    $cmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester $srcDir -TargetUncOnTester $targetUnc -IntervalSeconds 60
+    try {
+        [System.Windows.Clipboard]::SetText($cmd)
+        $u.SettingsRdpHint.Text = "已复制测试机常驻命令（请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）。目标：$targetUnc"
+        Set-DynamicForeground $u.SettingsRdpHint 'Brush.Green'
+    } catch {
+        [void][System.Windows.MessageBox]::Show('复制命令失败：' + $_.Exception.Message, '个人工作台')
+    }
+}
 function Update-Settings {
     if (-not $script:PagesLoaded['Settings']) { return }
     $u = $script:Ui
     $u.SettingsRoot.Text = [string]$script:State.settings.logRoot
     $u.SettingsPlanRoot.Text = [string]$script:State.settings.planRoot
+    $u.SettingsSyncMinutes.Text = [string]$script:State.settings.syncMinutes
+    Set-GridItems $u.SettingsSourceGrid @(Get-SettingsSourceRows)
+    $sourceCount = @($script:State.settings.sessionSources).Count
+    $mirrorPath = $(if ($script:State.settings.logRoot) { Join-Path $script:State.settings.logRoot '_wb_remote' } else { '尚未设置本地日志目录' })
+    $u.SettingsSourceHint.Text = "共 $sourceCount 个来源；镜像位置：$mirrorPath。使用当前 Windows 登录身份或 cmdkey 预配置凭据，应用不保存密码。"
     $planRoot = [string]$script:State.settings.planRoot
     if ($planRoot -and [System.IO.Directory]::Exists($planRoot)) {
         $u.SettingsPlanHint.Text = '目录可以访问；解析日志脚本时优先在这里（含子目录）查找同名 JSON。'
@@ -2181,7 +2333,7 @@ function Update-Settings {
     }
     $last = '尚未检查'
     if ($script:State.lastSync) { $last = ([datetimeoffset]::Parse([string]$script:State.lastSync)).LocalDateTime.ToString('yyyy-MM-dd HH:mm') }
-    $u.SettingsLast.Text = '打开时检查一次，之后每 30 分钟检查；上次检查：' + $last
+    $u.SettingsLast.Text = '打开时检查一次，之后每 ' + [string]$script:State.settings.syncMinutes + ' 分钟检查；上次检查：' + $last
     $msgs = @($script:State.syncMessages)
     $u.SettingsMessages.Text = $(if ($msgs.Count -eq 0) { '（暂无）' } else { ($msgs -join "`r`n") })
     $root = [string]$script:State.settings.logRoot
@@ -2206,12 +2358,14 @@ function Update-Settings {
         $u.SettingsNotifyFlash.IsChecked = [bool]$script:State.settings.notifyFlash
         $u.SettingsNotifyBalloon.IsChecked = [bool]$script:State.settings.notifyBalloon
     } finally { $script:UpdatingSettings = $false }
+    Update-SettingsRdpHint
     Update-StatusBar
 }
 function Save-SettingsRoot {
     $script:State.settings.logRoot = $script:Ui.SettingsRoot.Text.Trim()
     $script:Sync.Cache = @{}
     Save-State
+    Update-SyncTimerInterval
     Start-SyncScan $false
     Update-Settings
 }
@@ -2221,6 +2375,7 @@ function Save-SettingsPlanRoot {
     Update-Settings
 }
 function Initialize-Settings {
+    Ensure-ModuleLoaded @('SessionRemote')
     $u = $script:Ui
     $u.SettingsBrowse.Add_Click({
             Add-Type -AssemblyName System.Windows.Forms
@@ -2237,6 +2392,21 @@ function Initialize-Settings {
             else { [void][System.Windows.MessageBox]::Show('目录不存在或无法访问。', '个人工作台') }
         })
     $u.SettingsSave.Add_Click({ Save-SettingsRoot })
+    $u.SettingsSyncSave.Add_Click({ Save-SettingsSyncMinutes })
+    $u.SettingsSyncMinutes.Add_KeyDown({
+            param($s, $e)
+            if ($e.Key -eq [System.Windows.Input.Key]::Enter) { Save-SettingsSyncMinutes; $e.Handled = $true }
+        })
+    $u.SettingsSourceGrid.Add_SelectionChanged({ param($s, $e) Select-SettingsSourceRow $s.SelectedItem })
+    $u.SettingsSourceNew.Add_Click({ Clear-SettingsSourceEditor; $u.SettingsSourceName.Focus() })
+    $u.SettingsSourceSave.Add_Click({ Save-SettingsSource })
+    $u.SettingsSourceCheck.Add_Click({ Save-SettingsSource -CheckNow })
+    $u.SettingsSourceTest.Add_Click({ Save-SettingsSource -CheckNow })
+    $u.SettingsSourceDelete.Add_Click({ Remove-SettingsSource })
+    $u.SettingsRdpHost.Add_TextChanged({ Update-SettingsRdpHint })
+    $u.SettingsRdpSourceDir.Add_TextChanged({ Update-SettingsRdpHint })
+    $u.SettingsRdpExport.Add_Click({ Export-SettingsRdpFile })
+    $u.SettingsRdpCopyCmd.Add_Click({ Copy-SettingsRdpCommand })
     $u.SettingsPlanBrowse.Add_Click({
             Add-Type -AssemblyName System.Windows.Forms
             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -2297,16 +2467,26 @@ function Initialize-Settings {
                 [void](Show-CompletionPopup -Title '测试提醒' -TaskTitle '个人工作台提醒预览' -Detail '这是一张驻留提醒卡片，点击「知道了」或「查看待办」关闭。' -Status 'Done')
             }
         })
+    Clear-SettingsSourceEditor
     Update-Settings
 }
 
 $script:SyncCode = @'
-param($root, $statePath, $cache, $appDir, $nowIso)
+param($root, $statePath, $cache, $appDir, $nowIso, $sourceFingerprint)
 $ErrorActionPreference = 'Stop'
-foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'SessionSync') { . (Join-Path $appDir ($m + '.ps1')) }
+foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'SessionSync', 'SessionRemote') { . (Join-Path $appDir ($m + '.ps1')) }
 $loaded = Load-WbState (Split-Path -Parent $statePath)
 $now = [datetimeoffset]::Parse($nowIso)
+$remote = Invoke-WbRemoteMirror -Root $root -State $loaded.State -Now $now
 $res = Invoke-WbSyncScan -Root $root -State $loaded.State -Now $now -Cache $cache
+$res.SourceResults = @($remote.SourceResults)
+$res.SourceStatus = $loaded.State.settings.syncSourceStatus
+$res.SourceFingerprint = $sourceFingerprint
+$res.Notes = @($remote.Notes) + @($res.Notes)
+if (-not $remote.Ok) {
+    $res.Ok = $false
+    if (-not $res.Message) { $res.Message = '部分内网测试机来源拉取失败；已保留上次可用镜像' }
+}
 $updates = @{}
 $pending = @{}
 foreach ($t in @($loaded.State.tasks)) {
@@ -2320,6 +2500,24 @@ $res.Root = $root
 $res.StateDir = (Split-Path -Parent $statePath)
 $res
 '@
+function Get-WbSyncFingerprint {
+    $payload = @{
+        root    = [string]$script:State.settings.logRoot
+        sources = @($script:State.settings.sessionSources)
+    }
+    $json = ConvertTo-Json -InputObject $payload -Depth 6 -Compress
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($json))).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+function Update-SyncTimerInterval {
+    if (-not $script:SyncTimer) { return }
+    $minutes = 30
+    if ($null -ne $script:State.settings.syncMinutes) { $minutes = [int]$script:State.settings.syncMinutes }
+    if ($minutes -lt 1) { $minutes = 1 }
+    if ($minutes -gt 1440) { $minutes = 1440 }
+    $script:SyncTimer.Interval = [TimeSpan]::FromMinutes($minutes)
+}
 function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
     $root = [string]$script:State.settings.logRoot
     if (-not $root) {
@@ -2333,7 +2531,7 @@ function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
         $rs.Open()
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
-        [void]$ps.AddScript($script:SyncCode).AddArgument($root).AddArgument((Join-Path $script:StateDir 'state.json')).AddArgument($script:Sync.Cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o'))
+        [void]$ps.AddScript($script:SyncCode).AddArgument($root).AddArgument((Join-Path $script:StateDir 'state.json')).AddArgument($script:Sync.Cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument((Get-WbSyncFingerprint))
         $script:Sync.Async = $ps.BeginInvoke(); $script:Sync.Ps = $ps; $script:Sync.Rs = $rs; $script:Sync.Busy = $true
         Update-StatusBar
     } catch {
@@ -2355,8 +2553,10 @@ function Complete-SyncScan {
         $script:State.lastSync = [datetimeoffset]::Now.ToString('o'); $script:State.lastSyncOk = $false
         $script:State.syncMessages = @("检查失败：$err"); $script:State.lastUpdated = 0
     } else {
-        # 结果必须对应当前状态目录和当前日志目录，否则丢弃，避免切页或改设置后串结果。
-        if ([string]$res.StateDir -ne [string]$script:StateDir -or [string]$res.Root -ne [string]$script:State.settings.logRoot) { return }
+        # 结果必须对应当前状态目录、当前日志目录和来源指纹，否则丢弃，避免切页或改设置后串结果。
+        if ([string]$res.StateDir -ne [string]$script:StateDir -or [string]$res.Root -ne [string]$script:State.settings.logRoot -or [string]$res.SourceFingerprint -ne (Get-WbSyncFingerprint)) { return }
+        if ($null -eq $script:State.settings.syncSourceStatus -or $script:State.settings.syncSourceStatus -isnot [hashtable]) { $script:State.settings.syncSourceStatus = @{} }
+        foreach ($id in @($res.SourceStatus.Keys)) { $script:State.settings.syncSourceStatus[$id] = $res.SourceStatus[$id] }
         $n = 0
         foreach ($id in @($res.TaskUpdates.Keys)) {
             $u = $res.TaskUpdates[$id]
@@ -2457,7 +2657,11 @@ $script:UiNamesByPage = @{
         'SettingsRoot', 'SettingsBrowse', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
         'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone',
-        'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify'
+        'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
+        'SettingsSyncMinutes', 'SettingsSyncSave', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
+        'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
+        'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
+        'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
     )
 }
 function Get-UiElementsForScope($Scope, [string[]]$Names) {
@@ -2846,6 +3050,7 @@ function Write-Marker {
             NandResultDies = @($script:Nand.Results | Where-Object { $_.Timing } | ForEach-Object { $_.Timing.Die })
             NandSelectionDies = @($script:SmokeSelectionDies); ArchiveTest = $script:SmokeArchive
             EstimateTest = $script:SmokeEstimate
+            RemoteSourceTest = $script:SmokeRemote
             Theme = $script:Theme
             ErrorLog = $(if ([System.IO.File]::Exists($errPath)) { [System.IO.File]::ReadAllText($errPath) } else { '' })
         }
@@ -2954,6 +3159,7 @@ try {
         })
     $script:SyncTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes(30)
+    Update-SyncTimerInterval
     $script:SyncTimer.Add_Tick({ try { if ($script:State.settings.logRoot) { Start-SyncScan $false } } catch { Write-AppLog ('定时检查出错：' + $_.Exception.Message) } })
 
     $script:Window.Dispatcher.Add_UnhandledException({
