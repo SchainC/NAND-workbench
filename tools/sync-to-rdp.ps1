@@ -5,12 +5,16 @@ param(
     [Parameter(Mandatory)][string[]]$SourceRoots,
     [Parameter(Mandatory)][string]$TargetRoot,
     [int]$IntervalSeconds = 60,
+    [int]$MaxDepth = 3,
+    [int]$RecentDays = 14,
     [switch]$IncludeJson,
     [switch]$RunOnce
 )
 
 $ErrorActionPreference = 'Stop'
 if ($IntervalSeconds -lt 1) { $IntervalSeconds = 1 }
+if ($MaxDepth -lt 0) { $MaxDepth = 0 }
+if ($RecentDays -lt 0) { $RecentDays = 0 }
 
 function Get-SyncRelativePath([string]$Root, [string]$FullPath) {
     $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
@@ -82,12 +86,50 @@ function Copy-SyncFileAtomic {
     }
 }
 
+function Get-SyncSessionFiles([string]$Root, [int]$DepthLimit) {
+    $matched = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $stack.Push(@{ Dir = $Root; Depth = 0 })
+    while ($stack.Count -gt 0) {
+        $item = $stack.Pop()
+        $dir = [string]$item.Dir
+        $depth = [int]$item.Depth
+        try {
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($dir, 'session*.dat', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                [void]$matched.Add($f)
+            }
+        } catch {
+            continue
+        }
+        if ($DepthLimit -le 0 -or $depth -lt $DepthLimit) {
+            try {
+                foreach ($sub in [System.IO.Directory]::EnumerateDirectories($dir)) {
+                    try {
+                        $attrs = [System.IO.File]::GetAttributes($sub)
+                        if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    } catch {
+                        continue
+                    }
+                    $stack.Push(@{ Dir = $sub; Depth = ($depth + 1) })
+                }
+            } catch {
+                continue
+            }
+        }
+    }
+    return $matched
+}
+
 function Invoke-SyncPass {
     $summary = @{ Available = $false; Copied = 0; Skipped = 0; Errors = 0 }
     if (-not (Test-SyncTargetAvailable $TargetRoot)) { return $summary }
     $summary.Available = $true
     $targetFull = [System.IO.Path]::GetFullPath($TargetRoot).TrimEnd('\', '/')
     $multi = ($SourceRoots.Count -gt 1)
+    $cutoffUtc = $null
+    if ($RecentDays -gt 0) {
+        $cutoffUtc = [datetime]::UtcNow.AddDays(-$RecentDays)
+    }
     for ($idx = 0; $idx -lt $SourceRoots.Count; $idx++) {
         $rawRoot = $SourceRoots[$idx]
         if ([string]::IsNullOrWhiteSpace($rawRoot)) { continue }
@@ -101,15 +143,26 @@ function Invoke-SyncPass {
                 $destBase = Join-Path $targetFull ("src_$($idx + 1)_$leaf")
             }
             $files = New-Object System.Collections.ArrayList
-            foreach ($f in [System.IO.Directory]::EnumerateFiles($srcFull, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
+            foreach ($f in (Get-SyncSessionFiles $srcFull $MaxDepth)) {
+                if ($null -ne $cutoffUtc) {
+                    try {
+                        if ([System.IO.File]::GetLastWriteTimeUtc($f) -lt $cutoffUtc) { continue }
+                    } catch {
+                        continue
+                    }
+                }
                 [void]$files.Add($f)
             }
             if ($IncludeJson) {
                 $jsons = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
                 foreach ($f in $files) {
                     $dir = [System.IO.Path]::GetDirectoryName($f)
-                    foreach ($j in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
-                        [void]$jsons.Add($j)
+                    try {
+                        foreach ($j in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                            [void]$jsons.Add($j)
+                        }
+                    } catch {
+                        continue
                     }
                 }
                 foreach ($j in $jsons) { [void]$files.Add($j) }

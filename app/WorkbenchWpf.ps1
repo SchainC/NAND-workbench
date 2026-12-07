@@ -2302,7 +2302,7 @@ function Copy-SettingsRdpCommand {
     $cmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester $srcDir -TargetUncOnTester $targetUnc -IntervalSeconds 60
     try {
         [System.Windows.Clipboard]::SetText($cmd)
-        $u.SettingsRdpHint.Text = "已复制测试机常驻命令（请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）。目标：$targetUnc"
+        $u.SettingsRdpHint.Text = "已复制测试机常驻命令（默认扫描最近 14 天、最多 3 层目录；请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）。目标：$targetUnc"
         Set-DynamicForeground $u.SettingsRdpHint 'Brush.Green'
     } catch {
         [void][System.Windows.MessageBox]::Show('复制命令失败：' + $_.Exception.Message, '个人工作台')

@@ -148,9 +148,14 @@ try {
 
     $rdpCmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester 'D:\TestLogs\Log' -TargetUncOnTester $rdpTarget -IntervalSeconds 60
     Assert-True ($rdpCmd -match 'Register-ScheduledTask' -and $rdpCmd -match 'sync-to-rdp\.ps1' -and $rdpCmd -match 'D:\\TestLogs\\Log' -and $rdpCmd -match '\\\\tsclient\\D\\') 'Get-WbRdpRegisterCommand 生成内容不完整'
+    Assert-True ($rdpCmd -match '-MaxDepth 3' -and $rdpCmd -match '-RecentDays 14') 'Get-WbRdpRegisterCommand 应默认包含 -MaxDepth 3 与 -RecentDays 14'
+    $rdpCmdCustom = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester 'D:\TestLogs\Log' -TargetUncOnTester $rdpTarget -IntervalSeconds 30 -MaxDepth 0 -RecentDays 7
+    Assert-True ($rdpCmdCustom -match '-IntervalSeconds 30' -and $rdpCmdCustom -match '-MaxDepth 0' -and $rdpCmdCustom -match '-RecentDays 7') 'Get-WbRdpRegisterCommand 应支持自定义 MaxDepth 与 RecentDays'
 
-    # 9. tools/sync-to-rdp.ps1 -RunOnce 端到端镜像测试（含中文路径、活动写入、增量跳过与断开静默）。
+    # 9. tools/sync-to-rdp.ps1 -RunOnce 端到端镜像测试（含 BOM、中文路径、活动写入、增量跳过、深度/天数过滤与断开静默）。
     $rdpScript = Join-Path $Repo 'tools\sync-to-rdp.ps1'
+    $scriptBytes = [System.IO.File]::ReadAllBytes($rdpScript)
+    Assert-True ($scriptBytes.Length -ge 3 -and $scriptBytes[0] -eq 0xEF -and $scriptBytes[1] -eq 0xBB -and $scriptBytes[2] -eq 0xBF) 'tools/sync-to-rdp.ps1 必须保留 UTF-8 BOM 以兼容 PowerShell 5.1 中文路径'
     $rdpSrc = Join-Path $run 'tester_logs\SubDir'
     $rdpDst = Join-Path $run '个人工作台\session\_wb_rdp\10.0.0.10'
     [void][System.IO.Directory]::CreateDirectory($rdpSrc)
@@ -180,6 +185,37 @@ try {
     # 模拟 \\tsclient 断开（不可达映射盘根）时静默退出，不崩溃
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots (Join-Path $run 'tester_logs') -TargetRoot '\\tsclient\Z\个人工作台\session\_wb_rdp\10.0.0.10' -RunOnce
     Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 在 tsclient 断开时应静默退出（exit 0）'
+
+    # 9b. -MaxDepth 与 -RecentDays 过滤测试（模拟 Log\Die_xx\Project\session*.dat 及深层 PE100K 目录与历史旧日志）。
+    $filterSrc = Join-Path $run 'filter_logs'
+    $d0 = $filterSrc
+    $d1 = Join-Path $filterSrc 'Die_31_Port_2'
+    $d2 = Join-Path $d1 'SLC_PE_Continue'
+    $d3 = Join-Path $d2 'PE100K'
+    Write-TestFile (Join-Path $d0 'session000000.dat') 'depth-0'
+    Write-TestFile (Join-Path $d1 'session111111.dat') 'depth-1'
+    Write-TestFile (Join-Path $d2 'session222222.dat') 'depth-2-recent'
+    Write-TestFile (Join-Path $d2 'plan_old.json') '{"plan":"old-mtime-companion"}'
+    Write-TestFile (Join-Path $d2 'session_old.dat') 'depth-2-old'
+    Write-TestFile (Join-Path $d3 'session333333.dat') 'depth-3-too-deep'
+    [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d2 'session_old.dat'), [datetime]::UtcNow.AddDays(-30))
+    [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d2 'plan_old.json'), [datetime]::UtcNow.AddDays(-60))
+
+    $filterDstLimited = Join-Path $run 'filter_dst_limited'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots $filterSrc -TargetRoot $filterDstLimited -MaxDepth 2 -RecentDays 14 -IncludeJson -RunOnce
+    Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 MaxDepth/RecentDays 过滤 RunOnce 退出码应为 0'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstLimited 'session000000.dat'))) '-MaxDepth 2 应复制第 0 层 session'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstLimited 'Die_31_Port_2\session111111.dat'))) '-MaxDepth 2 应复制第 1 层 session'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstLimited 'Die_31_Port_2\SLC_PE_Continue\session222222.dat'))) '-MaxDepth 2 -RecentDays 14 应复制第 2 层近期 session'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstLimited 'Die_31_Port_2\SLC_PE_Continue\plan_old.json'))) '-IncludeJson 应保留近期 session 同目录的旧时间戳 JSON'
+    Assert-True (-not [System.IO.File]::Exists((Join-Path $filterDstLimited 'Die_31_Port_2\SLC_PE_Continue\session_old.dat'))) '-RecentDays 14 应跳过 30 天前的旧 session'
+    Assert-True (-not [System.IO.File]::Exists((Join-Path $filterDstLimited 'Die_31_Port_2\SLC_PE_Continue\PE100K\session333333.dat'))) '-MaxDepth 2 应跳过第 3 层深目录 session'
+
+    $filterDstAll = Join-Path $run 'filter_dst_all'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots $filterSrc -TargetRoot $filterDstAll -MaxDepth 0 -RecentDays 0 -RunOnce
+    Assert-True ($LASTEXITCODE -eq 0) 'sync-to-rdp.ps1 无限制过滤 RunOnce 退出码应为 0'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstAll 'Die_31_Port_2\SLC_PE_Continue\session_old.dat'))) '-RecentDays 0 应包含历史旧 session'
+    Assert-True ([System.IO.File]::Exists((Join-Path $filterDstAll 'Die_31_Port_2\SLC_PE_Continue\PE100K\session333333.dat'))) '-MaxDepth 0 应包含深层目录 session'
 
     # 10. SessionSync 路径键归一化（大小写、斜杠、.. 相对段、8.3 短路径）。
     $longSyncDir = Join-Path $run 'LongSyncFolderName\Sub_Dir_Name'

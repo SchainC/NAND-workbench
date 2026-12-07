@@ -305,14 +305,18 @@ function Get-WbRdpRegisterCommand {
         [Parameter(Mandatory)][string]$ScriptPathOnTester,
         [Parameter(Mandatory)][string]$SourceDirOnTester,
         [Parameter(Mandatory)][string]$TargetUncOnTester,
-        [int]$IntervalSeconds = 60
+        [int]$IntervalSeconds = 60,
+        [int]$MaxDepth = 3,
+        [int]$RecentDays = 14
     )
     if ($IntervalSeconds -lt 5) { $IntervalSeconds = 5 }
+    if ($MaxDepth -lt 0) { $MaxDepth = 0 }
+    if ($RecentDays -lt 0) { $RecentDays = 0 }
     $esc = { param([string]$V) $V.Replace("'", "''") }
     $sPath = & $esc $ScriptPathOnTester.Trim()
     $srcDir = & $esc $SourceDirOnTester.Trim()
     $dstUnc = & $esc $TargetUncOnTester.Trim()
-    $argStr = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$sPath`" -SourceRoots `"$srcDir`" -TargetRoot `"$dstUnc`" -IntervalSeconds $IntervalSeconds"
+    $argStr = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$sPath`" -SourceRoots `"$srcDir`" -TargetRoot `"$dstUnc`" -IntervalSeconds $IntervalSeconds -MaxDepth $MaxDepth -RecentDays $RecentDays"
     $argEsc = & $esc $argStr
     return ('$taskName = ''PersonalWorkbench_RdpSync''; ' +
         "`$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '$argEsc'; " +
