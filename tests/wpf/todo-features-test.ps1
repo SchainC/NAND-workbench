@@ -85,6 +85,8 @@ if (-not $fp3 -or $fp3.archived -ne $false -or -not $fp3.done) { $fail.Add('持�
 if (-not $fp4 -or $fp4.archived -ne $false -or -not $fp4.done) { $fail.Add('持久化：FT 已完成 五星 归档状态不正确') }
 if (-not $fnew -or [int]$fnew.priority -ne 2 -or $fnew.status -ne 'NotStarted') { $fail.Add('持久化：编辑后任务星级/状态不正确') }
 elseif (((ConvertTo-WbTagList $fnew.tags) -join '|') -ne '客户') { $fail.Add('持久化：编辑后任务标签不正确：' + ((ConvertTo-WbTagList $fnew.tags) -join '|')) }
+if ($null -ne (Get-Persist 'FT 右键删除待办')) { $fail.Add('持久化：FT 右键删除待办 应已从状态文件移除') }
+if ($null -ne (Get-Persist 'FT 右键删除总览')) { $fail.Add('持久化：FT 右键删除总览 应已从状态文件移除') }
 
 # error.log 必须为空
 $errPath = Join-Path $state 'error.log'

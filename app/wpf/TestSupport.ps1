@@ -532,6 +532,32 @@ function Run-TodoFeatures {
         $editTask = Get-FtTask 'FT 新建 五星 标签'
         $editTags = (ConvertTo-WbTagList $editTask.tags)
         Add-FtCheck '编辑任务更新为二星未开始客户标签' ([int]$editTask.priority -eq 2 -and [string]$editTask.status -ceq 'NotStarted' -and $editTags.Count -eq 1 -and $editTags[0] -ceq '客户')
+
+        # 11. 右键删除回归（已完成且已过提醒时间的任务，经 GetNewClosure 上下文菜单删除不应报 $script:Window null）
+        $nowCtx = [datetimeoffset]::Now
+        $ctxTodoTask = New-WbTask -Title 'FT 右键删除待办' -Due $nowCtx.AddMinutes(-10) -Status 'Done' -Now $nowCtx
+        $ctxOvTask = New-WbTask -Title 'FT 右键删除总览' -Due $nowCtx.AddMinutes(-5) -Status 'Done' -Now $nowCtx
+        $script:State.tasks = @($script:State.tasks) + @($ctxTodoTask, $ctxOvTask)
+        Save-State; Update-Todo; Update-Overview
+        $origConfirm = (Get-Item 'function:Confirm-TasksDelete').ScriptBlock
+        try {
+            function Confirm-TasksDelete([string]$Prompt) { return ($null -ne $script:Window -and $Prompt -match '删除待办') }
+            Invoke-FtContextStatus $personalGrid '删除' @('FT 右键删除待办')
+            Add-FtCheck '待办页右键删除已完成任务成功' ($null -eq (Get-FtTask 'FT 右键删除待办') -and $null -eq (Get-FtRowByTitle $personalGrid 'FT 右键删除待办'))
+
+            Show-Page 'Overview'
+            $ovDelRow = Get-FtRowByTitle $script:Ui.OverviewGrid 'FT 右键删除总览'
+            $script:Ui.OverviewGrid.SelectedItem = $ovDelRow
+            $ovDelItem = $null
+            foreach ($m in @($script:Ui.OverviewGrid.ContextMenu.Items)) {
+                if ($m -is [System.Windows.Controls.MenuItem] -and [string]$m.Header -match '^删除') { $ovDelItem = $m; break }
+            }
+            if ($ovDelItem) { Invoke-FtClick $ovDelItem }
+            Add-FtCheck '总览页右键删除已完成任务成功' ($null -eq (Get-FtTask 'FT 右键删除总览') -and $null -eq (Get-FtRowByTitle $script:Ui.OverviewGrid 'FT 右键删除总览'))
+            Show-Page 'Todo'
+        } finally {
+            Set-Item -Path 'function:Confirm-TasksDelete' -Value $origConfirm -Force
+        }
     } catch {
         Add-FtCheck 'Run-TodoFeatures 异常' $false $_.Exception.Message
     }

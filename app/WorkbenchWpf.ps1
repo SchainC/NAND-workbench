@@ -676,6 +676,20 @@ function Set-TasksArchived($Tasks, [bool]$Archived) {
     }
     Save-State
 }
+function Confirm-TasksDelete([string]$Prompt) {
+    return ([System.Windows.MessageBox]::Show($script:Window, $Prompt, '个人工作台', 'YesNo', 'Question') -eq 'Yes')
+}
+function Remove-TasksWithConfirm($Tasks) {
+    $list = @($Tasks | Where-Object { $null -ne $_ })
+    if ($list.Count -eq 0) { return $false }
+    $prompt = $(if ($list.Count -eq 1) { "删除待办「$($list[0].title)」？" } else { "删除选中的 $($list.Count) 项待办？" })
+    if (-not (Confirm-TasksDelete $prompt)) { return $false }
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($t in $list) { [void]$ids.Add([string]$t.id) }
+    $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
+    Save-State; Update-Todo; Update-Overview
+    return $true
+}
 function Get-TaskCompletedLocalDate($Task) {
     if ($null -eq $Task -or -not $Task.completedAt) { return $null }
     try {
@@ -1126,8 +1140,12 @@ function Add-GridContextMenu($Grid) {
                 }
                 if ($node) {
                     if (-not $node.IsSelected) {
-                        $s.SelectedItems.Clear()
-                        $node.IsSelected = $true
+                        if ($s.SelectionMode -eq [System.Windows.Controls.DataGridSelectionMode]::Single) {
+                            $s.SelectedItem = $node.Item
+                        } else {
+                            $s.SelectedItems.Clear()
+                            $node.IsSelected = $true
+                        }
                     }
                     [void]$node.Focus()
                 }
@@ -1196,14 +1214,8 @@ function Add-GridContextMenu($Grid) {
     $delete.Header = '删除'; $delete.Style = $script:Window.Resources['MenuItem.Base']
     $delete.Add_Click({
             param($s, $e)
-            $tasks = & $getGridTasks $Grid
-            if ($tasks.Count -eq 0) { return }
-            $prompt = $(if ($tasks.Count -eq 1) { "删除待办「$($tasks[0].title)」？" } else { "删除选中的 $($tasks.Count) 项待办？" })
-            if ([System.Windows.MessageBox]::Show($script:Window, $prompt, '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
-            $ids = New-Object 'System.Collections.Generic.HashSet[string]'
-            foreach ($t in $tasks) { [void]$ids.Add([string]$t.id) }
-            $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
-            Save-State; Update-Todo; Update-Overview
+            # GetNewClosure 拥有独立模块作用域，删除确认与状态更新必须委托回主脚本函数。
+            [void](Remove-TasksWithConfirm (& $getGridTasks $Grid))
         }.GetNewClosure())
     $cm.Add_Opened({
             param($s, $e)
@@ -3337,15 +3349,7 @@ function Initialize-Todo {
             }
         })
     $u.TodoDelete.Add_Click({
-            $sel = @(Get-SelectedTodos)
-            if ($sel.Count -eq 0) { return }
-            $prompt = $(if ($sel.Count -eq 1) { "删除待办「$($sel[0].title)」？" } else { "删除选中的 $($sel.Count) 项待办？" })
-            if ([System.Windows.MessageBox]::Show($script:Window, $prompt, '个人工作台', 'YesNo', 'Question') -eq 'Yes') {
-                $ids = New-Object 'System.Collections.Generic.HashSet[string]'
-                foreach ($t in $sel) { [void]$ids.Add([string]$t.id) }
-                $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
-                Save-State; Update-Todo; Update-Overview
-            }
+            [void](Remove-TasksWithConfirm (Get-SelectedTodos))
         })
     foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
         $g.Add_SelectionChanged({
