@@ -33,6 +33,10 @@
     <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="Brush.CaptionHover" Color="#14000000"/>
     <SolidColorBrush x:Key="Brush.CaptionPressed" Color="#24000000"/>
+    <SolidColorBrush x:Key="Brush.Star" Color="#D97706"/>
+    <SolidColorBrush x:Key="Brush.StarMuted" Color="#D0D0D8"/>
+    <SolidColorBrush x:Key="Brush.TagBg" Color="#EEF2F8"/>
+    <SolidColorBrush x:Key="Brush.TagFg" Color="#3B4A62"/>
   </ResourceDictionary>
 
   <ResourceDictionary x:Key="Theme.Dark">
@@ -62,6 +66,10 @@
     <SolidColorBrush x:Key="Brush.OnAccent" Color="#141417"/>
     <SolidColorBrush x:Key="Brush.CaptionHover" Color="#1AFFFFFF"/>
     <SolidColorBrush x:Key="Brush.CaptionPressed" Color="#29FFFFFF"/>
+    <SolidColorBrush x:Key="Brush.Star" Color="#FBBF24"/>
+    <SolidColorBrush x:Key="Brush.StarMuted" Color="#52525E"/>
+    <SolidColorBrush x:Key="Brush.TagBg" Color="#2F3542"/>
+    <SolidColorBrush x:Key="Brush.TagFg" Color="#C9D6EA"/>
   </ResourceDictionary>
 
   <FontFamily x:Key="Font.UI">./fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei UI</FontFamily>
@@ -128,6 +136,13 @@
     <Setter Property="CornerRadius" Value="9"/>
     <Setter Property="Padding" Value="8,2"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="Badge.Pill" TargetType="{x:Type Border}">
+    <Setter Property="CornerRadius" Value="9"/>
+    <Setter Property="Padding" Value="7,1.5"/>
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
   </Style>
 
   <!-- ============================ 按钮 ============================ -->
@@ -230,6 +245,96 @@
   </Style>
   <Style x:Key="PageButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
     <Setter Property="MinWidth" Value="92"/>
+  </Style>
+
+  <!-- 星级选择按钮：默认 Brush.StarMuted 表示未点亮，代码把点亮的星设为 Brush.Star -->
+  <Style x:Key="Button.Star" TargetType="{x:Type Button}">
+    <Setter Property="Width" Value="28"/>
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Margin" Value="0,0,2,0"/>
+    <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
+    <Setter Property="FontSize" Value="17"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.StarMuted}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" SnapsToDevicePixels="True">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Star}"/>
+              <Setter Property="RenderTransform">
+                <Setter.Value>
+                  <ScaleTransform ScaleX="1.12" ScaleY="1.12"/>
+                </Setter.Value>
+              </Setter>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Bd" Property="BorderThickness" Value="1"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+              <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="Button.TagChip" TargetType="{x:Type Button}">
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Padding" Value="9,0"/>
+    <Setter Property="Margin" Value="0,0,6,4"/>
+    <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
+    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TagFg}"/>
+    <Setter Property="Background" Value="{DynamicResource Brush.TagBg}"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" SnapsToDevicePixels="True">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+              <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
 
   <Style x:Key="KpiCard" TargetType="{x:Type Border}" BasedOn="{StaticResource Card}">

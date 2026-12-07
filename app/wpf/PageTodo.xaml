@@ -11,7 +11,8 @@
               <Grid.RowDefinitions>
                 <RowDefinition Height="60"/>
                 <RowDefinition Height="40"/>
-                <RowDefinition Height="40"/>
+                <RowDefinition Height="36"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
               </Grid.RowDefinitions>
@@ -35,7 +36,32 @@
                 <TextBox x:Name="TodoSearch" Grid.Column="4" Style="{StaticResource TextBox.Base}" Margin="4,2,8,6"/>
                 <Button x:Name="TodoArchiveToggle" Grid.Column="5" Content="查看归档" Style="{StaticResource Button.Base}" Margin="0,0,0,4"/>
               </Grid>
-              <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Top">
+              <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                <TextBlock Text="状态" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="TodoStatusFilter" Style="{StaticResource ComboBox.Base}" Width="112" Height="28" SelectedIndex="0"
+                          VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="状态筛选">
+                  <ComboBoxItem Tag="All" Content="全部状态"/>
+                  <ComboBoxItem Tag="NotStarted" Content="未开始"/>
+                  <ComboBoxItem Tag="InProgress" Content="进行中"/>
+                  <ComboBoxItem Tag="Done" Content="已完成"/>
+                </ComboBox>
+                <TextBlock Text="标签" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="TodoTagFilter" Style="{StaticResource ComboBox.Base}" Width="120" Height="28" SelectedIndex="0"
+                          VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="标签筛选">
+                  <ComboBoxItem Tag="" Content="全部标签"/>
+                </ComboBox>
+                <TextBlock Text="排序" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="TodoSort" Style="{StaticResource ComboBox.Base}" Width="148" Height="28" SelectedIndex="0"
+                          VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="排序方式">
+                  <ComboBoxItem Tag="DueAsc" Content="按截止时间"/>
+                  <ComboBoxItem Tag="PriorityDesc" Content="按星级（高→低）"/>
+                  <ComboBoxItem Tag="PriorityAsc" Content="按星级（低→高）"/>
+                  <ComboBoxItem Tag="StatusOrder" Content="按进度状态"/>
+                </ComboBox>
+                <TextBlock x:Name="TodoSelectionHint" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                           Margin="4,0,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+              <WrapPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,2">
                 <Button x:Name="TodoNew" Content="＋ 新建待办" Style="{StaticResource Button.Primary}" MinWidth="108" Margin="0,0,6,4"/>
                 <Button x:Name="TodoBakeNew" Content="＋ Bake 取样" Style="{StaticResource Button.Base}" MinWidth="104" Margin="0,0,6,4"/>
                 <Button x:Name="TodoEdit" Content="编辑" Style="{StaticResource Button.Base}" MinWidth="62" Margin="0,0,6,4"/>
@@ -43,13 +69,19 @@
                 <Button x:Name="TodoArchive" Content="归档" Style="{StaticResource Button.Base}" MinWidth="62" Margin="0,0,6,4"/>
                 <Button x:Name="TodoUnarchive" Content="取消归档" Style="{StaticResource Button.Base}" MinWidth="84" Margin="0,0,6,4" Visibility="Collapsed"/>
                 <Button x:Name="TodoDelete" Content="删除" Style="{StaticResource Button.Danger}" MinWidth="62" Margin="0,0,6,4"/>
-              </StackPanel>
-              <Border x:Name="TodoArchiveBanner" Grid.Row="3" Background="{DynamicResource Brush.WarnBg}" CornerRadius="4"
+                <Button x:Name="TodoSetInProgress" Content="进行中" Style="{StaticResource Button.Base}" MinWidth="74" Margin="0,0,6,4"
+                        ToolTip="将选中项设为进行中（支持多选）" AutomationProperties.Name="设为进行中"/>
+                <Button x:Name="TodoSetNotStarted" Content="未开始" Style="{StaticResource Button.Base}" MinWidth="74" Margin="0,0,6,4"
+                        ToolTip="将选中项设为未开始（支持多选）" AutomationProperties.Name="设为未开始"/>
+                <Button x:Name="TodoSelectAllDone" Content="全选已完成" Style="{StaticResource Button.Subtle}" MinWidth="92" Margin="0,0,6,4"
+                        ToolTip="选中全部已完成项以便批量归档" AutomationProperties.Name="全选已完成"/>
+              </WrapPanel>
+              <Border x:Name="TodoArchiveBanner" Grid.Row="4" Background="{DynamicResource Brush.WarnBg}" CornerRadius="4"
                       Padding="10,5" Margin="0,0,0,6" Visibility="Collapsed">
                 <TextBlock x:Name="TodoArchiveBannerText" Text="归档模式：此处显示已归档事项，可选择取消归档。"
                            Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}"/>
               </Border>
-              <Grid Grid.Row="4">
+              <Grid Grid.Row="5">
                 <Grid.RowDefinitions>
                   <RowDefinition Height="50*" MinHeight="130"/>
                   <RowDefinition Height="6"/>
@@ -63,27 +95,51 @@
                   <TextBlock x:Name="TodoTestTitle" Grid.Row="0" Text="测试项目 (0)" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
                   <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
                     <Grid>
-                      <DataGrid x:Name="TodoTestGrid" Style="{StaticResource DataGrid.Base}">
+                      <DataGrid x:Name="TodoTestGrid" Style="{StaticResource DataGrid.Base}" SelectionMode="Extended">
                         <DataGrid.Columns>
-                          <DataGridTemplateColumn Header="完成" Width="50">
+                          <DataGridTemplateColumn Header="完成" Width="48">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <CheckBox IsChecked="{Binding Done, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="标题" Width="*" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="截止" Width="120" Binding="{Binding Due}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTemplateColumn Header="状态" Width="72">
+                          <DataGridTextColumn Header="标题" Width="*" MinWidth="150" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="进度" Width="76">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <Border Style="{StaticResource Badge.Pill}" Background="{Binding WorkStatusBg}" Margin="6,0">
+                                  <TextBlock Text="{Binding WorkStatusText}" Foreground="{Binding WorkStatusFg}" FontSize="11" FontWeight="Medium"/>
+                                </Border>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="星级" Width="88">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Stars}" Foreground="{Binding StarBrush}" FontSize="12" Margin="8,0" VerticalAlignment="Center"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="标签" Width="108">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding TagText}" Foreground="{DynamicResource Brush.TagFg}" FontSize="11.5" Margin="8,0"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTextColumn Header="截止" Width="112" Binding="{Binding Due}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="时效" Width="62">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBlock Text="{Binding State}" Foreground="{Binding StateBrush}" Margin="8,0" VerticalAlignment="Center"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="来源" Width="92" Binding="{Binding Source}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="同步" Width="82" Binding="{Binding Sync}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="备注" Width="150" Binding="{Binding Notes}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="来源" Width="84" Binding="{Binding Source}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="同步" Width="74" Binding="{Binding Sync}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="备注" Width="130" Binding="{Binding Notes}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         </DataGrid.Columns>
                       </DataGrid>
                       <TextBlock x:Name="TodoTestEmpty" Text="暂无测试项目" Style="{StaticResource Text.Caption}"
@@ -101,25 +157,49 @@
                   <TextBlock x:Name="TodoPersonalTitle" Grid.Row="0" Text="个人待办 (0)" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
                   <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
                     <Grid>
-                      <DataGrid x:Name="TodoPersonalGrid" Style="{StaticResource DataGrid.Base}">
+                      <DataGrid x:Name="TodoPersonalGrid" Style="{StaticResource DataGrid.Base}" SelectionMode="Extended">
                         <DataGrid.Columns>
-                          <DataGridTemplateColumn Header="完成" Width="50">
+                          <DataGridTemplateColumn Header="完成" Width="48">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <CheckBox IsChecked="{Binding Done, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="标题" Width="*" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="截止" Width="120" Binding="{Binding Due}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTemplateColumn Header="状态" Width="72">
+                          <DataGridTextColumn Header="标题" Width="*" MinWidth="160" Binding="{Binding Title}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="进度" Width="76">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <Border Style="{StaticResource Badge.Pill}" Background="{Binding WorkStatusBg}" Margin="6,0">
+                                  <TextBlock Text="{Binding WorkStatusText}" Foreground="{Binding WorkStatusFg}" FontSize="11" FontWeight="Medium"/>
+                                </Border>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="星级" Width="88">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding Stars}" Foreground="{Binding StarBrush}" FontSize="12" Margin="8,0" VerticalAlignment="Center"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTemplateColumn Header="标签" Width="120">
+                            <DataGridTemplateColumn.CellTemplate>
+                              <DataTemplate>
+                                <TextBlock Text="{Binding TagText}" Foreground="{DynamicResource Brush.TagFg}" FontSize="11.5" Margin="8,0"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                              </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                          </DataGridTemplateColumn>
+                          <DataGridTextColumn Header="截止" Width="112" Binding="{Binding Due}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTemplateColumn Header="时效" Width="62">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBlock Text="{Binding State}" Foreground="{Binding StateBrush}" Margin="8,0" VerticalAlignment="Center"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTextColumn Header="备注" Width="180" Binding="{Binding Notes}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="备注" Width="160" Binding="{Binding Notes}" ElementStyle="{StaticResource DataGrid.Text}"/>
                         </DataGrid.Columns>
                       </DataGrid>
                       <TextBlock x:Name="TodoPersonalEmpty" Text="暂无个人待办" Style="{StaticResource Text.Caption}"
