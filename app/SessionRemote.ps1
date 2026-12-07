@@ -323,3 +323,21 @@ function Get-WbRdpRegisterCommand {
         'Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null; ' +
         'Start-ScheduledTask -TaskName $taskName')
 }
+
+function Get-WbRdpOnceCommand {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPathOnTester,
+        [Parameter(Mandatory)][string]$SourceDirOnTester,
+        [Parameter(Mandatory)][string]$TargetUncOnTester,
+        [int]$MaxDepth = 3,
+        [int]$RecentDays = 14
+    )
+    if ($MaxDepth -lt 0) { $MaxDepth = 0 }
+    if ($RecentDays -lt 0) { $RecentDays = 0 }
+    $esc = { param([string]$V) $V.Replace("'", "''") }
+    $sPath = & $esc $ScriptPathOnTester.Trim()
+    $srcDir = & $esc $SourceDirOnTester.Trim()
+    $dstUnc = & $esc $TargetUncOnTester.Trim()
+    $argStr = "-NoProfile -ExecutionPolicy Bypass -File '$sPath' -SourceRoots '$srcDir' -TargetRoot '$dstUnc' -MaxDepth $MaxDepth -RecentDays $RecentDays -RunOnce"
+    return "& powershell.exe $argStr"
+}

@@ -136,6 +136,7 @@
                       </Grid>
                       <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <Button x:Name="SettingsRdpExport" Content="导出 .rdp 连接" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsRdpOnceCmd" Content="单次同步测试" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
                         <Button x:Name="SettingsRdpCopyCmd" Content="复制测试机常驻命令" Style="{StaticResource Button.Primary}"/>
                       </StackPanel>
                       <TextBlock x:Name="SettingsRdpHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"

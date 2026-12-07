@@ -2287,7 +2287,7 @@ function Export-SettingsRdpFile {
         Set-DynamicForeground $u.SettingsRdpHint 'Brush.Green'
     }
 }
-function Copy-SettingsRdpCommand {
+function Copy-SettingsRdpCommand([switch]$Once) {
     Ensure-ModuleLoaded @('SessionRemote')
     $u = $script:Ui
     $hostAddr = $u.SettingsRdpHost.Text.Trim()
@@ -2299,10 +2299,16 @@ function Copy-SettingsRdpCommand {
         [void][System.Windows.MessageBox]::Show('请先在上方设置本地盘符上的「统一日志目录」。', '个人工作台'); return
     }
     $targetUnc = Get-WbRdpTargetPath -LogRoot $logRoot -HostAddress $hostAddr
-    $cmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester $srcDir -TargetUncOnTester $targetUnc -IntervalSeconds 60
+    if ($Once) {
+        $cmd = Get-WbRdpOnceCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester $srcDir -TargetUncOnTester $targetUnc
+        $message = '已复制单次同步测试命令（不会创建常驻任务；请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）'
+    } else {
+        $cmd = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester $srcDir -TargetUncOnTester $targetUnc -IntervalSeconds 60
+        $message = '已复制测试机常驻命令（默认扫描最近 14 天、最多 3 层目录；请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）'
+    }
     try {
         [System.Windows.Clipboard]::SetText($cmd)
-        $u.SettingsRdpHint.Text = "已复制测试机常驻命令（默认扫描最近 14 天、最多 3 层目录；请先将 tools\sync-to-rdp.ps1 放到测试机 C:\Tools\sync-to-rdp.ps1）。目标：$targetUnc"
+        $u.SettingsRdpHint.Text = "$message。目标：$targetUnc"
         Set-DynamicForeground $u.SettingsRdpHint 'Brush.Green'
     } catch {
         [void][System.Windows.MessageBox]::Show('复制命令失败：' + $_.Exception.Message, '个人工作台')
@@ -2406,6 +2412,7 @@ function Initialize-Settings {
     $u.SettingsRdpHost.Add_TextChanged({ Update-SettingsRdpHint })
     $u.SettingsRdpSourceDir.Add_TextChanged({ Update-SettingsRdpHint })
     $u.SettingsRdpExport.Add_Click({ Export-SettingsRdpFile })
+    $u.SettingsRdpOnceCmd.Add_Click({ Copy-SettingsRdpCommand -Once })
     $u.SettingsRdpCopyCmd.Add_Click({ Copy-SettingsRdpCommand })
     $u.SettingsPlanBrowse.Add_Click({
             Add-Type -AssemblyName System.Windows.Forms
@@ -2661,7 +2668,7 @@ $script:UiNamesByPage = @{
         'SettingsSyncMinutes', 'SettingsSyncSave', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
-        'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
+        'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpOnceCmd', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
     )
 }
 function Get-UiElementsForScope($Scope, [string[]]$Names) {

@@ -152,6 +152,10 @@ try {
     $rdpCmdCustom = Get-WbRdpRegisterCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester 'D:\TestLogs\Log' -TargetUncOnTester $rdpTarget -IntervalSeconds 30 -MaxDepth 0 -RecentDays 7
     Assert-True ($rdpCmdCustom -match '-IntervalSeconds 30' -and $rdpCmdCustom -match '-MaxDepth 0' -and $rdpCmdCustom -match '-RecentDays 7') 'Get-WbRdpRegisterCommand 应支持自定义 MaxDepth 与 RecentDays'
 
+    $rdpOnceCmd = Get-WbRdpOnceCommand -ScriptPathOnTester 'C:\Tools\sync-to-rdp.ps1' -SourceDirOnTester 'D:\TestLogs\Log' -TargetUncOnTester $rdpTarget
+    Assert-True ($rdpOnceCmd -match '-RunOnce' -and $rdpOnceCmd -notmatch 'Register-ScheduledTask') 'Get-WbRdpOnceCommand 应只执行单次同步且不创建计划任务'
+    Assert-True ($rdpOnceCmd -match '-MaxDepth 3' -and $rdpOnceCmd -match '-RecentDays 14') 'Get-WbRdpOnceCommand 应默认包含 -MaxDepth 3 与 -RecentDays 14'
+
     # 9. tools/sync-to-rdp.ps1 -RunOnce 端到端镜像测试（含 BOM、中文路径、活动写入、增量跳过、深度/天数过滤与断开静默）。
     $rdpScript = Join-Path $Repo 'tools\sync-to-rdp.ps1'
     $scriptBytes = [System.IO.File]::ReadAllBytes($rdpScript)
