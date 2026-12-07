@@ -3,6 +3,9 @@
 
 $script:WbProjectRoot = Split-Path -Parent $PSScriptRoot
 
+# 三态任务状态的合法取值，供归一化与校验复用。
+$script:WbTaskStatuses = @('NotStarted', 'InProgress', 'Done')
+
 function Get-WbStateDir {
     if ($env:PERSONAL_WORKBENCH_STATE_DIR) { return $env:PERSONAL_WORKBENCH_STATE_DIR }
     return (Join-Path $script:WbProjectRoot 'data')
@@ -49,7 +52,7 @@ function Update-WbStateDefaults($State) {
     if ($null -eq $State['shown'] -or $State['shown'] -isnot [hashtable]) { $State['shown'] = @{} }
     foreach ($t in $State['tasks']) {
         if ($t -isnot [hashtable] -or -not $t['id'] -or -not $t['due']) { throw '待办记录缺少 id 或 due' }
-        foreach ($f in 'title', 'kind', 'notes', 'completedAt', 'created', 'lastAutoUpdate', 'autoSync', 'done', 'archived', 'archivedAt', 'binding', 'bake') {
+        foreach ($f in 'title', 'kind', 'notes', 'completedAt', 'created', 'lastAutoUpdate', 'autoSync', 'done', 'archived', 'archivedAt', 'binding', 'bake', 'status', 'priority', 'tags') {
             if (-not $t.ContainsKey($f)) { $t[$f] = $null }
         }
         if ($null -eq $t['title']) { $t['title'] = '' }
@@ -60,6 +63,23 @@ function Update-WbStateDefaults($State) {
         if ($null -eq $t['archived']) { $t['archived'] = [bool]$t['done'] }
         if ($null -eq $t['autoSync']) { $t['autoSync'] = $false }
         if ($null -eq $t['binding'] -and $t['kind'] -eq 'NandEta') { $t['kind'] = 'Manual' }
+        # 三态状态：旧数据没有 status 时按 done 推导，此后以 status 为准同步 done。
+        # 兼容只改了 done 而未同步 status 的旧/测试数据：已完成的事项不允许被降级为未完成。
+        $status = [string]$t['status']
+        if (-not $status -or $status -notin $script:WbTaskStatuses) {
+            $status = $(if ([bool]$t['done']) { 'Done' } else { 'NotStarted' })
+        } elseif ([bool]$t['done'] -and $status -ne 'Done') {
+            $status = 'Done'
+        }
+        $t['status'] = $status
+        $t['done'] = ($status -eq 'Done')
+        # 星级：解析为整数并夹取到 0..5，旧数据缺失时视为 0。
+        $priority = 0
+        try { $priority = [int]$t['priority'] } catch { $priority = 0 }
+        if ($priority -lt 0) { $priority = 0 } elseif ($priority -gt 5) { $priority = 5 }
+        $t['priority'] = $priority
+        # 标签：兼容逗号分隔字符串与数组，统一去重后存为字符串数组。
+        $t['tags'] = ConvertTo-WbTagList $t['tags']
     }
     return $State
 }
@@ -111,17 +131,132 @@ function New-WbTask {
         [Parameter(Mandatory)][string]$Title,
         [Parameter(Mandatory)][datetimeoffset]$Due,
         [string]$Kind = 'Manual', [string]$Notes = '', $Binding = $null, $Bake = $null,
-        [bool]$AutoSync = $false, [datetimeoffset]$Now = [System.DateTimeOffset]::Now
+        [bool]$AutoSync = $false, [datetimeoffset]$Now = [System.DateTimeOffset]::Now,
+        [string]$Status = 'NotStarted', [int]$Priority = 0, [string[]]$Tags = @()
     )
     $source = '手动'
     if ($Kind -eq 'NandEta') { $source = 'NAND 计算' }
     if ($Kind -eq 'Bake') { $source = 'Bake 样品' }
+    if ($Status -notin $script:WbTaskStatuses) { $Status = 'NotStarted' }
+    if ($Priority -lt 0) { $Priority = 0 } elseif ($Priority -gt 5) { $Priority = 5 }
     return @{
         id = [guid]::NewGuid().ToString('N'); title = $Title; due = $Due.ToString('o'); kind = $Kind; notes = $Notes
-        done = $false; completedAt = $null; archived = $false; archivedAt = $null; created = $Now.ToString('o')
+        done = ($Status -eq 'Done'); completedAt = $(if ($Status -eq 'Done') { $Now.ToString('o') } else { $null })
+        archived = $false; archivedAt = $null; created = $Now.ToString('o')
         binding = $Binding; bake = $Bake
         autoSync = ($AutoSync -and $null -ne $Binding); lastAutoUpdate = $null; source = $source
+        status = $Status; priority = $Priority; tags = (ConvertTo-WbTagList $Tags)
     }
+}
+
+function ConvertFrom-WbTagsText([string]$Text) {
+    $result = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrEmpty($Text)) {
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($part in [System.Text.RegularExpressions.Regex]::Split($Text, '[,，;；\s]+')) {
+            $tag = $part.Trim()
+            if ($tag.Length -eq 0) { continue }
+            if ($seen.Add($tag)) { [void]$result.Add($tag) }
+        }
+    }
+    return ,([string[]]$result.ToArray())
+}
+
+function ConvertTo-WbTagList($Value) {
+    if ($null -eq $Value) { return ,([string[]]@()) }
+    if ($Value -is [string]) { return ConvertFrom-WbTagsText $Value }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $list = New-Object System.Collections.Generic.List[string]
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $Value) {
+            if ($null -eq $item) { continue }
+            # 数组元素本身也走一遍文本拆分，兼容 @('甲，乙') 这类单元素写法。
+            foreach ($tag in (ConvertFrom-WbTagsText ([string]$item))) {
+                if (-not $tag) { continue }
+                if ($seen.Add($tag)) { [void]$list.Add($tag) }
+            }
+        }
+        return ,([string[]]$list.ToArray())
+    }
+    $single = ([string]$Value).Trim()
+    if ($single.Length -eq 0) { return ,([string[]]@()) }
+    return ,([string[]]@($single))
+}
+
+function Set-WbTaskStatus($Task, [string]$Status, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+    if ($null -eq $Task) { return }
+    if ($Status -notin $script:WbTaskStatuses) { throw ('无效的任务状态：' + $Status) }
+    $Task['status'] = $Status
+    $Task['done'] = ($Status -eq 'Done')
+    $Task['completedAt'] = $(if ($Status -eq 'Done') { $Now.ToString('o') } else { $null })
+}
+
+function Get-WbTaskStatusLabel([string]$Status) {
+    switch ($Status) {
+        'NotStarted' { return '未开始' }
+        'InProgress' { return '进行中' }
+        'Done' { return '已完成' }
+        default { return '未开始' }
+    }
+}
+
+function Format-WbStars([int]$Priority) {
+    $p = $Priority
+    if ($p -lt 0) { $p = 0 } elseif ($p -gt 5) { $p = 5 }
+    if ($p -eq 0) { return '—' }
+    return ('★' * $p) + ('☆' * (5 - $p))
+}
+
+function Get-WbAllTags($State, [bool]$IncludeArchived = $false) {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -ne $State) {
+        foreach ($t in @($State['tasks'])) {
+            if ($null -eq $t) { continue }
+            if (-not $IncludeArchived -and $t['archived']) { continue }
+            foreach ($tag in (ConvertTo-WbTagList $t['tags'])) {
+                if ($tag) { [void]$set.Add([string]$tag) }
+            }
+        }
+    }
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($tag in $set) { [void]$list.Add($tag) }
+    $sorted = @($list | Sort-Object)
+    return ,([string[]]$sorted)
+}
+
+# 先把每条任务的 due 解析一次放进包装对象，排序阶段不再重复解析 ISO 时间。
+function Sort-WbTasks($Tasks, [string]$SortMode = 'DueAsc') {
+    if ($null -eq $Tasks) { return ,([object[]]@()) }
+    $items = @($Tasks)
+    $count = $items.Count
+    $result = [object[]]::new($count)
+    if ($count -eq 0) { return ,$result }
+    $wrapped = [object[]]::new($count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $t = $items[$i]
+        $due = [System.DateTimeOffset]::MaxValue
+        try { $due = Get-WbTaskDue $t } catch { }
+        $priority = 0
+        try { $priority = [int]$t['priority'] } catch { $priority = 0 }
+        if ($priority -lt 0) { $priority = 0 } elseif ($priority -gt 5) { $priority = 5 }
+        $wrapped[$i] = [pscustomobject]@{ Task = $t; Due = $due; Priority = $priority; Status = [string]$t['status'] }
+    }
+    switch ($SortMode) {
+        'PriorityDesc' {
+            $ordered = @($wrapped | Sort-Object @{ Expression = 'Priority'; Descending = $true }, @{ Expression = 'Due' })
+        }
+        'PriorityAsc' {
+            $ordered = @($wrapped | Sort-Object @{ Expression = { if ($_.Priority -le 0) { 99 } else { $_.Priority } } }, @{ Expression = 'Due' })
+        }
+        'StatusOrder' {
+            $ordered = @($wrapped | Sort-Object @{ Expression = { switch ($_.Status) { 'InProgress' { 0 } 'Done' { 2 } default { 1 } } } }, @{ Expression = 'Priority'; Descending = $true }, @{ Expression = 'Due' })
+        }
+        default {
+            $ordered = @($wrapped | Sort-Object @{ Expression = 'Due' }, @{ Expression = 'Priority'; Descending = $true })
+        }
+    }
+    for ($i = 0; $i -lt $ordered.Count; $i++) { $result[$i] = $ordered[$i].Task }
+    return ,$result
 }
 
 function Get-WbBindingKey([string]$Die, [string]$PlanHash, [string]$FirstSessionPath) {
