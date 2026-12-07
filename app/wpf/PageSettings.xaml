@@ -9,14 +9,14 @@
     </ResourceDictionary>
   </Grid.Resources>
               <Grid.RowDefinitions>
-                <RowDefinition Height="60"/>
+                <RowDefinition Height="38"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
-              <StackPanel Grid.Row="0">
-                <TextBlock Text="设置" Style="{StaticResource Text.H1}"/>
-                <TextBlock Text="配置统一日志目录，查看自动同步结果和本地数据位置" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
-              </StackPanel>
+              <Grid Grid.Row="0">
+                <TextBlock Text="设置" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
+                           ToolTip="配置统一日志目录，查看自动同步结果和本地数据位置"/>
+              </Grid>
               <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
                   <Border Style="{StaticResource Card}" Margin="0,0,0,10">
@@ -95,5 +95,5 @@
               </ScrollViewer>
               <TextBlock Grid.Row="2" Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
                          Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextAlignment="Right"
-                         Margin="0,8,-10,0"/>
+                         Margin="0,6,0,0"/>
 </Grid>

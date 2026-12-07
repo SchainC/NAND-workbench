@@ -31,10 +31,12 @@ $script:Closed = $false
 $script:ContentRendered = $false
 $script:SmokeError = ''
 $script:Theme = 'Light'
+$script:SidebarCollapsed = $false
 $script:CurrentPage = 'Overview'
 $script:Filter = 'All'
 $script:ShowArchive = $false
 $script:UpdatingGrid = $false
+$script:UpdatingFilters = $false
 $script:Navigating = $false
 $script:LastRefresh = [datetime]::MinValue
 $script:Bake = @{ Loading = $true; Mode = 'Stage'; Task = $null; Result = $null }
@@ -160,20 +162,26 @@ function Set-NandDetailState([string]$State = 'Normal') {
 function Save-ThemePreference {
     try {
         [void][System.IO.Directory]::CreateDirectory($script:StateDir)
-        $json = ConvertTo-Json -InputObject @{ theme = $script:Theme } -Depth 3
+        $json = ConvertTo-Json -InputObject @{ theme = $script:Theme; sidebarCollapsed = [bool]$script:SidebarCollapsed } -Depth 3
         [System.IO.File]::WriteAllText((Join-Path $script:StateDir 'wpf-theme.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
     } catch { Write-AppLog ('主题偏好保存失败：' + $_.Exception.Message) }
 }
 
-function Get-SavedTheme {
+function Get-SavedPreferences {
+    $res = @{ Theme = 'Light'; SidebarCollapsed = $false }
     try {
         $p = Join-Path $script:StateDir 'wpf-theme.json'
         if ([System.IO.File]::Exists($p)) {
             $obj = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            if ([string]$obj.theme -in @('Light', 'Dark')) { return [string]$obj.theme }
+            if ([string]$obj.theme -in @('Light', 'Dark')) { $res.Theme = [string]$obj.theme }
+            if ($null -ne $obj.PSObject.Properties['sidebarCollapsed']) { $res.SidebarCollapsed = [bool]$obj.sidebarCollapsed }
         }
     } catch { }
-    return 'Light'
+    return $res
+}
+
+function Get-SavedTheme {
+    return (Get-SavedPreferences).Theme
 }
 
 function Ensure-ModuleLoaded([string[]]$Names) {
@@ -198,15 +206,80 @@ function Ensure-BakePresetsLoaded {
     $script:PresetsLoaded = $true
 }
 
+function Update-ThemeToggleAppearance {
+    $btn = $script:Ui.ThemeToggle
+    if (-not $btn) { return }
+    if ($script:SidebarCollapsed) {
+        $btn.HorizontalAlignment = 'Center'
+        $btn.Width = 38
+        $btn.MinWidth = 38
+        $btn.Padding = [System.Windows.Thickness]::new(0)
+        $btn.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+        $btn.FontSize = 14
+        $btn.Content = $(if ($script:Theme -eq 'Light') { [string][char]0xE708 } else { [string][char]0xE706 })
+    } else {
+        $btn.HorizontalAlignment = 'Left'
+        $btn.Width = [double]::NaN
+        $btn.MinWidth = 86
+        $btn.Padding = [System.Windows.Thickness]::new(12, 0, 12, 0)
+        if ($script:Window -and $script:Window.Resources.Contains('Font.UI')) {
+            $btn.FontFamily = $script:Window.Resources['Font.UI']
+        }
+        $btn.FontSize = 12
+        $btn.Content = $(if ($script:Theme -eq 'Light') { '深色主题' } else { '浅色主题' })
+    }
+    $btn.ToolTip = $(if ($script:Theme -eq 'Light') { '切换到深色主题' } else { '切换到浅色主题' })
+}
+
+function Set-SidebarCollapsed([bool]$Collapsed) {
+    $script:SidebarCollapsed = $Collapsed
+    $u = $script:Ui
+    if ($u.SidebarColumn) { $u.SidebarColumn.Width = [System.Windows.GridLength]::new($(if ($Collapsed) { 54 } else { 172 })) }
+    if ($u.SidebarNavPanel) {
+        $u.SidebarNavPanel.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(6, 10, 6, 8) } else { [System.Windows.Thickness]::new(10, 12, 10, 8) })
+    }
+    if ($u.SidebarFooterPanel) {
+        $u.SidebarFooterPanel.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(6, 0, 6, 12) } else { [System.Windows.Thickness]::new(10, 0, 10, 12) })
+    }
+    if ($u.SidebarHeaderRow) {
+        $u.SidebarHeaderRow.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(0, 0, 0, 6) } else { [System.Windows.Thickness]::new(8, 0, 0, 6) })
+    }
+    $vis = $(if ($Collapsed) { 'Collapsed' } else { 'Visible' })
+    if ($u.SidebarSectionLabel) { $u.SidebarSectionLabel.Visibility = $vis }
+    if ($u.SidebarFooterCaption) { $u.SidebarFooterCaption.Visibility = $vis }
+    if ($u.SidebarToggle) {
+        $u.SidebarToggle.HorizontalAlignment = $(if ($Collapsed) { 'Center' } else { 'Right' })
+        $u.SidebarToggle.Content = $(if ($Collapsed) { [string][char]0xE76C } else { [string][char]0xE76B })
+        $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
+        [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
+    }
+    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings')) {
+        if ($u[$tName]) { $u[$tName].Visibility = $vis }
+    }
+    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings')) {
+        if ($u[$nName]) { $u[$nName].HorizontalContentAlignment = $(if ($Collapsed) { 'Center' } else { 'Stretch' }) }
+    }
+    if ($u.NavTodoBadge) {
+        $u.NavTodoBadge.Padding = $(if ($Collapsed) { [System.Windows.Thickness]::new(4, 0, 4, 0) } else { [System.Windows.Thickness]::new(8, 2, 8, 2) })
+        $u.NavTodoBadge.CornerRadius = [System.Windows.CornerRadius]::new($(if ($Collapsed) { 7 } else { 9 }))
+        $u.NavTodoBadge.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(0) } else { [System.Windows.Thickness]::new(0, 0, 4, 0) })
+    }
+    if ($u.NavTodoBadgeText) { $u.NavTodoBadgeText.FontSize = $(if ($Collapsed) { 9.5 } else { 10.5 }) }
+    Update-ThemeToggleAppearance
+}
+
+function Toggle-Sidebar {
+    Set-SidebarCollapsed (-not $script:SidebarCollapsed)
+    Save-ThemePreference
+}
+
 function Apply-Theme([string]$Name) {
     if ($Name -notin @('Light', 'Dark')) { $Name = 'Light' }
     $dict = $script:Window.Resources['Theme.' + $Name]
     if ($null -eq $dict) { throw ('主题资源缺失：Theme.' + $Name) }
     foreach ($k in @($dict.Keys)) { $script:Window.Resources[$k] = $dict[$k] }
     $script:Theme = $Name
-    if ($script:Ui.ThemeToggle) {
-        $script:Ui.ThemeToggle.Content = $(if ($Name -eq 'Light') { '深色主题' } else { '浅色主题' })
-    }
+    Update-ThemeToggleAppearance
     if ($script:Ui.StatusRight) { $script:Ui.StatusRight.Text = $(if ($Name -eq 'Light') { '冷白主题' } else { '深岩主题' }) }
 }
 
@@ -267,11 +340,21 @@ function Get-TodoRowCount {
     if (-not $script:PagesLoaded['Todo']) { return 0 }
     return (($script:Ui.TodoTestGrid.Items.Count) + ($script:Ui.TodoPersonalGrid.Items.Count))
 }
-function Get-SelectedTodo {
-    if (-not $script:PagesLoaded['Todo']) { return $null }
+function Get-SelectedTodos {
+    if (-not $script:PagesLoaded['Todo']) { return @() }
+    $list = New-Object System.Collections.Generic.List[object]
     foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
-        if ($g -and $g.SelectedItem -and $g.SelectedItem.PSObject.Properties['Task']) { return $g.SelectedItem.Task }
+        if ($g -and $g.SelectedItems) {
+            foreach ($row in @($g.SelectedItems)) {
+                if ($row -and $row.PSObject.Properties['Task'] -and $row.Task) { [void]$list.Add($row.Task) }
+            }
+        }
     }
+    return $list.ToArray()
+}
+function Get-SelectedTodo {
+    $sel = @(Get-SelectedTodos)
+    if ($sel.Count -gt 0) { return $sel[0] }
     return $null
 }
 
@@ -323,11 +406,115 @@ function Update-NavBadge($Views = $null) {
     } else { $script:Ui.NavTodoBadge.Visibility = 'Collapsed' }
 }
 
+# ------------------------------ 视图行映射与分区收起辅助 ------------------------------
+function Get-ComboSelectedTag($Combo, [string]$Default = '') {
+    if ($Combo -and $Combo.SelectedItem -and $Combo.SelectedItem.PSObject.Properties['Tag'] -and $null -ne $Combo.SelectedItem.Tag) {
+        return [string]$Combo.SelectedItem.Tag
+    }
+    return $Default
+}
+function Get-TaskStatusVisual($Task) {
+    $s = [string]$Task.status
+    if (-not $s) { $s = $(if ($Task.done) { 'Done' } else { 'NotStarted' }) }
+    switch ($s) {
+        'InProgress' { return @{ Text = '进行中'; Bg = (Get-Brush 'Brush.AccentSoft'); Fg = (Get-Brush 'Brush.Accent') } }
+        'Done' { return @{ Text = '已完成'; Bg = (Get-Brush 'Brush.GreenSoft'); Fg = (Get-Brush 'Brush.Green') } }
+        default { return @{ Text = '未开始'; Bg = (Get-Brush 'Brush.SurfaceSubtle'); Fg = (Get-Brush 'Brush.TextMuted') } }
+    }
+}
+function Get-TaskStarVisual($Task) {
+    $p = 0
+    try { $p = [int]$Task.priority } catch { $p = 0 }
+    if ($p -lt 0) { $p = 0 } elseif ($p -gt 5) { $p = 5 }
+    $stars = Format-WbStars $p
+    $brush = $(if ($p -gt 0) { Get-Brush 'Brush.Star' } else { Get-Brush 'Brush.TextMuted' })
+    $tip = $(if ($p -gt 0) { "重要及紧急性：$p / 5 星" } else { '未评分' })
+    return @{ Stars = $stars; Brush = $brush; ToolTip = $tip }
+}
+function Get-TaskTagText($Task) {
+    $tags = ConvertTo-WbTagList $Task.tags
+    if ($tags.Count -eq 0) { return '' }
+    return ($tags -join ', ')
+}
+function Get-TaskNotesVisual($Task) {
+    $notes = [string]$Task.notes
+    $has = ($notes -and $notes.Trim().Length -gt 0)
+    return @{ HasNotes = [bool]$has; Glyph = $(if ($has) { '✎' } else { '' }); ToolTip = $notes }
+}
+function Get-TaskDueVisual($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
+    $dueStr = Get-DueText $Task
+    if ($ShowArchive) {
+        return @{ DueState = ('已归档 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' }
+    }
+    $b = Get-WbBucket $Task $Now
+    switch ($b) {
+        'Done' { return @{ DueState = ('已完成 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' } }
+        'Overdue' { return @{ DueState = ('逾期 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Red'); DueWeight = 'Medium' } }
+        'Today' { return @{ DueState = ('今日 ' + (Get-WbTaskDue $Task).LocalDateTime.ToString('HH:mm')); StateBrush = (Get-Brush 'Brush.Accent'); DueWeight = 'Normal' } }
+        default { return @{ DueState = $dueStr; StateBrush = (Get-Brush 'Brush.Text'); DueWeight = 'Normal' } }
+    }
+}
+function Update-OverviewSectionCollapse([int]$PriorityCount, [int]$TestCount) {
+    $u = $script:Ui
+    if (-not $u.OvPriorityRow -or -not $u.OvSplitterRow -or -not $u.OvTestRow) { return }
+    if ($TestCount -eq 0 -and $PriorityCount -gt 0) {
+        $u.OvTestRow.MinHeight = 30
+        $u.OvTestRow.Height = [System.Windows.GridLength]::new(30)
+        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(0)
+        $u.OvPriorityRow.MinHeight = 120
+        $u.OvPriorityRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        if ($u.OvTestCard) { $u.OvTestCard.Visibility = 'Collapsed' }
+        if ($u.OvTestTitle) { $u.OvTestTitle.Text = '测试提醒 (0) · 暂无' }
+    } else {
+        $u.OvTestRow.MinHeight = 100
+        $u.OvTestRow.Height = [System.Windows.GridLength]::new(45, [System.Windows.GridUnitType]::Star)
+        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(6)
+        $u.OvPriorityRow.MinHeight = 120
+        $u.OvPriorityRow.Height = [System.Windows.GridLength]::new(55, [System.Windows.GridUnitType]::Star)
+        if ($u.OvTestCard) { $u.OvTestCard.Visibility = 'Visible' }
+        if ($u.OvTestTitle) { $u.OvTestTitle.Text = $(if ($TestCount -gt 0) { "测试提醒 ($TestCount)" } else { '测试提醒' }) }
+    }
+}
+function Update-TodoSectionCollapse([int]$TestCount, [int]$PersonalCount) {
+    $u = $script:Ui
+    if (-not $u.TodoTestRow -or -not $u.TodoSplitterRow -or -not $u.TodoPersonalRow) { return }
+    if ($TestCount -eq 0 -and $PersonalCount -gt 0) {
+        $u.TodoTestRow.MinHeight = 30
+        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(30)
+        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(0)
+        $u.TodoPersonalRow.MinHeight = 130
+        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Collapsed' }
+        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Visible' }
+        $u.TodoTestTitle.Text = '测试项目 (0) · 暂无'
+        $u.TodoPersonalTitle.Text = "个人待办 ($PersonalCount)"
+    } elseif ($PersonalCount -eq 0 -and $TestCount -gt 0) {
+        $u.TodoPersonalRow.MinHeight = 30
+        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(30)
+        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(0)
+        $u.TodoTestRow.MinHeight = 130
+        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Collapsed' }
+        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Visible' }
+        $u.TodoTestTitle.Text = "测试项目 ($TestCount)"
+        $u.TodoPersonalTitle.Text = '个人待办 (0) · 暂无'
+    } else {
+        $u.TodoTestRow.MinHeight = 130
+        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
+        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(6)
+        $u.TodoPersonalRow.MinHeight = 130
+        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
+        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Visible' }
+        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Visible' }
+        $u.TodoTestTitle.Text = "测试项目 ($TestCount)"
+        $u.TodoPersonalTitle.Text = "个人待办 ($PersonalCount)"
+    }
+}
+
 # ------------------------------ 总览 ------------------------------
 function Toggle-Task($Task, [bool]$Done) {
     if ($null -eq $Task) { return }
-    $Task.done = $Done
-    $Task.completedAt = $(if ($Done) { [datetimeoffset]::Now.ToString('o') } else { $null })
+    Set-WbTaskStatus $Task $(if ($Done) { 'Done' } else { 'NotStarted' })
     Save-State
 }
 function Set-TaskArchived($Task, [bool]$Archived) {
@@ -346,17 +533,29 @@ function Update-Overview {
     Set-DynamicForeground $script:Ui.KpiOverdue $(if ($v.Counts.Overdue -gt 0) { 'Brush.Red' } else { 'Brush.Text' })
     $script:Ui.KpiOverdueBar.Background = $(if ($v.Counts.Overdue -gt 0) { Get-Brush 'Brush.Red' } else { Get-Brush 'Brush.TextMuted' })
 
+    $sortMode = Get-ComboSelectedTag $script:Ui.OverviewSort 'DueAsc'
+    $activeSorted = Sort-WbTasks $v.Active $sortMode
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($t in $v.Active) {
+    foreach ($t in @($activeSorted)) {
+        if ($null -eq $t) { continue }
         $b = Get-WbBucket $t $now
         if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $t); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
         elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $t).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
         else { $st = Get-DueText $t; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
         $kind = $(if ($t.kind -eq 'Bake') { 'Bake' } elseif ($t.kind -eq 'NandEta') { 'NAND' } else { '个人' })
-        $rows.Add((New-Row @{ Done = [bool]$t.done; Kind = $kind; Title = [string]$t.title; Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $t }))
+        $sv = Get-TaskStatusVisual $t
+        $starV = Get-TaskStarVisual $t
+        $rows.Add((New-Row @{
+            Done = [bool]$t.done; Kind = $kind; Title = [string]$t.title
+            WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
+            Stars = $starV.Stars; StarBrush = $starV.Brush
+            TagText = (Get-TaskTagText $t)
+            Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $t
+        }))
     }
     Set-GridItems $script:Ui.OverviewGrid $rows
-    $script:Ui.OverviewEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    $priorityCount = $rows.Count
+    $script:Ui.OverviewEmpty.Visibility = $(if ($priorityCount -gt 0) { 'Collapsed' } else { 'Visible' })
 
     $rows = New-Object System.Collections.Generic.List[object]
     $tests = @($script:State.tasks | Where-Object { -not $_.done -and -not $_.archived -and (Get-TodoCategory $_) -eq 'Test' } | Sort-Object { Get-WbTaskDue $_ })
@@ -381,7 +580,9 @@ function Update-Overview {
         $rows.Add((New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t }))
     }
     Set-GridItems $script:Ui.OverviewTestGrid $rows
-    $script:Ui.OverviewTestEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    $testCount = $rows.Count
+    $script:Ui.OverviewTestEmpty.Visibility = $(if ($testCount -gt 0) { 'Collapsed' } else { 'Visible' })
+    Update-OverviewSectionCollapse $priorityCount $testCount
     Update-NavBadge $v
     Update-StatusBar
 }
@@ -406,9 +607,33 @@ function Select-TodoRow($Task) {
         }
     }
 }
+function Update-TodoTagFilterOptions {
+    $cb = $script:Ui.TodoTagFilter
+    if (-not $cb) { return }
+    $currentTag = Get-ComboSelectedTag $cb ''
+    $allTags = @(Get-WbAllTags $script:State $script:ShowArchive)
+    $script:UpdatingFilters = $true
+    try {
+        $cb.Items.Clear()
+        $allItem = New-Object System.Windows.Controls.ComboBoxItem
+        $allItem.Tag = ''; $allItem.Content = '全部标签'
+        [void]$cb.Items.Add($allItem)
+        $selIndex = 0
+        $idx = 1
+        foreach ($tag in $allTags) {
+            $item = New-Object System.Windows.Controls.ComboBoxItem
+            $item.Tag = $tag; $item.Content = $tag
+            [void]$cb.Items.Add($item)
+            if ($currentTag -and $tag.Equals($currentTag, [System.StringComparison]::OrdinalIgnoreCase)) { $selIndex = $idx }
+            $idx++
+        }
+        $cb.SelectedIndex = $selIndex
+    } finally { $script:UpdatingFilters = $false }
+}
 function Update-Todo {
     if (-not $script:PagesLoaded['Todo']) { return }
     $selected = Get-SelectedTodo
+    Update-TodoTagFilterOptions
     $now = [datetimeoffset]::Now
     $v = Get-WbTaskViews $script:State $now
     $archived = @($script:State.tasks | Where-Object { $_.archived })
@@ -422,23 +647,56 @@ function Update-Todo {
             default { @($script:State.tasks | Where-Object { -not $_.archived } | Sort-Object { Get-WbTaskDue $_ }) }
         }
     }
+    $statusFilter = Get-ComboSelectedTag $script:Ui.TodoStatusFilter 'All'
+    if ($statusFilter -ne 'All') {
+        $list = @($list | Where-Object {
+                $s = [string]$_.status
+                if (-not $s) { $s = $(if ($_.done) { 'Done' } else { 'NotStarted' }) }
+                $s -eq $statusFilter
+            })
+    }
+    $tagFilter = Get-ComboSelectedTag $script:Ui.TodoTagFilter ''
+    if ($tagFilter) {
+        $list = @($list | Where-Object {
+                $tags = ConvertTo-WbTagList $_.tags
+                ($tags | Where-Object { $_.Equals($tagFilter, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+            })
+    }
     $q = $script:Ui.TodoSearch.Text.Trim()
     if ($q) {
-        $list = @($list | Where-Object { ([string]$_.title).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 -or ([string]$_.notes).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 })
+        $list = @($list | Where-Object {
+                ([string]$_.title).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 -or
+                ([string]$_.notes).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 -or
+                ((Get-TaskTagText $_).IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0)
+            })
+    }
+    $sortMode = Get-ComboSelectedTag $script:Ui.TodoSort 'DueAsc'
+    if (-not $script:ShowArchive -or $sortMode -ne 'DueAsc') {
+        $list = Sort-WbTasks $list $sortMode
     }
     $rows = @{ Test = (New-Object System.Collections.Generic.List[object]); Personal = (New-Object System.Collections.Generic.List[object]) }
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
-        $b = Get-WbBucket $t $now
-        $st = $(if ($script:ShowArchive) { '已归档' } else { switch ($b) { 'Done' { '已完成' } 'Overdue' { '逾期' } 'Today' { '今日' } 'Week' { '本周' } default { '以后' } } })
-        $stateBrush = $(if ($t.done) { Get-Brush 'Brush.Done' } elseif ($b -eq 'Overdue') { Get-Brush 'Brush.Red' } elseif ($b -eq 'Today') { Get-Brush 'Brush.Accent' } else { Get-Brush 'Brush.Text' })
+        $sv = Get-TaskStatusVisual $t
+        $starV = Get-TaskStarVisual $t
+        $noteV = Get-TaskNotesVisual $t
+        $dueV = Get-TaskDueVisual $t $now $script:ShowArchive
+        $tagText = Get-TaskTagText $t
         $syncText = ''
         if ($t.kind -eq 'NandEta') { $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' }) }
         $category = Get-TodoCategory $t
-        $values = if ($category -eq 'Test') {
-            @{ Done = [bool]$t.done; Title = [string]$t.title; Due = (Get-DueText $t); State = $st; StateBrush = $stateBrush; Source = [string]$t.source; Sync = $syncText; Notes = [string]$t.notes; Task = $t }
-        } else {
-            @{ Done = [bool]$t.done; Title = [string]$t.title; Due = (Get-DueText $t); State = $st; StateBrush = $stateBrush; Notes = [string]$t.notes; Task = $t }
+        $values = @{
+            Done = [bool]$t.done; Title = [string]$t.title
+            WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
+            Stars = $starV.Stars; StarBrush = $starV.Brush; StarToolTip = $starV.ToolTip
+            TagText = $tagText
+            Due = (Get-DueText $t); DueState = $dueV.DueState; StateBrush = $dueV.StateBrush; DueWeight = $dueV.DueWeight
+            NotesGlyph = $noteV.Glyph; NotesToolTip = $noteV.ToolTip; HasNotes = $noteV.HasNotes
+            Task = $t
+        }
+        if ($category -eq 'Test') {
+            $values.Source = [string]$t.source
+            $values.Sync = $syncText
         }
         $rows[$category].Add((New-Row $values))
     }
@@ -463,20 +721,42 @@ function Update-Todo {
         $button.FontWeight = $(if ($active) { 'Medium' } else { 'Normal' })
     }
     $script:Ui.TodoArchiveBanner.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
-    $script:Ui.TodoTestTitle.Text = "测试项目 ($($rows.Test.Count))"
-    $script:Ui.TodoPersonalTitle.Text = "个人待办 ($($rows.Personal.Count))"
+    Update-TodoSectionCollapse $rows.Test.Count $rows.Personal.Count
     Update-TodoActions
     Update-NavBadge
     Update-StatusBar
 }
 function Update-TodoActions {
     if (-not $script:PagesLoaded['Todo']) { return }
-    $t = Get-SelectedTodo
-    $script:Ui.TodoEdit.IsEnabled = ($null -ne $t)
-    $script:Ui.TodoDelete.IsEnabled = ($null -ne $t)
-    $script:Ui.TodoNand.IsEnabled = ($null -ne $t -and $t.kind -eq 'NandEta' -and $null -ne $t.binding)
-    $script:Ui.TodoArchive.IsEnabled = ($null -ne $t -and $t.done -and -not $script:ShowArchive)
-    $script:Ui.TodoUnarchive.IsEnabled = ($null -ne $t -and $script:ShowArchive)
+    $sel = @(Get-SelectedTodos)
+    $n = $sel.Count
+    $first = $(if ($n -gt 0) { $sel[0] } else { $null })
+    if ($script:Ui.TodoActionBar) {
+        $script:Ui.TodoActionBar.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
+    }
+    if ($script:Ui.TodoSelectionHint) {
+        $script:Ui.TodoSelectionHint.Text = "已选 $n 项"
+        $script:Ui.TodoSelectionHint.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
+    }
+    $script:Ui.TodoEdit.IsEnabled = ($n -eq 1)
+    $script:Ui.TodoEdit.Visibility = $(if ($n -le 1) { 'Visible' } else { 'Collapsed' })
+    $canNand = ($n -eq 1 -and $null -ne $first -and $first.kind -eq 'NandEta' -and $null -ne $first.binding)
+    $script:Ui.TodoNand.IsEnabled = $canNand
+    $script:Ui.TodoNand.Visibility = $(if ($canNand) { 'Visible' } else { 'Collapsed' })
+    $allDone = ($n -gt 0 -and @($sel | Where-Object { -not $_.done }).Count -eq 0)
+    $script:Ui.TodoArchive.IsEnabled = ($allDone -and -not $script:ShowArchive)
+    $script:Ui.TodoArchive.Visibility = $(if (-not $script:ShowArchive) { 'Visible' } else { 'Collapsed' })
+    $script:Ui.TodoUnarchive.IsEnabled = ($n -gt 0 -and $script:ShowArchive)
+    $script:Ui.TodoUnarchive.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
+    if ($script:Ui.TodoSetInProgress) {
+        $script:Ui.TodoSetInProgress.IsEnabled = ($n -gt 0 -and -not $script:ShowArchive)
+        $script:Ui.TodoSetInProgress.Visibility = $(if (-not $script:ShowArchive) { 'Visible' } else { 'Collapsed' })
+    }
+    if ($script:Ui.TodoSetNotStarted) {
+        $script:Ui.TodoSetNotStarted.IsEnabled = ($n -gt 0 -and -not $script:ShowArchive)
+        $script:Ui.TodoSetNotStarted.Visibility = $(if (-not $script:ShowArchive) { 'Visible' } else { 'Collapsed' })
+    }
+    $script:Ui.TodoDelete.IsEnabled = ($n -gt 0)
 }
 
 # ------------------------------ 表格交互 ------------------------------
@@ -630,6 +910,14 @@ function Show-TaskDialog($Task) {
     $quickToday = $root.FindName('TaskQuickToday')
     $quickTomorrow = $root.FindName('TaskQuickTomorrow')
     $quickWeek = $root.FindName('TaskQuickWeek')
+    $stNotStarted = $root.FindName('TaskStatusNotStarted')
+    $stInProgress = $root.FindName('TaskStatusInProgress')
+    $stDone = $root.FindName('TaskStatusDone')
+    $starBtns = @($root.FindName('TaskStar1'), $root.FindName('TaskStar2'), $root.FindName('TaskStar3'), $root.FindName('TaskStar4'), $root.FindName('TaskStar5'))
+    $starClear = $root.FindName('TaskStarClear')
+    $starLabel = $root.FindName('TaskStarLabel')
+    $tagsInput = $root.FindName('TaskTagsInput')
+    $tagSuggestions = $root.FindName('TaskTagSuggestions')
     $ok = $root.FindName('TaskOk')
     $cancel = $root.FindName('TaskCancel')
 
@@ -642,6 +930,51 @@ function Show-TaskDialog($Task) {
     $check.Visibility = $(if ($bound) { 'Visible' } else { 'Collapsed' })
     $hint.Visibility = $(if ($bound) { 'Visible' } else { 'Collapsed' })
     $check.IsChecked = $(if ($isNew) { $false } else { [bool]$Task.autoSync })
+
+    $initStatus = $(if ($isNew) { 'NotStarted' } elseif ($Task.status) { [string]$Task.status } elseif ($Task.done) { 'Done' } else { 'NotStarted' })
+    if ($stNotStarted) { $stNotStarted.IsChecked = ($initStatus -eq 'NotStarted') }
+    if ($stInProgress) { $stInProgress.IsChecked = ($initStatus -eq 'InProgress') }
+    if ($stDone) { $stDone.IsChecked = ($initStatus -eq 'Done') }
+
+    $starState = @{ Value = $(if ($isNew) { 0 } else { [int]$Task.priority }) }
+    $paintStars = {
+        param([int]$Val)
+        $starState.Value = $Val
+        for ($i = 0; $i -lt $starBtns.Count; $i++) {
+            $b = $starBtns[$i]
+            if ($b) { Set-DynamicForeground $b $(if (($i + 1) -le $Val) { 'Brush.Star' } else { 'Brush.StarMuted' }) }
+        }
+        if ($starLabel) { $starLabel.Text = $(if ($Val -gt 0) { "$Val / 5 星" } else { '未评分' }) }
+    }.GetNewClosure()
+    & $paintStars $starState.Value
+    for ($i = 0; $i -lt $starBtns.Count; $i++) {
+        $btn = $starBtns[$i]
+        if ($btn) {
+            $val = $i + 1
+            $btn.Add_Click({ & $paintStars $val }.GetNewClosure())
+        }
+    }
+    if ($starClear) { $starClear.Add_Click({ & $paintStars 0 }.GetNewClosure()) }
+
+    if ($tagsInput) {
+        $tagsInput.Text = $(if ($isNew) { '' } else { (ConvertTo-WbTagList $Task.tags) -join ', ' })
+    }
+    if ($tagSuggestions) {
+        $tagSuggestions.Children.Clear()
+        $chipStyle = $script:Window.Resources['Button.TagChip']
+        foreach ($sg in @(Get-WbAllTags $script:State $false | Select-Object -First 8)) {
+            $chip = New-Object System.Windows.Controls.Button
+            $chip.Content = $sg
+            if ($chipStyle) { $chip.Style = $chipStyle }
+            $chip.Add_Click({
+                    $cur = ConvertFrom-WbTagsText $tagsInput.Text
+                    if (-not ($cur | Where-Object { $_.Equals($sg, [System.StringComparison]::OrdinalIgnoreCase) })) {
+                        $tagsInput.Text = (@($cur) + @($sg)) -join ', '
+                    }
+                }.GetNewClosure())
+            [void]$tagSuggestions.Children.Add($chip)
+        }
+    }
 
     $uncheck = {
         if ($bound) { $check.IsChecked = $false }
@@ -662,7 +995,11 @@ function Show-TaskDialog($Task) {
                 $t = $title.Text.Trim()
                 if (-not $t) { throw '请填写标题。' }
                 $due = Get-DateTimeFromInputs $dp $time
-                $win.Tag = @{ Title = $t; Due = [datetimeoffset]$due; Notes = $notes.Text; AutoSync = [bool]$check.IsChecked }
+                $selStatus = 'NotStarted'
+                if ($stDone -and $stDone.IsChecked) { $selStatus = 'Done' }
+                elseif ($stInProgress -and $stInProgress.IsChecked) { $selStatus = 'InProgress' }
+                $selTags = $(if ($tagsInput) { ConvertFrom-WbTagsText $tagsInput.Text } else { @() })
+                $win.Tag = @{ Title = $t; Due = [datetimeoffset]$due; Notes = $notes.Text; AutoSync = [bool]$check.IsChecked; Status = $selStatus; Priority = [int]$starState.Value; Tags = $selTags }
                 $win.Close()
             } catch { $err.Text = $_.Exception.Message }
         }.GetNewClosure())
@@ -776,13 +1113,16 @@ function Save-Task($Task) {
     $r = Show-TaskDialog $Task
     if ($null -eq $r) { return }
     if ($isNew) {
-        $t = New-WbTask -Title $r.Title -Due $r.Due -Notes $r.Notes
+        $t = New-WbTask -Title $r.Title -Due $r.Due -Notes $r.Notes -Status $r.Status -Priority $r.Priority -Tags $r.Tags
         $script:State.tasks = @($script:State.tasks) + @($t)
         Save-State
         Set-TodoFilter 'All'
         Select-TodoRow $t
     } else {
         $Task.title = $r.Title; $Task.notes = $r.Notes; $Task.due = $r.Due.ToString('o')
+        $Task.priority = [int]$r.Priority
+        $Task.tags = ConvertTo-WbTagList $r.Tags
+        Set-WbTaskStatus $Task ([string]$r.Status)
         if ($bound) { $Task.autoSync = [bool]$r.AutoSync }
         Save-State
         if ($script:PagesLoaded['Todo']) { Update-Todo }
@@ -1710,10 +2050,15 @@ function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 # ------------------------------ 主窗口接线 ------------------------------
 $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
-    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
+    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle',
+    'SidebarFooterPanel', 'SidebarFooterCaption',
+    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings',
+    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings',
+    'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
     'KpiTodayCard', 'KpiWeekCard', 'KpiOverdueCard', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar',
+    'OverviewSort', 'OvPriorityRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
     'PageNand', 'PageBake', 'PageTodo', 'PageSettings',
     'StatusText', 'StatusRight'
@@ -1734,8 +2079,12 @@ $script:UiNamesByPage = @{
     )
     Todo = @(
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
+        'TodoStatusFilter', 'TodoTagFilter', 'TodoSort', 'TodoSelectAllDone',
+        'TodoActionBar', 'TodoSelectionHint', 'TodoSetInProgress', 'TodoSetNotStarted',
         'TodoArchiveToggle', 'TodoNew', 'TodoBakeNew', 'TodoEdit', 'TodoNand', 'TodoArchive', 'TodoUnarchive',
-        'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText', 'TodoTestTitle', 'TodoTestGrid', 'TodoTestEmpty',
+        'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText',
+        'TodoTestRow', 'TodoSplitterRow', 'TodoPersonalRow', 'TodoTestCard', 'TodoPersonalCard',
+        'TodoTestTitle', 'TodoTestGrid', 'TodoTestEmpty',
         'TodoPersonalTitle', 'TodoPersonalGrid', 'TodoPersonalEmpty'
     )
     Settings = @(
@@ -1809,6 +2158,8 @@ function Initialize-ShellAndOverview {
             $script:Ui.WinMaximize.Content = $(if ($script:Window.WindowState -eq [System.Windows.WindowState]::Maximized) { [string][char]0xE923 } else { [string][char]0xE922 })
         })
     $u.ThemeToggle.Add_Click({ Switch-Theme })
+    if ($u.SidebarToggle) { $u.SidebarToggle.Add_Click({ Toggle-Sidebar }) }
+    if ($u.OverviewSort) { $u.OverviewSort.Add_SelectionChanged({ if (-not $script:UpdatingFilters) { Update-Overview } }) }
     $u.StripView.Add_Click({ Show-Page 'Todo'; Set-TodoFilter 'Overdue'; Hide-Strip })
     $u.StripOk.Add_Click({ Hide-Strip })
 
@@ -1832,6 +2183,7 @@ function Initialize-ShellAndOverview {
                     Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
                     $e.Handled = $true; return
                 }
+                if ($e.Key -eq [System.Windows.Input.Key]::B) { Toggle-Sidebar; $e.Handled = $true; return }
                 if ($e.Key -eq [System.Windows.Input.Key]::N) { Save-Task $null; $e.Handled = $true; return }
             }
             if ($e.Key -eq [System.Windows.Input.Key]::F5) {
@@ -2006,7 +2358,10 @@ function Initialize-Todo {
         Add-GridDoubleClick $g
         Add-GridContextMenu $g
     }
-    $u.TodoSearch.Add_TextChanged({ if ($script:PagesLoaded['Todo']) { Update-Todo } })
+    $u.TodoSearch.Add_TextChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } })
+    foreach ($cb in @($u.TodoStatusFilter, $u.TodoTagFilter, $u.TodoSort)) {
+        if ($cb) { $cb.Add_SelectionChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } }) }
+    }
     $u.TodoFilterAll.Add_Click({ Set-TodoFilter 'All' })
     $u.TodoFilterToday.Add_Click({ Set-TodoFilter 'Today' })
     $u.TodoFilterWeek.Add_Click({ Set-TodoFilter 'Week' })
@@ -2019,12 +2374,60 @@ function Initialize-Todo {
             if ($t) { if ($t.kind -eq 'Bake') { Show-Page 'Bake'; Load-Bake $t } else { Save-Task $t } }
         })
     $u.TodoNand.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.binding) { Open-Binding $t } })
-    $u.TodoArchive.Add_Click({ $t = Get-SelectedTodo; if ($t -and $t.done) { Set-TaskArchived $t $true; Update-Todo; Update-Overview } })
-    $u.TodoUnarchive.Add_Click({ $t = Get-SelectedTodo; if ($t) { Set-TaskArchived $t $false; Update-Todo; Update-Overview } })
+    if ($u.TodoSetInProgress) {
+        $u.TodoSetInProgress.Add_Click({
+                $sel = @(Get-SelectedTodos)
+                if ($sel.Count -gt 0) {
+                    foreach ($t in $sel) { Set-WbTaskStatus $t 'InProgress' }
+                    Save-State; Update-Todo; Update-Overview
+                }
+            })
+    }
+    if ($u.TodoSetNotStarted) {
+        $u.TodoSetNotStarted.Add_Click({
+                $sel = @(Get-SelectedTodos)
+                if ($sel.Count -gt 0) {
+                    foreach ($t in $sel) { Set-WbTaskStatus $t 'NotStarted' }
+                    Save-State; Update-Todo; Update-Overview
+                }
+            })
+    }
+    if ($u.TodoSelectAllDone) {
+        $u.TodoSelectAllDone.Add_Click({
+                $script:UpdatingGrid = $true
+                try {
+                    foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
+                        $g.UnselectAll()
+                        foreach ($row in @($g.Items)) {
+                            if ($row -and $row.Done) { [void]$g.SelectedItems.Add($row) }
+                        }
+                    }
+                } finally { $script:UpdatingGrid = $false }
+                Update-TodoActions
+            })
+    }
+    $u.TodoArchive.Add_Click({
+            $sel = @(Get-SelectedTodos | Where-Object { $_.done })
+            if ($sel.Count -gt 0) {
+                foreach ($t in $sel) { Set-TaskArchived $t $true }
+                Update-Todo; Update-Overview
+            }
+        })
+    $u.TodoUnarchive.Add_Click({
+            $sel = @(Get-SelectedTodos)
+            if ($sel.Count -gt 0) {
+                foreach ($t in $sel) { Set-TaskArchived $t $false }
+                Update-Todo; Update-Overview
+            }
+        })
     $u.TodoDelete.Add_Click({
-            $t = Get-SelectedTodo
-            if ($t -and [System.Windows.MessageBox]::Show($script:Window, "删除待办「$($t.title)」？", '个人工作台', 'YesNo', 'Question') -eq 'Yes') {
-                $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $t.id })
+            $sel = @(Get-SelectedTodos)
+            if ($sel.Count -eq 0) { return }
+            $prompt = $(if ($sel.Count -eq 1) { "删除待办「$($sel[0].title)」？" } else { "删除选中的 $($sel.Count) 项待办？" })
+            if ([System.Windows.MessageBox]::Show($script:Window, $prompt, '个人工作台', 'YesNo', 'Question') -eq 'Yes') {
+                $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+                foreach ($t in $sel) { [void]$ids.Add([string]$t.id) }
+                $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
                 Save-State; Update-Todo; Update-Overview
             }
         })
@@ -2032,7 +2435,14 @@ function Initialize-Todo {
         $g.Add_SelectionChanged({
                 param($s, $e)
                 if ($script:UpdatingGrid) { return }
-                if ($s.SelectedItem) { foreach ($other in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) { if ($other -ne $s) { $other.SelectedItem = $null } } }
+                if ($s.SelectedItems.Count -gt 0) {
+                    $script:UpdatingGrid = $true
+                    try {
+                        foreach ($other in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
+                            if ($other -ne $s) { $other.UnselectAll() }
+                        }
+                    } finally { $script:UpdatingGrid = $false }
+                }
                 Update-TodoActions
             })
     }
@@ -2120,7 +2530,9 @@ try {
     if ($missing.Count -gt 0) { throw ('XAML 缺少控件：' + ($missing -join '、')) }
     Initialize-ShellAndOverview
     Write-Diag 'phase: shell'
-    Apply-Theme (Get-SavedTheme)
+    $prefs = Get-SavedPreferences
+    Apply-Theme $prefs.Theme
+    Set-SidebarCollapsed $prefs.SidebarCollapsed
     Write-Diag 'phase: ui'
 
     $wa = [System.Windows.SystemParameters]::WorkArea

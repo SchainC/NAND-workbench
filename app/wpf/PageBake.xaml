@@ -9,15 +9,15 @@
     </ResourceDictionary>
   </Grid.Resources>
               <Grid.RowDefinitions>
-                <RowDefinition Height="60"/>
-                <RowDefinition Height="42"/>
+                <RowDefinition Height="38"/>
+                <RowDefinition Height="38"/>
                 <RowDefinition Height="*"/>
               </Grid.RowDefinitions>
-              <StackPanel Grid.Row="0">
-                <TextBlock Text="Bake 取样" Style="{StaticResource Text.H1}"/>
-                <TextBlock Text="按累计条件换算，或按预设和固定时长生成取样提醒" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
-              </StackPanel>
-              <Border Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top" Padding="2" CornerRadius="8"
+              <Grid Grid.Row="0">
+                <TextBlock Text="Bake 取样" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
+                           ToolTip="按累计条件换算，或按预设和固定时长生成取样提醒"/>
+              </Grid>
+              <Border Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Center" Padding="2" CornerRadius="8" Margin="0,0,0,4"
                       Background="{DynamicResource Brush.SurfaceSubtle}">
                 <StackPanel Orientation="Horizontal">
                   <RadioButton x:Name="BakeTabStage" GroupName="BakeMode" Style="{StaticResource Button.Tab}" Content="累计条件换算（阿伦尼乌斯）" IsChecked="True"/>

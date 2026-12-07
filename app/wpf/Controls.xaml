@@ -90,7 +90,7 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
   </Style>
   <Style x:Key="Text.H1" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
-    <Setter Property="FontSize" Value="24"/>
+    <Setter Property="FontSize" Value="19"/>
     <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.H2" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
@@ -102,8 +102,8 @@
     <Setter Property="FontWeight" Value="Medium"/>
   </Style>
   <Style x:Key="Text.Kpi" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
-    <Setter Property="FontSize" Value="29"/>
-    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="FontSize" Value="24"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
   </Style>
   <Style x:Key="Text.Metric" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
     <Setter Property="FontSize" Value="18"/>
@@ -361,20 +361,30 @@
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type RadioButton}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderThickness="1" SnapsToDevicePixels="True">
-            <Grid Margin="9,0,8,0">
+            <Grid x:Name="InnerGrid" Margin="9,0,8,0">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="32"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="IconCol" Width="32"/>
+                <ColumnDefinition x:Name="TextCol" Width="*"/>
               </Grid.ColumnDefinitions>
               <Border x:Name="IconTile" Width="23" Height="23" CornerRadius="6" Background="{DynamicResource Brush.SurfaceSubtle}"
                       HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                 <TextBlock x:Name="Icon" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
-              <ContentPresenter Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+              <ContentPresenter x:Name="ContentHost" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
             </Grid>
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="HorizontalContentAlignment" Value="Center">
+              <Setter TargetName="InnerGrid" Property="Margin" Value="0"/>
+              <Setter TargetName="IconCol" Property="Width" Value="*"/>
+              <Setter TargetName="TextCol" Property="Width" Value="0"/>
+              <Setter TargetName="IconTile" Property="HorizontalAlignment" Value="Center"/>
+              <Setter TargetName="ContentHost" Property="Grid.Column" Value="0"/>
+              <Setter TargetName="ContentHost" Property="HorizontalAlignment" Value="Right"/>
+              <Setter TargetName="ContentHost" Property="VerticalAlignment" Value="Top"/>
+              <Setter TargetName="ContentHost" Property="Margin" Value="0,2,2,0"/>
+            </Trigger>
             <Trigger Property="Tag" Value="Overview">
               <Setter TargetName="Icon" Property="Text" Value="&#xE80F;"/>
               <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>

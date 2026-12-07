@@ -9,22 +9,20 @@
     </ResourceDictionary>
   </Grid.Resources>
               <Grid.RowDefinitions>
-                <RowDefinition Height="56"/>
+                <RowDefinition Height="38"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="0.8*" MinHeight="140"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="2*"/>
               </Grid.RowDefinitions>
-              <Grid Grid.Row="0">
+              <Grid Grid.Row="0" Margin="0,0,0,4">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                  <TextBlock Text="NAND 计时" Style="{StaticResource Text.H1}"/>
-                  <TextBlock Text="查看阶段进度与 ETA；文件读取和计时在后台并行计算" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <TextBlock Grid.Column="0" Text="NAND 计时" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
+                           ToolTip="查看阶段进度与 ETA；文件读取和计时在后台并行计算"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                   <Button x:Name="NandChoose" Content="选择 session…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
                   <Button x:Name="NandResume" Content="追加续跑段…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
                   <Button x:Name="NandRecalc" Content="计算" Style="{StaticResource Button.Primary}" MinWidth="100"/>
@@ -167,11 +165,11 @@
                           <DataGridTextColumn Header="#" Width="32" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
                           <DataGridTextColumn Header="阶段" Width="2*" Binding="{Binding Stage}" ElementStyle="{StaticResource DataGrid.Text}"/>
                           <DataGridTextColumn Header="类型" Width="52" Binding="{Binding Kind}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                          <DataGridTextColumn Header="完成 / 目标" Width="100" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTextColumn Header="观测起止" Width="150" Binding="{Binding ObservedRange}" ElementStyle="{StaticResource DataGrid.Text}"/>
-                          <DataGridTextColumn Header="已观测" Width="92" Binding="{Binding Observed}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTextColumn Header="剩余" Width="92" Binding="{Binding Remaining}" ElementStyle="{StaticResource DataGrid.Number}"/>
-                          <DataGridTemplateColumn Header="状态" Width="82">
+                          <DataGridTextColumn Header="完成 / 目标" Width="94" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTextColumn Header="观测起止" Width="142" Binding="{Binding ObservedRange}" ElementStyle="{StaticResource DataGrid.Text}"/>
+                          <DataGridTextColumn Header="已观测" Width="90" Binding="{Binding Observed}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTextColumn Header="剩余" Width="90" Binding="{Binding Remaining}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTemplateColumn Header="状态" Width="74">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" Margin="8,0"
@@ -179,7 +177,7 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTemplateColumn Header="预计(分)" Width="82">
+                          <DataGridTemplateColumn Header="预计(分)" Width="74">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBox Text="{Binding EstimateText, Mode=OneWay}" IsReadOnly="{Binding EstimateReadOnly}"
