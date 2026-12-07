@@ -126,30 +126,50 @@ try {
     $script:ExitCount = 0
     Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id }
     Assert-True ($global:WbNotify.TrayIcon -and $global:WbNotify.TrayIcon.Visible) 'NotifyIcon 已创建并可见'
-    Assert-True ($global:WbNotify.TrayMenu.Items.Count -eq 5) '托盘菜单包含打开、检查、静音、分隔符与退出'
     Assert-True ($null -eq $global:WbNotify.TrayIcon.ContextMenuStrip) '禁用 NotifyIcon 自动菜单定位'
-    $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $cursorPoint = [System.Drawing.Point]::new($workArea.Right - 20, $workArea.Bottom - 20)
-    [System.Windows.Forms.Cursor]::Position = $cursorPoint
-    $mouseArgs = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, $cursorPoint.X, $cursorPoint.Y, 0)
-    $onMouseUp = $global:WbNotify.TrayIcon.GetType().GetMethod('OnMouseUp', [System.Reflection.BindingFlags]'Instance,NonPublic')
-    [void]$onMouseUp.Invoke($global:WbNotify.TrayIcon, @($mouseArgs))
-    Pump-Wpf 120
-    $trayMenu = $global:WbNotify.TrayMenu
-    $nearCursor = $trayMenu.Left -le ($cursorPoint.X + 2) -and $trayMenu.Right -ge ($cursorPoint.X - 2) -and $trayMenu.Top -le ($cursorPoint.Y + 2) -and $trayMenu.Bottom -ge ($cursorPoint.Y - 2)
-    Assert-True ($trayMenu.Visible -and $nearCursor) '托盘右键菜单贴近实际鼠标位置' "cursor=$cursorPoint menu=$($trayMenu.Bounds)"
-    $trayMenu.Close()
-    Pump-Wpf 50
+    $previousCursor = [System.Windows.Forms.Cursor]::Position
+    try {
+        $previousDpi = [WbNotifyNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
+        try {
+            $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $point = [System.Drawing.Point]::new($area.Left + 200, $area.Top + 400)
+            [System.Windows.Forms.Cursor]::Position = $point
+            $onMouseUp = $global:WbNotify.TrayIcon.GetType().GetMethod('OnMouseUp', [System.Reflection.BindingFlags]'Instance,NonPublic')
+            [void]$onMouseUp.Invoke($global:WbNotify.TrayIcon, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, 0, 0, 0)))
+            $bounds = $global:WbNotify.TrayMenu.Bounds
+            Assert-True ($bounds.X -eq $point.X -and $bounds.Bottom -eq $point.Y) '托盘菜单位于右键位置右上方' "cursor=$point menu=$bounds"
+            Assert-True ($global:WbNotify.TrayMenu.Region -and -not $global:WbNotify.TrayMenu.Region.IsVisible(0, 0) -and $global:WbNotify.TrayMenu.Region.IsVisible(10, 10)) '托盘菜单圆角裁剪生效'
+        } finally {
+            if ($previousDpi -ne [IntPtr]::Zero) { [void][WbNotifyNative]::SetThreadDpiAwarenessContext($previousDpi) }
+        }
+    } finally {
+        $global:WbNotify.TrayMenu.Close()
+        [System.Windows.Forms.Cursor]::Position = $previousCursor
+    }
+    $overflowProbe = ${function:global:Get-WbTrayOverflowWindow}
+    try {
+        ${function:global:Get-WbTrayOverflowWindow} = { [IntPtr]::Zero }
+        $global:WbNotify.TrayMenu.Show([System.Drawing.Point]::new(100, 100))
+        Pump-Wpf 80
+        $global:WbNotify.TrayOverflowSeen = $true
+        $global:WbNotify.TrayCloseTimer.Start()
+        Pump-Wpf 250
+        Assert-True (-not $global:WbNotify.TrayMenu.Visible) '托盘溢出面板隐藏后自动关闭菜单'
+    } finally {
+        ${function:global:Get-WbTrayOverflowWindow} = $overflowProbe
+        $global:WbNotify.TrayMenu.Close()
+        Pump-Wpf 50
+    }
     $main.Hide()
-    $trayMenu.Items[0].PerformClick()
+    Invoke-WbTrayCommand 1
     Pump-Wpf 100
     Assert-True ($main.IsVisible) '打开个人工作台菜单恢复主窗口'
-    $trayMenu.Items[1].PerformClick()
+    Invoke-WbTrayCommand 2
     Assert-True ($script:ScanCount -eq 1) '立即检查日志菜单触发手动扫描'
     $muteBefore = [bool]$state.settings.notifyMuted
-    $trayMenu.Items[2].PerformClick()
+    Invoke-WbTrayCommand 3
     Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq 1) '静音提醒菜单切换并保存设置'
-    $trayMenu.Items[4].PerformClick()
+    Invoke-WbTrayCommand 4
     Assert-True ($script:ExitCount -eq 1) '退出菜单触发退出操作'
     $expectedStructSize = $(if ([IntPtr]::Size -eq 8) { 32 } else { 20 })
     $actualStructSize = [System.Runtime.InteropServices.Marshal]::SizeOf([System.Activator]::CreateInstance([WbNotifyFlashInfo]))

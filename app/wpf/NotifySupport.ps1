@@ -1,5 +1,6 @@
 ﻿function global:Initialize-WbNotifyNative {
     if ('WbNotifyNative' -as [type]) { return }
+    Add-Type -AssemblyName System.Drawing
     $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly((New-Object System.Reflection.AssemblyName('WbNotifyNativeAsm')), [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
     $mod = $asm.DefineDynamicModule('WbNotifyNativeMod')
     $structAttrs = [System.Reflection.TypeAttributes]::Public -bor [System.Reflection.TypeAttributes]::SequentialLayout -bor [System.Reflection.TypeAttributes]::Sealed
@@ -30,6 +31,11 @@
     & $definePInvoke 'SetForegroundWindow' ([bool]) ([System.Type[]]@([IntPtr])) $auto
     & $definePInvoke 'ShowWindow' ([bool]) ([System.Type[]]@([IntPtr], [int])) $auto
     & $definePInvoke 'GetForegroundWindow' ([IntPtr]) ([System.Type[]]@()) $auto
+    & $definePInvoke 'FindWindowW' ([IntPtr]) ([System.Type[]]@([string], [string])) $unicode
+    & $definePInvoke 'IsWindowVisible' ([bool]) ([System.Type[]]@([IntPtr])) $auto
+    & $definePInvoke 'SetThreadDpiAwarenessContext' ([IntPtr]) ([System.Type[]]@([IntPtr])) $auto
+    & $definePInvoke 'GetPhysicalCursorPos' ([bool]) ([System.Type[]]@([System.Drawing.Point].MakeByRefType())) $auto
+    & $definePInvoke 'SetWindowPos' ([bool]) ([System.Type[]]@([IntPtr], [IntPtr], [int], [int], [int], [int], [uint32])) $auto
     [void]$native.CreateType()
 }
 
@@ -110,11 +116,40 @@ function global:Test-WbMainWindowForeground {
     return ($hwnd -ne [IntPtr]::Zero -and [WbNotifyNative]::GetForegroundWindow() -eq $hwnd)
 }
 
-function global:Sync-WbTrayMuteMenu {
+function global:Invoke-WbTrayCommand([uint32]$Command) {
     $ctx = $global:WbNotify
-    if ($ctx.MuteItem -and $ctx.State) {
-        $ctx.MuteItem.Checked = [bool]$ctx.State.settings.notifyMuted
+    switch ($Command) {
+        1 { Restore-WbMainWindow }
+        2 { if ($ctx.ScanAction) { & $ctx.ScanAction $true } }
+        3 {
+            $ctx.State.settings.notifyMuted = -not [bool]$ctx.State.settings.notifyMuted
+            if ($ctx.SaveAction) { & $ctx.SaveAction }
+        }
+        4 {
+            if ($ctx.ExitAction) { & $ctx.ExitAction }
+            else { Dispose-WbNotifications; if ($ctx.Window) { $ctx.Window.Close() } }
+        }
     }
+}
+
+function global:Get-WbTrayOverflowWindow {
+    foreach ($class in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow')) {
+        $hwnd = [WbNotifyNative]::FindWindowW($class, $null)
+        if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
+    }
+    return [IntPtr]::Zero
+}
+
+function global:Close-WbTrayMenuWithOverflow {
+    $ctx = $global:WbNotify
+    if (-not $ctx.TrayMenu -or -not $ctx.TrayMenu.Visible) {
+        if ($ctx.TrayCloseTimer) { $ctx.TrayCloseTimer.Stop() }
+        return
+    }
+    $overflow = Get-WbTrayOverflowWindow
+    $visible = ($overflow -ne [IntPtr]::Zero -and [WbNotifyNative]::IsWindowVisible($overflow))
+    if ($visible) { $ctx.TrayOverflowSeen = $true }
+    elseif ($ctx.TrayOverflowSeen) { $ctx.TrayMenu.Close() }
 }
 
 function global:Initialize-TrayIcon {
@@ -132,13 +167,27 @@ function global:Initialize-TrayIcon {
     $openItem.Font = [System.Drawing.Font]::new($openItem.Font, [System.Drawing.FontStyle]::Bold)
     $scanItem = New-Object System.Windows.Forms.ToolStripMenuItem('立即检查日志')
     $muteItem = New-Object System.Windows.Forms.ToolStripMenuItem('静音提醒')
-    $muteItem.CheckOnClick = $true
     $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem('退出')
     [void]$menu.Items.Add($openItem)
     [void]$menu.Items.Add($scanItem)
     [void]$menu.Items.Add($muteItem)
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     [void]$menu.Items.Add($exitItem)
+    $openItem.Add_Click({ Invoke-WbTrayCommand 1 })
+    $scanItem.Add_Click({ Invoke-WbTrayCommand 2 })
+    $muteItem.Add_Click({ Invoke-WbTrayCommand 3 })
+    $exitItem.Add_Click({ Invoke-WbTrayCommand 4 })
+    $closeTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $closeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $closeTimer.Add_Tick({ Close-WbTrayMenuWithOverflow })
+    $menu.Add_Opened({
+            $ctx = $global:WbNotify
+            $ctx.MuteItem.Checked = [bool]$ctx.State.settings.notifyMuted
+            $ctx.TrayOverflowSeen = $false
+            Close-WbTrayMenuWithOverflow
+            $ctx.TrayCloseTimer.Start()
+        })
+    $menu.Add_Closed({ $global:WbNotify.TrayCloseTimer.Stop() })
     $tray = New-Object System.Windows.Forms.NotifyIcon
     $tray.Icon = $icon
     $tray.Text = '个人工作台'
@@ -146,27 +195,45 @@ function global:Initialize-TrayIcon {
     $ctx.TrayOwnedIcon = $icon
     $ctx.TrayMenu = $menu
     $ctx.MuteItem = $muteItem
-    Sync-WbTrayMuteMenu
-
-    # 不交给 NotifyIcon 自动弹出，避免高缩放下菜单落到屏幕左上角。
+    $ctx.TrayCloseTimer = $closeTimer
     $tray.Add_MouseUp({
             param($sender, $eventArgs)
             if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
                 $trayMenu = $global:WbNotify.TrayMenu
                 if ($trayMenu -and -not $trayMenu.IsDisposed) {
-                    $trayMenu.Show([System.Windows.Forms.Cursor]::Position)
+                    # 获取鼠标坐标和显示菜单必须使用同一 DPI 上下文，避免多屏缩放造成偏移。
+                    $previousDpi = [IntPtr]::Zero
+                    try {
+                        try { $previousDpi = [WbNotifyNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) } catch [System.EntryPointNotFoundException] { }
+                        $point = [System.Drawing.Point]::new(0, 0)
+                        if (-not [WbNotifyNative]::GetPhysicalCursorPos([ref]$point)) { $point = [System.Windows.Forms.Cursor]::Position }
+                        $trayMenu.Show($point, [System.Windows.Forms.ToolStripDropDownDirection]::AboveRight)
+                        $area = [System.Windows.Forms.Screen]::FromPoint($point).WorkingArea
+                        $x = [Math]::Max($area.Left, [Math]::Min($point.X, $area.Right - $trayMenu.Width))
+                        $y = [Math]::Max($area.Top, [Math]::Min($point.Y - $trayMenu.Height, $area.Bottom - $trayMenu.Height))
+                        [void][WbNotifyNative]::SetWindowPos($trayMenu.Handle, [IntPtr]::Zero, $x, $y, 0, 0, 0x15)
+                        # 使用菜单本地坐标裁出圆角，尺寸随实际菜单布局变化。
+                        $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+                        try {
+                            $diameter = 16
+                            $width = $trayMenu.Width; $height = $trayMenu.Height
+                            $path.AddArc(0, 0, $diameter, $diameter, 180, 90)
+                            $path.AddArc($width - $diameter, 0, $diameter, $diameter, 270, 90)
+                            $path.AddArc($width - $diameter, $height - $diameter, $diameter, $diameter, 0, 90)
+                            $path.AddArc(0, $height - $diameter, $diameter, $diameter, 90, 90)
+                            $path.CloseFigure()
+                            $oldRegion = $trayMenu.Region
+                            $trayMenu.Region = [System.Drawing.Region]::new($path)
+                            if ($oldRegion) { $oldRegion.Dispose() }
+                        } finally { $path.Dispose() }
+                    } finally {
+                        if ($previousDpi -ne [IntPtr]::Zero) { [void][WbNotifyNative]::SetThreadDpiAwarenessContext($previousDpi) }
+                    }
+                    # WPF 消息循环中手动显示的 WinForms 菜单必须成为前台窗口，
+                    # 否则外部点击仍由 Explorer 接收，菜单无法自动取消。
+                    [void][WbNotifyNative]::SetForegroundWindow($trayMenu.Handle)
                 }
             }
-        })
-    $openItem.Add_Click({ Restore-WbMainWindow })
-    $scanItem.Add_Click({ if ($global:WbNotify.ScanAction) { & $global:WbNotify.ScanAction $true } })
-    $muteItem.Add_Click({
-            $global:WbNotify.State.settings.notifyMuted = [bool]$global:WbNotify.MuteItem.Checked
-            if ($global:WbNotify.SaveAction) { & $global:WbNotify.SaveAction }
-        })
-    $exitItem.Add_Click({
-            if ($global:WbNotify.ExitAction) { & $global:WbNotify.ExitAction }
-            else { Dispose-WbNotifications; if ($global:WbNotify.Window) { $global:WbNotify.Window.Close() } }
         })
     $tray.Add_DoubleClick({ Restore-WbMainWindow })
     $tray.Add_BalloonTipClicked({ Restore-WbMainWindow })
@@ -179,12 +246,14 @@ function global:Dispose-TrayIcon {
         try { $ctx.TrayIcon.Visible = $false } catch { }
         try { $ctx.TrayIcon.Dispose() } catch { }
     }
+    if ($ctx.TrayCloseTimer) { $ctx.TrayCloseTimer.Stop() }
     if ($ctx.TrayMenu) { try { $ctx.TrayMenu.Dispose() } catch { } }
     if ($ctx.TrayOwnedIcon) { try { $ctx.TrayOwnedIcon.Dispose() } catch { } }
     $ctx.TrayIcon = $null
-    $ctx.TrayMenu = $null
     $ctx.TrayOwnedIcon = $null
+    $ctx.TrayMenu = $null
     $ctx.MuteItem = $null
+    $ctx.TrayCloseTimer = $null
 }
 
 function global:Test-WindowsToastAvailable {
@@ -399,6 +468,7 @@ function global:Initialize-WbNotifySupport {
         Window = $Window; State = $State; StateDir = $StateDir; MutexSuffix = $MutexSuffix; IconPath = $IconPath
         Automated = $Automated; SaveAction = $SaveAction; ScanAction = $ScanAction; ExitAction = $ExitAction; LocateAction = $LocateAction
         TrayIcon = $null; TrayOwnedIcon = $null; TrayMenu = $null; MuteItem = $null
+        TrayCloseTimer = $null; TrayOverflowSeen = $false
         Popups = New-Object System.Collections.ArrayList; HwndSource = $null; HwndHook = $null; ActivateMessage = [uint32]0
         SessionEndingHandler = $null; LastFlashResult = $null; LastError = $null
     }

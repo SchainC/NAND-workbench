@@ -312,12 +312,14 @@ function Set-SidebarIconState([bool]$Collapsed, [bool]$Animate) {
 function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
     $script:SidebarCollapsed = $Collapsed
     $u = $script:Ui
-    if ($u.SidebarColumn) { $u.SidebarColumn.Width = [System.Windows.GridLength]::new($(if ($Collapsed) { 54 } else { 172 })) }
+    if ($u.SidebarColumn) { $u.SidebarColumn.Width = [System.Windows.GridLength]::new($(if ($Collapsed) { 0 } else { 172 })) }
     if ($u.SidebarNavPanel) {
         $u.SidebarNavPanel.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(6, 10, 6, 8) } else { [System.Windows.Thickness]::new(10, 12, 10, 8) })
+        $u.SidebarNavPanel.Visibility = $(if ($Collapsed) { 'Collapsed' } else { 'Visible' })
     }
     if ($u.SidebarFooterPanel) {
         $u.SidebarFooterPanel.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(6, 0, 6, 12) } else { [System.Windows.Thickness]::new(10, 0, 10, 12) })
+        $u.SidebarFooterPanel.Visibility = $(if ($Collapsed) { 'Collapsed' } else { 'Visible' })
     }
     if ($u.SidebarHeaderRow) {
         $u.SidebarHeaderRow.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(0, 0, 0, 6) } else { [System.Windows.Thickness]::new(8, 0, 0, 6) })
@@ -2548,7 +2550,6 @@ function Initialize-Settings {
             if ($script:UpdatingSettings) { return }
             $script:State.settings[[string]$s.Tag] = [bool]$s.IsChecked
             Save-State
-            if (Get-Command Sync-WbTrayMuteMenu -ErrorAction SilentlyContinue) { Sync-WbTrayMuteMenu }
         }
         $pair[1].Add_Checked($handler)
         $pair[1].Add_Unchecked($handler)
