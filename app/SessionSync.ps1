@@ -32,8 +32,7 @@ function Invoke-WbSyncScan {
     $changed = @{}; $parsed = @{}
     foreach ($f in $files) {
         try {
-            $fi = [System.IO.FileInfo]::new($f)
-            $sig = [string]$fi.Length + '|' + [string]$fi.LastWriteTimeUtc.Ticks
+            $sig = Get-WbFileSignature -Path $f -ProbeOpenHandle
         } catch { continue }
         $k = Get-WbPathKey $f
         if ($Cache.ContainsKey($k) -and $Cache[$k] -eq $sig) { continue }

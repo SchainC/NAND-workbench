@@ -214,13 +214,11 @@ function Invoke-WbRemoteMirror {
             foreach ($json in $jsonCandidates) { [void]$files.Add($json) }
             foreach ($file in $files) {
                 $relative = Get-WbRemoteRelativePath $sourceRoot $file
+                $signature = Get-WbFileSignature -Path $file -ProbeOpenHandle
                 $destination = Join-Path $sourceMirror $relative
-                $sourceInfo = [System.IO.FileInfo]::new($file)
-                $signature = [string]$sourceInfo.Length + '|' + [string]$sourceInfo.LastWriteTimeUtc.Ticks
                 $destinationSignature = $null
                 if ([System.IO.File]::Exists($destination)) {
-                    $destinationInfo = [System.IO.FileInfo]::new($destination)
-                    $destinationSignature = [string]$destinationInfo.Length + '|' + [string]$destinationInfo.LastWriteTimeUtc.Ticks
+                    $destinationSignature = Get-WbFileSignature -Path $destination
                 }
                 if ($destinationSignature -eq $signature) { $sourceResult.Skipped++; continue }
                 try {

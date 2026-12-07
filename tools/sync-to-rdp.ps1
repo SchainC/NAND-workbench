@@ -44,6 +44,34 @@ function Test-SyncTargetAvailable([string]$Target) {
     }
 }
 
+function Get-SyncFileSignature {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$ProbeOpenHandle
+    )
+    if ($ProbeOpenHandle) {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = $null
+        try {
+            $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+            $len = $fs.Length
+            if ($len -gt 0) {
+                [void]$fs.Seek(($len - 1), [System.IO.SeekOrigin]::Begin)
+                [void]$fs.ReadByte()
+            }
+            $fs.Dispose(); $fs = $null
+            $writeTicks = [System.IO.File]::GetLastWriteTimeUtc($Path).Ticks
+            return ([string]$len + '|' + [string]$writeTicks)
+        } catch [System.IO.IOException] {
+            # 若写入方短暂独占则回退目录属性，交由后续复制流程处理。
+        } finally {
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+    $fi = [System.IO.FileInfo]::new($Path)
+    return ([string]$fi.Length + '|' + [string]$fi.LastWriteTimeUtc.Ticks)
+}
+
 function Copy-SyncFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
@@ -171,12 +199,10 @@ function Invoke-SyncPass {
                 try {
                     $rel = Get-SyncRelativePath $srcFull $file
                     $dst = Join-Path $destBase $rel
-                    $si = [System.IO.FileInfo]::new($file)
-                    $sig = [string]$si.Length + '|' + [string]$si.LastWriteTimeUtc.Ticks
+                    $sig = Get-SyncFileSignature -Path $file -ProbeOpenHandle
                     $dstSig = $null
                     if ([System.IO.File]::Exists($dst)) {
-                        $di = [System.IO.FileInfo]::new($dst)
-                        $dstSig = [string]$di.Length + '|' + [string]$di.LastWriteTimeUtc.Ticks
+                        $dstSig = Get-SyncFileSignature -Path $dst
                     }
                     if ($dstSig -eq $sig) { $summary.Skipped++; continue }
                     Copy-SyncFileAtomic -SourcePath $file -DestinationPath $dst

@@ -254,6 +254,46 @@ try {
     Assert-True ($reloaded.settings.syncMinutes -eq 1440) 'syncMinutes 上界应夹取为 1440'
     Assert-True ($reloaded.settings.sessionSources.Count -eq 1 -and $reloaded.settings.sessionSources[0].name -eq 'T1') 'sessionSources 持久化往返正确'
     Assert-True ($reloaded.settings.syncSourceStatus -is [hashtable]) 'syncSourceStatus 保持为 hashtable'
+
+    # 12. 活动未关闭句柄（OpenHandle）真流长度探测：写入方保持打开并追加数据（包括不修改 mtime 的极端场景）。
+    $liveDir = Join-Path $run 'live_probe'
+    $liveFile = Join-Path $liveDir 'session_live.dat'
+    $liveDst = Join-Path $run 'live_probe_dst'
+    [void][System.IO.Directory]::CreateDirectory($liveDir)
+    Copy-Item -LiteralPath $fixtureSession -Destination $liveFile -Force
+    $frozenUtc = [datetime]::UtcNow.AddMinutes(-30)
+    [System.IO.File]::SetLastWriteTimeUtc($liveFile, $frozenUtc)
+
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots $liveDir -TargetRoot $liveDst -MaxDepth 3 -RecentDays 14 -RunOnce
+    Assert-True ($LASTEXITCODE -eq 0) '活动句柄初始同步应成功'
+    $liveDstFile = Join-Path $liveDst 'session_live.dat'
+    $lenBefore = ([System.IO.FileInfo]::new($liveDstFile)).Length
+
+    $liveCache = @{}
+    $liveState = New-WbState
+    $scan1 = Invoke-WbSyncScan -Root $liveDir -State $liveState -Now $now -Cache $liveCache
+    Assert-True ($scan1.Changed -eq 1) 'SessionSync 首次扫描应计入 1 个变化文件'
+
+    $liveWriter = [System.IO.FileStream]::new($liveFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    try {
+        [void]$liveWriter.Seek(0, [System.IO.SeekOrigin]::End)
+        $appendBytes = [System.Text.Encoding]::UTF8.GetBytes("`r`n<live-append>")
+        $liveWriter.Write($appendBytes, 0, $appendBytes.Length)
+        $liveWriter.Flush()
+
+        $sigProbe = Get-WbFileSignature -Path $liveFile -ProbeOpenHandle
+        Assert-True ($sigProbe.StartsWith(([string]($lenBefore + $appendBytes.Length) + '|'))) 'Get-WbFileSignature -ProbeOpenHandle 应读取到未关闭句柄的真实流长度'
+
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rdpScript -SourceRoots $liveDir -TargetRoot $liveDst -MaxDepth 3 -RecentDays 14 -RunOnce
+        Assert-True ($LASTEXITCODE -eq 0) '活动句柄追加后同步应成功'
+        $lenAfter = ([System.IO.FileInfo]::new($liveDstFile)).Length
+        Assert-True ($lenAfter -eq ($lenBefore + $appendBytes.Length)) 'sync-to-rdp.ps1 应通过句柄探测识别未关闭文件的新增长度并复制'
+
+        $scan2 = Invoke-WbSyncScan -Root $liveDir -State $liveState -Now $now -Cache $liveCache
+        Assert-True ($scan2.Changed -eq 1) 'SessionSync 在活动句柄追加后应刷新缓存并重新解析'
+    } finally {
+        $liveWriter.Dispose()
+    }
 } finally {
     $result = [pscustomobject]@{
         Passed = ($failures.Count -eq 0); Pass = $script:Pass; Fail = $script:Fail; Failures = @($failures.ToArray()); Run = $run

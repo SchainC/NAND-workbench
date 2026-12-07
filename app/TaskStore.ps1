@@ -359,3 +359,33 @@ function Get-WbDueReminders($State, [datetimeoffset]$Now) {
 function Register-WbShown($State, $Tasks, [datetimeoffset]$Now) {
     foreach ($t in @($Tasks)) { $State['shown'][[string]$t['id'] + '|' + [string]$t['due']] = $Now.ToString('o') }
 }
+
+# 生成用于增量比对的文件签名（长度|UTC 写入 ticks）。
+# 开启 ProbeOpenHandle 时会以只读共享打开句柄并读取末尾字节，避免写入方未关句柄时 NTFS 目录元数据滞后导致误判未变化。
+function Get-WbFileSignature {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$ProbeOpenHandle
+    )
+    if ($ProbeOpenHandle) {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = $null
+        try {
+            $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+            $len = $fs.Length
+            if ($len -gt 0) {
+                [void]$fs.Seek(($len - 1), [System.IO.SeekOrigin]::Begin)
+                [void]$fs.ReadByte()
+            }
+            $fs.Dispose(); $fs = $null
+            $writeTicks = [System.IO.File]::GetLastWriteTimeUtc($Path).Ticks
+            return ([string]$len + '|' + [string]$writeTicks)
+        } catch [System.IO.IOException] {
+            # 若目标被写入方独占锁定则回退目录元数据，交由后续读取/复制步骤统一报错。
+        } finally {
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+    $fi = [System.IO.FileInfo]::new($Path)
+    return ([string]$fi.Length + '|' + [string]$fi.LastWriteTimeUtc.Ticks)
+}
