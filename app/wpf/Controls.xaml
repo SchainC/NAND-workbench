@@ -243,6 +243,41 @@
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderBrush" Value="Transparent"/>
   </Style>
+  <Style x:Key="Button.SidebarToggle" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Ghost}">
+    <!-- WPF shows FocusVisualStyle for keyboard navigation, not for a mouse click. -->
+    <Setter Property="FocusVisualStyle">
+      <Setter.Value>
+        <Style TargetType="{x:Type Control}">
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="{x:Type Control}">
+                <Border BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
+                        CornerRadius="7" SnapsToDevicePixels="True" IsHitTestVisible="False"/>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </Setter.Value>
+    </Setter>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="PageButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
     <Setter Property="MinWidth" Value="92"/>
   </Style>
