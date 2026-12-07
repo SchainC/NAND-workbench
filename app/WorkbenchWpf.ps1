@@ -283,7 +283,33 @@ function Update-ThemeToggleAppearance {
     $btn.ToolTip = $(if ($script:Theme -eq 'Light') { '切换到深色主题' } else { '切换到浅色主题' })
 }
 
-function Set-SidebarCollapsed([bool]$Collapsed) {
+function Set-SidebarIconState([bool]$Collapsed, [bool]$Animate) {
+    $u = $script:Ui
+    $changes = @(
+        @{ Element = $u.SidebarToggleDivider; Property = [System.Windows.Media.TranslateTransform]::XProperty; Value = $(if ($Collapsed) { 5 } else { 0 }); Transform = $true },
+        @{ Element = $u.SidebarToggleChevron; Property = [System.Windows.Media.TranslateTransform]::XProperty; Value = $(if ($Collapsed) { -2 } else { 0 }); Transform = $true },
+        @{ Element = $u.SidebarToggleChevron; Property = [System.Windows.UIElement]::OpacityProperty; Value = $(if ($Collapsed) { 0 } else { 1 }); Transform = $false },
+        @{ Element = $u.SidebarToggleChevronCollapsed; Property = [System.Windows.Media.TranslateTransform]::XProperty; Value = $(if ($Collapsed) { 0 } else { 2 }); Transform = $true },
+        @{ Element = $u.SidebarToggleChevronCollapsed; Property = [System.Windows.UIElement]::OpacityProperty; Value = $(if ($Collapsed) { 1 } else { 0 }); Transform = $false }
+    )
+    foreach ($change in $changes) {
+        $element = $change.Element; $property = $change.Property; $value = [double]$change.Value
+        if ($null -eq $element) { continue }
+        $target = $(if ($change.Transform) { $element.RenderTransform } else { $element })
+        $target.BeginAnimation($property, $null)
+        if ($Animate) {
+            $ease = New-Object System.Windows.Media.Animation.CubicEase
+            $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+            $animation = New-Object System.Windows.Media.Animation.DoubleAnimation($value, [TimeSpan]::FromMilliseconds(140))
+            $animation.EasingFunction = $ease
+            $target.BeginAnimation($property, $animation)
+        } else {
+            $target.SetValue($property, $value)
+        }
+    }
+}
+
+function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
     $script:SidebarCollapsed = $Collapsed
     $u = $script:Ui
     if ($u.SidebarColumn) { $u.SidebarColumn.Width = [System.Windows.GridLength]::new($(if ($Collapsed) { 54 } else { 172 })) }
@@ -295,15 +321,13 @@ function Set-SidebarCollapsed([bool]$Collapsed) {
     }
     if ($u.SidebarHeaderRow) {
         $u.SidebarHeaderRow.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(0, 0, 0, 6) } else { [System.Windows.Thickness]::new(8, 0, 0, 6) })
+        $u.SidebarHeaderRow.Visibility = $(if ($Collapsed) { 'Collapsed' } else { 'Visible' })
     }
     $vis = $(if ($Collapsed) { 'Collapsed' } else { 'Visible' })
     if ($u.SidebarSectionLabel) { $u.SidebarSectionLabel.Visibility = $vis }
     if ($u.SidebarFooterCaption) { $u.SidebarFooterCaption.Visibility = $vis }
     if ($u.SidebarToggle) {
-        $u.SidebarToggle.HorizontalAlignment = $(if ($Collapsed) { 'Center' } else { 'Right' })
-        if ($u.SidebarToggleChevron) {
-            $u.SidebarToggleChevron.RenderTransform = [System.Windows.Media.RotateTransform]::new($(if ($Collapsed) { 180 } else { 0 }))
-        }
+        Set-SidebarIconState $Collapsed $Animate
         $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
         [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
     }
@@ -323,7 +347,7 @@ function Set-SidebarCollapsed([bool]$Collapsed) {
 }
 
 function Toggle-Sidebar {
-    Set-SidebarCollapsed (-not $script:SidebarCollapsed)
+    Set-SidebarCollapsed (-not $script:SidebarCollapsed) $true
     Save-ThemePreference
 }
 
@@ -2693,7 +2717,7 @@ function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 # ------------------------------ 主窗口接线 ------------------------------
 $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
-    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleChevron',
+    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
     'SidebarFooterPanel', 'SidebarFooterCaption',
     'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings',
     'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings',
