@@ -434,7 +434,14 @@ function Get-TaskStarVisual($Task) {
 function Get-TaskTagText($Task) {
     $tags = ConvertTo-WbTagList $Task.tags
     if ($tags.Count -eq 0) { return '' }
-    return ($tags -join ', ')
+    return ($tags -join ' · ')
+}
+function Test-WbTaskHasTag($Task, [string]$Tag) {
+    if ($null -eq $Task -or [string]::IsNullOrWhiteSpace($Tag)) { return $false }
+    foreach ($x in (ConvertTo-WbTagList $Task.tags)) {
+        if ([string]::Equals([string]$x, $Tag, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
 }
 function Get-TaskNotesVisual($Task) {
     $notes = [string]$Task.notes
@@ -521,6 +528,19 @@ function Set-TaskArchived($Task, [bool]$Archived) {
     if ($null -eq $Task) { return }
     $Task.archived = $Archived
     $Task.archivedAt = $(if ($Archived) { [datetimeoffset]::Now.ToString('o') } else { $null })
+    Save-State
+}
+function Set-TasksStatus($Tasks, [string]$Status) {
+    foreach ($t in @($Tasks)) { if ($null -ne $t) { Set-WbTaskStatus $t $Status } }
+    Save-State
+}
+function Set-TasksArchived($Tasks, [bool]$Archived) {
+    $nowIso = $(if ($Archived) { [datetimeoffset]::Now.ToString('o') } else { $null })
+    foreach ($t in @($Tasks)) {
+        if ($null -eq $t) { continue }
+        $t.archived = $Archived
+        $t.archivedAt = $nowIso
+    }
     Save-State
 }
 function Update-Overview {
@@ -611,7 +631,12 @@ function Update-TodoTagFilterOptions {
     $cb = $script:Ui.TodoTagFilter
     if (-not $cb) { return }
     $currentTag = Get-ComboSelectedTag $cb ''
-    $allTags = @(Get-WbAllTags $script:State $script:ShowArchive)
+    $rawTags = Get-WbAllTags $script:State $script:ShowArchive
+    $allTags = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($rawTags)) {
+        if ($x -is [System.Array]) { foreach ($y in $x) { if ($y) { [void]$allTags.Add([string]$y) } } }
+        elseif ($x) { [void]$allTags.Add([string]$x) }
+    }
     $script:UpdatingFilters = $true
     try {
         $cb.Items.Clear()
@@ -657,10 +682,7 @@ function Update-Todo {
     }
     $tagFilter = Get-ComboSelectedTag $script:Ui.TodoTagFilter ''
     if ($tagFilter) {
-        $list = @($list | Where-Object {
-                $tags = ConvertTo-WbTagList $_.tags
-                ($tags | Where-Object { $_.Equals($tagFilter, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-            })
+        $list = @($list | Where-Object { Test-WbTaskHasTag $_ $tagFilter })
     }
     $q = $script:Ui.TodoSearch.Text.Trim()
     if ($q) {
@@ -743,10 +765,13 @@ function Update-TodoActions {
     $canNand = ($n -eq 1 -and $null -ne $first -and $first.kind -eq 'NandEta' -and $null -ne $first.binding)
     $script:Ui.TodoNand.IsEnabled = $canNand
     $script:Ui.TodoNand.Visibility = $(if ($canNand) { 'Visible' } else { 'Collapsed' })
-    $allDone = ($n -gt 0 -and @($sel | Where-Object { -not $_.done }).Count -eq 0)
-    $script:Ui.TodoArchive.IsEnabled = ($allDone -and -not $script:ShowArchive)
+    $doneSel = @($sel | Where-Object { $_.done -and -not $_.archived })
+    $archSel = @($sel | Where-Object { $_.archived })
+    $script:Ui.TodoArchive.IsEnabled = ($doneSel.Count -gt 0 -and -not $script:ShowArchive)
+    $script:Ui.TodoArchive.Content = $(if ($doneSel.Count -gt 1) { "归档 ($($doneSel.Count))" } else { '归档' })
     $script:Ui.TodoArchive.Visibility = $(if (-not $script:ShowArchive) { 'Visible' } else { 'Collapsed' })
-    $script:Ui.TodoUnarchive.IsEnabled = ($n -gt 0 -and $script:ShowArchive)
+    $script:Ui.TodoUnarchive.IsEnabled = ($archSel.Count -gt 0 -and $script:ShowArchive)
+    $script:Ui.TodoUnarchive.Content = $(if ($archSel.Count -gt 1) { "取消归档 ($($archSel.Count))" } else { '取消归档' })
     $script:Ui.TodoUnarchive.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
     if ($script:Ui.TodoSetInProgress) {
         $script:Ui.TodoSetInProgress.IsEnabled = ($n -gt 0 -and -not $script:ShowArchive)
@@ -757,6 +782,7 @@ function Update-TodoActions {
         $script:Ui.TodoSetNotStarted.Visibility = $(if (-not $script:ShowArchive) { 'Visible' } else { 'Collapsed' })
     }
     $script:Ui.TodoDelete.IsEnabled = ($n -gt 0)
+    $script:Ui.TodoDelete.Content = $(if ($n -gt 1) { "删除 ($n)" } else { '删除' })
 }
 
 # ------------------------------ 表格交互 ------------------------------
@@ -781,7 +807,7 @@ function Add-GridDoubleClick($Grid) {
         })
 }
 function Add-GridContextMenu($Grid) {
-    # 右键先选中鼠标所在行，确保菜单作用于点击的那一条
+    # 右键先选中鼠标所在行；若该行已处于多选集合中则保留多选，避免右键破坏批量选择。
     $Grid.Add_PreviewMouseRightButtonDown({
             param($s, $e)
             try {
@@ -789,14 +815,33 @@ function Add-GridContextMenu($Grid) {
                 while ($node -and -not ($node -is [System.Windows.Controls.DataGridRow])) {
                     $node = [System.Windows.Media.VisualTreeHelper]::GetParent($node)
                 }
-                if ($node) { $node.IsSelected = $true; [void]$node.Focus() }
+                if ($node) {
+                    if (-not $node.IsSelected) {
+                        $s.SelectedItems.Clear()
+                        $node.IsSelected = $true
+                    }
+                    [void]$node.Focus()
+                }
             } catch { }
         })
+    $getGridTasks = {
+        param($g)
+        $list = New-Object System.Collections.Generic.List[object]
+        $seen = @{}
+        if ($g -and $g.SelectedItems) {
+            foreach ($row in @($g.SelectedItems)) {
+                if ($row -and $row.PSObject.Properties['Task'] -and $row.Task -and -not $seen.ContainsKey($row.Task.id)) {
+                    $seen[$row.Task.id] = $true
+                    [void]$list.Add($row.Task)
+                }
+            }
+        }
+        return ,($list.ToArray())
+    }
     $cm = New-Object System.Windows.Controls.ContextMenu
     $cm.Style = $script:Window.Resources['Menu.Base']
     $edit = New-Object System.Windows.Controls.MenuItem
     $edit.Header = '编辑'; $edit.Style = $script:Window.Resources['MenuItem.Base']
-    # 与上方「编辑」按钮一致：Bake 打开取样页，其余打开待办编辑对话框
     $edit.Add_Click({
             param($s, $e)
             $t = Get-SelectedTask $Grid
@@ -809,10 +854,44 @@ function Add-GridContextMenu($Grid) {
             $t = Get-SelectedTask $Grid
             if ($t -and $t.kind -eq 'NandEta' -and $t.binding) { Open-Binding $t }
         }.GetNewClosure())
+    $setNotStarted = New-Object System.Windows.Controls.MenuItem
+    $setNotStarted.Header = '设为未开始'; $setNotStarted.Style = $script:Window.Resources['MenuItem.Base']
+    $setNotStarted.Add_Click({
+            param($s, $e)
+            $tasks = & $getGridTasks $Grid
+            if ($tasks.Count -gt 0) { Set-TasksStatus $tasks 'NotStarted'; Update-Todo; Update-Overview }
+        }.GetNewClosure())
+    $setInProgress = New-Object System.Windows.Controls.MenuItem
+    $setInProgress.Header = '设为进行中'; $setInProgress.Style = $script:Window.Resources['MenuItem.Base']
+    $setInProgress.Add_Click({
+            param($s, $e)
+            $tasks = & $getGridTasks $Grid
+            if ($tasks.Count -gt 0) { Set-TasksStatus $tasks 'InProgress'; Update-Todo; Update-Overview }
+        }.GetNewClosure())
+    $setDone = New-Object System.Windows.Controls.MenuItem
+    $setDone.Header = '设为已完成'; $setDone.Style = $script:Window.Resources['MenuItem.Base']
+    $setDone.Add_Click({
+            param($s, $e)
+            $tasks = & $getGridTasks $Grid
+            if ($tasks.Count -gt 0) { Set-TasksStatus $tasks 'Done'; Update-Todo; Update-Overview }
+        }.GetNewClosure())
+    $archiveSel = New-Object System.Windows.Controls.MenuItem
+    $archiveSel.Header = '归档选中已完成项'; $archiveSel.Style = $script:Window.Resources['MenuItem.Base']
+    $archiveSel.Add_Click({
+            param($s, $e)
+            $tasks = @(& $getGridTasks $Grid | Where-Object { $_.done -and -not $_.archived })
+            if ($tasks.Count -gt 0) { Set-TasksArchived $tasks $true; Update-Todo; Update-Overview }
+        }.GetNewClosure())
     $cm.Add_Opened({
             param($s, $e)
-            $t = Get-SelectedTask $Grid
-            $view.IsEnabled = ($null -ne $t -and $t.kind -eq 'NandEta' -and $null -ne $t.binding)
+            $tasks = & $getGridTasks $Grid
+            $t = $(if ($tasks.Count -gt 0) { $tasks[0] } else { $null })
+            $edit.IsEnabled = ($tasks.Count -eq 1)
+            $view.IsEnabled = ($tasks.Count -eq 1 -and $null -ne $t -and $t.kind -eq 'NandEta' -and $null -ne $t.binding)
+            $setNotStarted.IsEnabled = ($tasks.Count -gt 0)
+            $setInProgress.IsEnabled = ($tasks.Count -gt 0)
+            $setDone.IsEnabled = ($tasks.Count -gt 0)
+            $archiveSel.IsEnabled = (@($tasks | Where-Object { $_.done -and -not $_.archived }).Count -gt 0)
         }.GetNewClosure())
     $toggle = New-Object System.Windows.Controls.MenuItem
     $toggle.Header = '完成 / 取消完成'; $toggle.Style = $script:Window.Resources['MenuItem.Base']
@@ -831,7 +910,9 @@ function Add-GridContextMenu($Grid) {
             $t = Get-SelectedTask $Grid
             if ($t) { Show-Page 'Todo'; Set-TodoFilter 'All'; Select-TodoRow $t }
         }.GetNewClosure())
-    [void]$cm.Items.Add($edit); [void]$cm.Items.Add($view); [void]$cm.Items.Add($toggle); [void]$cm.Items.Add($locate)
+    [void]$cm.Items.Add($edit); [void]$cm.Items.Add($view)
+    [void]$cm.Items.Add($setNotStarted); [void]$cm.Items.Add($setInProgress); [void]$cm.Items.Add($setDone); [void]$cm.Items.Add($archiveSel)
+    [void]$cm.Items.Add($toggle); [void]$cm.Items.Add($locate)
     $Grid.ContextMenu = $cm
 }
 
@@ -962,7 +1043,17 @@ function Show-TaskDialog($Task) {
     if ($tagSuggestions) {
         $tagSuggestions.Children.Clear()
         $chipStyle = $script:Window.Resources['Button.TagChip']
-        foreach ($sg in @(Get-WbAllTags $script:State $false | Select-Object -First 8)) {
+        $suggList = New-Object System.Collections.Generic.List[string]
+        $suggSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($presetTag in @('紧急', '重要', '机台', '客户', '实验', '复盘')) {
+            if ($suggSeen.Add($presetTag)) { [void]$suggList.Add($presetTag) }
+        }
+        $rawExistingTags = Get-WbAllTags $script:State $false
+        foreach ($x in @($rawExistingTags)) {
+            if ($x -is [System.Array]) { foreach ($y in $x) { if ($y -and $suggSeen.Add([string]$y)) { [void]$suggList.Add([string]$y) } } }
+            elseif ($x -and $suggSeen.Add([string]$x)) { [void]$suggList.Add([string]$x) }
+        }
+        foreach ($sg in ($suggList | Select-Object -First 12)) {
             $chip = New-Object System.Windows.Controls.Button
             $chip.Content = $sg
             if ($chipStyle) { $chip.Style = $chipStyle }
@@ -2487,7 +2578,7 @@ try {
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
     Write-Diag 'boot'
-    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
+    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
     Initialize-AppShellIdentity
     Initialize-AppIcon
     # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
@@ -2620,6 +2711,7 @@ try {
                 return
             }
             if ($env:WB_SMOKE) { Write-Diag 'Run-Smoke start'; Run-Smoke; Write-Diag 'Run-Smoke done' }
+            if ($env:WB_TODO_TEST) { Write-Diag 'Run-TodoFeatures start'; Run-TodoFeatures; Write-Diag 'Run-TodoFeatures done' }
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     try { Update-Reminders } catch { }

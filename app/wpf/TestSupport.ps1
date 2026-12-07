@@ -249,3 +249,234 @@ function Capture-Screens {
     }
     [System.IO.File]::WriteAllText((Join-Path $ScreenshotDir 'capture-manifest.json'), (ConvertTo-Json -InputObject @{ CapturedAt = [datetimeoffset]::Now.ToString('o'); Items = $manifest } -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
 }
+
+# ------------------------------ 待办新功能自动化（WB_TODO_TEST） ------------------------------
+# 在真实应用进程内驱动已接线的事件处理器，验证多选批量、状态流转、筛选与排序。
+
+$script:FtResults = New-Object System.Collections.Generic.List[object]
+function Add-FtCheck([string]$Name, [bool]$Pass, [string]$Detail = '') {
+    [void]$script:FtResults.Add(@{ Name = $Name; Pass = [bool]$Pass; Detail = [string]$Detail })
+}
+function Invoke-FtClick($Element) {
+    if ($null -eq $Element) { return }
+    if ($Element -is [System.Windows.Controls.MenuItem]) {
+        $Element.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.MenuItem]::ClickEvent)))
+        return
+    }
+    $Element.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+}
+function Get-FtTask([string]$Title) {
+    foreach ($t in @($script:State.tasks)) { if ([string]$t.title -ceq $Title) { return $t } }
+    return $null
+}
+function Get-FtRowByTitle($Grid, [string]$Title) {
+    foreach ($row in @($Grid.Items)) { if ($row.Task -and [string]$row.Task.title -ceq $Title) { return $row } }
+    return $null
+}
+function Select-FtRows([string[]]$Titles) {
+    foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
+        $g.SelectedItems.Clear()
+        foreach ($row in @($g.Items)) {
+            if ($row.Task -and ($Titles -contains [string]$row.Task.title)) { $g.SelectedItems.Add($row) }
+        }
+    }
+    Update-TodoActions
+}
+function Set-FtCombo($Combo, [string]$Tag) {
+    foreach ($i in @($Combo.Items)) { if ([string]$i.Tag -ceq $Tag) { $Combo.SelectedItem = $i; return $true } }
+    return $false
+}
+function Get-VisualDescendants($Element) {
+    $out = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Element) { return ,([object[]]@()) }
+    $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Element)
+    for ($i = 0; $i -lt $count; $i++) {
+        $c = [System.Windows.Media.VisualTreeHelper]::GetChild($Element, $i)
+        [void]$out.Add($c)
+        foreach ($d in (Get-VisualDescendants $c)) { [void]$out.Add($d) }
+    }
+    return ,([object[]]$out.ToArray())
+}
+function Invoke-FtSaveTask($Task, [hashtable]$Fields) {
+    # 用 DispatcherTimer 在模态对话框的消息循环里自动填表并点击确定。
+    # 注意：GetNewClosure 会新建模块作用域，闭包内不能用 $script:，需先捕获所需对象。
+    $owner = $script:Window
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(80)
+    $filled = $false
+    $timer.Add_Tick({
+            if ($filled) { return }
+            $dlg = $null
+            foreach ($w in @($owner.OwnedWindows)) { if ([string]$w.Title -in @('新建待办', '编辑待办')) { $dlg = $w; break } }
+            if (-not $dlg) { return }
+            $root = $dlg.Content
+            try {
+                $find = { param($n) [System.Windows.LogicalTreeHelper]::FindLogicalNode($root, $n) }.GetNewClosure()
+                if ($Fields.ContainsKey('Title')) { (& $find 'TaskTitleInput').Text = [string]$Fields.Title }
+                if ($Fields.ContainsKey('Priority')) {
+                    $star = & $find ('TaskStar' + [string]$Fields.Priority)
+                    if ($star) { Invoke-FtClick $star }
+                }
+                if ($Fields.ContainsKey('Status')) { $r = & $find ('TaskStatus' + [string]$Fields.Status); if ($r) { $r.IsChecked = $true } }
+                if ($Fields.ContainsKey('Tags')) { (& $find 'TaskTagsInput').Text = [string]$Fields.Tags }
+                if ($Fields.ContainsKey('Notes')) { (& $find 'TaskNotesInput').Text = [string]$Fields.Notes }
+                $filled = $true
+                Invoke-FtClick (& $find 'TaskOk')
+            } catch { Write-Diag ('FtSaveTask fill err: ' + $_.Exception.ToString()) }
+        }.GetNewClosure())
+    $timer.Start()
+    try { Save-Task $Task } finally { $timer.Stop() }
+}
+function Invoke-FtContextStatus($Grid, [string]$Header, [string[]]$Titles) {
+    Select-FtRows $Titles
+    $item = $null
+    foreach ($m in @($Grid.ContextMenu.Items)) { if ($m -is [System.Windows.Controls.MenuItem] -and [string]$m.Header -ceq $Header) { $item = $m; break } }
+    if ($item) { Invoke-FtClick $item }
+}
+
+function Run-TodoFeatures {
+    $script:FtResults = New-Object System.Collections.Generic.List[object]
+    try {
+        Show-Page 'Todo'
+        $testGrid = $script:Ui.TodoTestGrid
+        $personalGrid = $script:Ui.TodoPersonalGrid
+        $script:Ui.TodoSearch.Text = ''
+        $script:ShowArchive = $false
+        $script:TodoStatusFilter = 'All'
+        $script:TodoTagFilter = ''
+        $script:TodoSort = 'DueAsc'
+        Update-Todo
+
+        # 1. 行绑定：进度药丸 / 星级 / 标签
+        $p2row = Get-FtRowByTitle $personalGrid 'FT 进行中 五星'
+        Add-FtCheck '待办行显示进行中药丸' ($null -ne $p2row -and [string]$p2row.WorkStatusText -ceq '进行中') $(if ($p2row) { [string]$p2row.WorkStatusText } else { '缺行' })
+        Add-FtCheck '待办行显示五星' ($null -ne $p2row -and [string]$p2row.Stars -ceq '★★★★★') $(if ($p2row) { [string]$p2row.Stars } else { '缺行' })
+        Add-FtCheck '待办行显示标签文本' ($null -ne $p2row -and [string]$p2row.TagText -ceq '客户') $(if ($p2row) { [string]$p2row.TagText } else { '缺行' })
+        $t1row = Get-FtRowByTitle $testGrid 'FT NAND 测试'
+        Add-FtCheck '测试行显示未开始药丸' ($null -ne $t1row -and [string]$t1row.WorkStatusText -ceq '未开始') $(if ($t1row) { [string]$t1row.WorkStatusText } else { '缺行' })
+        Add-FtCheck '测试行显示四星' ($null -ne $t1row -and [string]$t1row.Stars -ceq '★★★★☆') $(if ($t1row) { [string]$t1row.Stars } else { '缺行' })
+        Add-FtCheck '测试行多标签用中点分隔' ($null -ne $t1row -and [string]$t1row.TagText -ceq '机台 · 客户') $(if ($t1row) { [string]$t1row.TagText } else { '缺行' })
+
+        # 2. 总览行绑定 + KPI 无箭头
+        Show-Page 'Overview'
+        $ovRow = Get-FtRowByTitle $script:Ui.OverviewGrid 'FT 进行中 五星'
+        Add-FtCheck '总览行显示进行中药丸与标签' ($null -ne $ovRow -and [string]$ovRow.WorkStatusText -ceq '进行中' -and [string]$ovRow.Stars -ceq '★★★★★' -and [string]$ovRow.TagText -ceq '客户')
+        $kpiArrow = 0
+        foreach ($card in @($script:Ui.KpiTodayCard, $script:Ui.KpiWeekCard, $script:Ui.KpiOverdueCard)) {
+            $kpiArrow += @(Get-VisualDescendants $card | Where-Object { $_ -is [System.Windows.Shapes.Path] }).Count
+        }
+        Add-FtCheck 'KPI 卡片无箭头 Path' ($kpiArrow -eq 0) "Path=$kpiArrow"
+        Show-Page 'Todo'
+        Update-Todo
+
+        # 3. 多选批量归档 / 取消归档
+        Select-FtRows @('FT 已完成 一星', 'FT 已完成 五星')
+        Add-FtCheck '多选后归档按钮计数' ([string]$script:Ui.TodoArchive.Content -ceq '归档 (2)' -and $script:Ui.TodoArchive.IsEnabled) ([string]$script:Ui.TodoArchive.Content)
+        Invoke-FtClick $script:Ui.TodoArchive
+        $a1 = Get-FtTask 'FT 已完成 一星'; $a2 = Get-FtTask 'FT 已完成 五星'
+        Add-FtCheck '批量归档两条例' ([bool]$a1.archived -and [bool]$a2.archived)
+        Add-FtCheck '归档后待办列表移除两行' ((Get-FtRowByTitle $personalGrid 'FT 已完成 一星') -eq $null -and (Get-FtRowByTitle $personalGrid 'FT 已完成 五星') -eq $null)
+        $script:ShowArchive = $true; Update-Todo
+        Select-FtRows @('FT 已完成 一星', 'FT 已完成 五星')
+        Add-FtCheck '归档视图显示取消归档计数' ([string]$script:Ui.TodoUnarchive.Content -ceq '取消归档 (2)' -and $script:Ui.TodoUnarchive.IsEnabled) ([string]$script:Ui.TodoUnarchive.Content)
+        Invoke-FtClick $script:Ui.TodoUnarchive
+        Add-FtCheck '批量取消归档两条例' (-not [bool]$a1.archived -and -not [bool]$a2.archived)
+        $script:ShowArchive = $false; Update-Todo
+
+        # 4. 全选已完成
+        foreach ($g in @($testGrid, $personalGrid)) { $g.SelectedItems.Clear() }
+        Invoke-FtClick $script:Ui.TodoSelectAllDone
+        $selAll = @(Get-SelectedTodos | Where-Object { $_.done -and -not $_.archived })
+        Add-FtCheck '全选已完成勾选两条已完成项' ($selAll.Count -eq 2) "选中 $($selAll.Count)"
+
+        # 5. 状态流转 + 药丸更新
+        Select-FtRows @('FT 未开始 三星')
+        Invoke-FtClick $script:Ui.TodoSetInProgress
+        $st1 = Get-FtTask 'FT 未开始 三星'
+        Add-FtCheck '设为进行中写入状态' ([string]$st1.status -ceq 'InProgress' -and -not $st1.done) ([string]$st1.status)
+        $st1row = Get-FtRowByTitle $personalGrid 'FT 未开始 三星'
+        Add-FtCheck '设为进行中更新药丸' ($null -ne $st1row -and [string]$st1row.WorkStatusText -ceq '进行中')
+        Select-FtRows @('FT 未开始 三星')
+        Invoke-FtClick $script:Ui.TodoSetNotStarted
+        $st1 = Get-FtTask 'FT 未开始 三星'
+        Add-FtCheck '设为未开始写回状态' ([string]$st1.status -ceq 'NotStarted') ([string]$st1.status)
+        Invoke-FtContextStatus $personalGrid '设为已完成' @('FT 未开始 三星')
+        $st1 = Get-FtTask 'FT 未开始 三星'
+        Add-FtCheck '右键设为已完成写入状态' ([string]$st1.status -ceq 'Done' -and [bool]$st1.done) ([string]$st1.status)
+
+        # 6. 状态筛选
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'InProgress')
+        $visibleInProgress = @($testGrid.Items) + @($personalGrid.Items)
+        $allInProgress = (@($visibleInProgress | Where-Object { [string]$_.Task.status -ne 'InProgress' }).Count -eq 0)
+        Add-FtCheck '进度筛选仅显示进行中' ($allInProgress -and @($visibleInProgress | Where-Object { [string]$_.Task.title -ceq 'FT 进行中 五星' }).Count -eq 1) ("行数 $($visibleInProgress.Count)")
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'Done')
+        $visibleDone = @($testGrid.Items) + @($personalGrid.Items)
+        Add-FtCheck '进度筛选“已完成”只含已完成' (@($visibleDone | Where-Object { [string]$_.Task.status -ne 'Done' }).Count -eq 0 -and @($visibleDone | Where-Object { [string]$_.Task.title -ceq 'FT 进行中 五星' }).Count -eq 0)
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'All')
+
+        # 7. 标签筛选（大小写不敏感的精确匹配）
+        [void](Set-FtCombo $script:Ui.TodoTagFilter '机台')
+        $visibleTag = @($testGrid.Items) + @($personalGrid.Items)
+        $tagOk = $true
+        foreach ($r in $visibleTag) { if (-not (Test-WbTaskHasTag $r.Task '机台')) { $tagOk = $false } }
+        Add-FtCheck '标签筛选只保留含该标签的项' ($tagOk -and ($visibleTag.Count -ge 2)) ("行数 $($visibleTag.Count)")
+        [void](Set-FtCombo $script:Ui.TodoTagFilter '')
+
+        # 8. 排序（两个网格各自校验，跨网格拼接顺序不代表全局排序）
+        [void](Set-FtCombo $script:Ui.TodoSort 'PriorityDesc')
+        $descOk = $true; $priDump = @()
+        foreach ($g in @($testGrid, $personalGrid)) {
+            $pri = @($g.Items | ForEach-Object { [int]$_.Task.priority })
+            $priDump += ($pri -join ',')
+            for ($i = 1; $i -lt $pri.Count; $i++) { if ($pri[$i] -gt $pri[$i - 1]) { $descOk = $false } }
+        }
+        Add-FtCheck '待办按星级降序' $descOk ($priDump -join ' / ')
+        [void](Set-FtCombo $script:Ui.TodoSort 'StatusOrder')
+        $statRank = @{ InProgress = 0; Done = 2 }
+        $statOk = $true; $statDump = @()
+        foreach ($g in @($testGrid, $personalGrid)) {
+            $stat = @($g.Items | ForEach-Object { [string]$_.Task.status })
+            $statDump += ($stat -join ',')
+            for ($i = 1; $i -lt $stat.Count; $i++) {
+                $r0 = $(if ($statRank.ContainsKey($stat[$i - 1])) { $statRank[$stat[$i - 1]] } else { 1 })
+                $r1 = $(if ($statRank.ContainsKey($stat[$i])) { $statRank[$stat[$i]] } else { 1 })
+                if ($r1 -lt $r0) { $statOk = $false }
+            }
+        }
+        Add-FtCheck '待办按进度排序（进行中在前）' $statOk ($statDump -join ' / ')
+        [void](Set-FtCombo $script:Ui.TodoSort 'DueAsc')
+
+        Show-Page 'Overview'
+        [void](Set-FtCombo $script:Ui.OverviewSort 'PriorityDesc')
+        $ovPri = @($script:Ui.OverviewGrid.Items | ForEach-Object { [int]$_.Task.priority })
+        $ovDescOk = $true
+        for ($i = 1; $i -lt $ovPri.Count; $i++) { if ($ovPri[$i] -gt $ovPri[$i - 1]) { $ovDescOk = $false } }
+        Add-FtCheck '总览按星级降序' $ovDescOk ("星级 $($ovPri -join ',')")
+        [void](Set-FtCombo $script:Ui.OverviewSort 'DueAsc')
+        Show-Page 'Todo'
+
+        # 9. 新建（五星 + 标签）经 Save-Task 持久化
+        Invoke-FtSaveTask $null @{ Title = 'FT 新建 五星 标签'; Priority = 5; Status = 'InProgress'; Tags = '紧急, 复盘'; Notes = '新建验证' }
+        $newTask = Get-FtTask 'FT 新建 五星 标签'
+        Add-FtCheck '新建任务写入五星' ($null -ne $newTask -and [int]$newTask.priority -eq 5) $(if ($newTask) { [string]$newTask.priority } else { '缺任务' })
+        Add-FtCheck '新建任务写入进行中状态' ($null -ne $newTask -and [string]$newTask.status -ceq 'InProgress') $(if ($newTask) { [string]$newTask.status } else { '缺任务' })
+        $newTags = $(if ($newTask) { (ConvertTo-WbTagList $newTask.tags) } else { @() })
+        Add-FtCheck '新建任务写入标签' ($newTags -contains '紧急' -and $newTags -contains '复盘') ($newTags -join '|')
+
+        # 10. 编辑任务：改星级/状态/标签
+        Invoke-FtSaveTask $newTask @{ Title = 'FT 新建 五星 标签'; Priority = 2; Status = 'NotStarted'; Tags = '客户' }
+        $editTask = Get-FtTask 'FT 新建 五星 标签'
+        $editTags = (ConvertTo-WbTagList $editTask.tags)
+        Add-FtCheck '编辑任务更新为二星未开始客户标签' ([int]$editTask.priority -eq 2 -and [string]$editTask.status -ceq 'NotStarted' -and $editTags.Count -eq 1 -and $editTags[0] -ceq '客户')
+    } catch {
+        Add-FtCheck 'Run-TodoFeatures 异常' $false $_.Exception.Message
+    }
+    try {
+        $out = Join-Path $script:StateDir 'todo-features.json'
+        $checks = $script:FtResults.ToArray()
+        $failed = 0
+        foreach ($c in $checks) { if (-not $c.Pass) { $failed++ } }
+        [System.IO.File]::WriteAllText($out, (ConvertTo-Json -InputObject @{ Checks = $checks; Failed = $failed } -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Diag ("Run-TodoFeatures wrote $out checks=$($checks.Count) failed=$failed")
+    } catch { try { Write-Diag ('Run-TodoFeatures write failed: ' + $_.Exception.Message) } catch { } }
+}
