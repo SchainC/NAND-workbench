@@ -1,0 +1,251 @@
+﻿# task-model-test.ps1：TaskStore 数据层（状态/星级/标签/排序）独立单元测试。
+# 用法：powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\wpf\task-model-test.ps1
+param([string]$Repo = '')
+
+$ErrorActionPreference = 'Stop'
+if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
+. (Join-Path $Repo 'app\TaskStore.ps1')
+
+$script:Pass = 0
+$script:Fail = 0
+$script:Failures = New-Object System.Collections.Generic.List[string]
+
+function Assert-True($Cond, [string]$Name) {
+    if ($Cond) { $script:Pass++ }
+    else { $script:Fail++; $script:Failures.Add("$Name：期望为真") }
+}
+
+function Assert-Eq($Expected, $Actual, [string]$Name) {
+    if ("$Expected" -ceq "$Actual") { $script:Pass++ }
+    else { $script:Fail++; $script:Failures.Add("$Name：期望 [$Expected] 实际 [$Actual]") }
+}
+
+function Assert-Seq($Expected, $Actual, [string]$Name) {
+    $e = (@($Expected) -join '|')
+    $a = (@($Actual) -join '|')
+    if ($e -ceq $a) { $script:Pass++ }
+    else { $script:Fail++; $script:Failures.Add("$Name：期望 [$e] 实际 [$a]") }
+}
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('wb-task-model-' + [guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($tmp)
+
+try {
+    # ---------- 1. 旧数据（schema 1，无 status/priority/tags）迁移 ----------
+    $legacy = @{
+        schemaVersion = 1
+        settings      = @{ logRoot = $null; planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null }
+        tasks         = @(
+            @{ id = 'done1'; due = '2025-01-01T00:00:00.0000000+00:00'; title = 'legacy done'; kind = 'Manual'; notes = ''; done = $true; completedAt = '2024-12-31T00:00:00.0000000+00:00'; archived = $true; archivedAt = '2025-01-01T00:00:00.0000000+00:00'; autoSync = $false; binding = $null; bake = $null; created = '2024-12-30T00:00:00.0000000+00:00'; lastAutoUpdate = $null },
+            @{ id = 'todo1'; due = '2025-01-02T00:00:00.0000000+00:00'; title = 'legacy todo'; kind = 'Manual'; notes = ''; done = $false; completedAt = $null; archived = $false; archivedAt = $null; autoSync = $false; binding = $null; bake = $null; created = '2024-12-30T00:00:00.0000000+00:00'; lastAutoUpdate = $null },
+            @{ id = 'stale1'; due = '2025-01-03T00:00:00.0000000+00:00'; title = 'done 与 status 不一致'; kind = 'Manual'; notes = ''; done = $true; completedAt = '2025-01-02T00:00:00.0000000+00:00'; archived = $false; archivedAt = $null; autoSync = $false; binding = $null; bake = $null; created = '2024-12-30T00:00:00.0000000+00:00'; lastAutoUpdate = $null; status = 'NotStarted'; priority = 0; tags = @() },
+            @{ id = 'revive1'; due = '2025-01-04T00:00:00.0000000+00:00'; title = 'status Done 未同步 done'; kind = 'Manual'; notes = ''; done = $false; completedAt = $null; archived = $false; archivedAt = $null; autoSync = $false; binding = $null; bake = $null; created = '2024-12-30T00:00:00.0000000+00:00'; lastAutoUpdate = $null; status = 'Done'; priority = 0; tags = @() }
+        )
+        shown         = @{}
+        lastSync      = $null
+        lastSyncOk    = $null
+        lastUpdated   = 0
+        syncMessages  = @()
+    }
+    $legacyDir = Join-Path $tmp 'legacy'
+    [void][System.IO.Directory]::CreateDirectory($legacyDir)
+    [System.IO.File]::WriteAllText((Join-Path $legacyDir 'state.json'), (ConvertTo-Json -InputObject $legacy -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    $loaded = Load-WbState $legacyDir
+    $st = $loaded.State
+    Assert-Eq 1 $st['schemaVersion'] '迁移后 schemaVersion 保持 1'
+    $td = Find-WbTask $st 'done1'
+    $tt = Find-WbTask $st 'todo1'
+    Assert-Eq 'Done' $td['status'] '旧数据 done=true 推导为 Done'
+    Assert-True ($td['done']) 'done=true 保持为真'
+    Assert-Eq 0 $td['priority'] '旧数据 priority 缺省为 0'
+    Assert-Eq 0 (@($td['tags']).Count) '旧数据 tags 缺省为空数组'
+    Assert-True ($td['tags'] -is [string[]]) '旧数据 tags 归一化为 string[]'
+    Assert-Eq 'NotStarted' $tt['status'] '旧数据 done=false 推导为 NotStarted'
+    Assert-True (-not $tt['done']) 'done=false 保持为假'
+    Assert-Eq 0 $tt['priority'] '旧数据第二条 priority 缺省为 0'
+    Assert-Eq 0 (@($tt['tags']).Count) '旧数据第二条 tags 缺省为空数组'
+
+    # 只有 done 被改动、status 未同步的旧/测试数据：以已完成为准，不回退成未完成。
+    $stale = Find-WbTask $st 'stale1'
+    Assert-Eq 'Done' $stale['status'] 'done=true 且 status=NotStarted 时状态收敛为 Done'
+    Assert-True ($stale['done']) '冲突数据保持 done=true'
+    # status 明确为 Done 但 done 未同步：以 status 为准。
+    $revive = Find-WbTask $st 'revive1'
+    Assert-Eq 'Done' $revive['status'] 'status=Done 保持不变'
+    Assert-True ($revive['done']) 'status=Done 时 done 同步为 true'
+
+    # 迁移幂等：再次归一化结果稳定。
+    $before = $td['status']
+    [void](Update-WbStateDefaults $st)
+    Assert-Eq $before $td['status'] '重复归一化 status 稳定'
+
+    # ---------- 2. New-WbTask 新参数 ----------
+    $now = [datetimeoffset]::Parse('2026-03-04T05:06:07+00:00')
+    $t = New-WbTask -Title 'T' -Due $now.AddDays(1) -Status 'InProgress' -Priority 3 -Tags @('工作', '工作', '重要;紧急', '  ') -Now $now
+    Assert-Eq 'InProgress' $t['status'] 'New-WbTask 自定义 status'
+    Assert-Eq 3 $t['priority'] 'New-WbTask 自定义 priority'
+    Assert-Seq @('工作', '重要', '紧急') $t['tags'] 'New-WbTask 标签去重与分隔符拆分'
+    Assert-True (-not $t['done']) 'InProgress 时 done 为假'
+    Assert-True ($null -eq $t['completedAt']) 'InProgress 时 completedAt 为空'
+
+    $doneTask = New-WbTask -Title 'D' -Due $now -Status 'Done' -Now $now
+    Assert-Eq 'Done' $doneTask['status'] 'New-WbTask Done 状态'
+    Assert-True ($doneTask['done']) 'Done 时 done 为真'
+    Assert-Eq $now.ToString('o') $doneTask['completedAt'] 'Done 时 completedAt 使用 Now'
+
+    $clampLow = New-WbTask -Title 'L' -Due $now -Priority -7 -Now $now
+    Assert-Eq 0 $clampLow['priority'] 'priority 下界夹取为 0'
+    $clampHigh = New-WbTask -Title 'H' -Due $now -Priority 9 -Now $now
+    Assert-Eq 5 $clampHigh['priority'] 'priority 上界夹取为 5'
+
+    $badStatus = New-WbTask -Title 'B' -Due $now -Status 'Bogus' -Now $now
+    Assert-Eq 'NotStarted' $badStatus['status'] '非法 status 回退为 NotStarted'
+
+    $defaults = New-WbTask -Title 'DEF' -Due $now -Now $now
+    Assert-Eq 'NotStarted' $defaults['status'] '默认 status 为 NotStarted'
+    Assert-Eq 0 $defaults['priority'] '默认 priority 为 0'
+    Assert-Seq @() $defaults['tags'] '默认 tags 为空'
+
+    $commaStr = New-WbTask -Title 'C' -Due $now -Tags '甲，乙; 丙 丁' -Now $now
+    Assert-Seq @('甲', '乙', '丙', '丁') $commaStr['tags'] '逗号字符串标签拆分'
+
+    # ---------- 3. Set-WbTaskStatus 三态流转 ----------
+    $task = New-WbTask -Title 'S' -Due $now -Now $now
+    $clock = [datetimeoffset]::Parse('2030-01-01T00:00:00+00:00')
+    Assert-True ($null -eq $task['completedAt']) '新任务 completedAt 为空'
+
+    Set-WbTaskStatus $task 'InProgress' $clock
+    Assert-Eq 'InProgress' $task['status'] '流转到 InProgress'
+    Assert-True (-not $task['done']) 'InProgress 同步 done=false'
+    Assert-True ($null -eq $task['completedAt']) 'InProgress 清空 completedAt'
+
+    Set-WbTaskStatus $task 'Done' $clock
+    Assert-Eq 'Done' $task['status'] '流转到 Done'
+    Assert-True ($task['done']) 'Done 同步 done=true'
+    Assert-Eq $clock.ToString('o') $task['completedAt'] 'Done 写入 completedAt'
+
+    Set-WbTaskStatus $task 'NotStarted' $clock
+    Assert-Eq 'NotStarted' $task['status'] '回退到 NotStarted'
+    Assert-True (-not $task['done']) 'NotStarted 同步 done=false'
+    Assert-True ($null -eq $task['completedAt']) 'NotStarted 清空 completedAt'
+
+    $threw = $false
+    try { Set-WbTaskStatus $task 'Bad' $clock } catch { $threw = $true; Assert-True ($_.Exception.Message -like '*无效的任务状态*') '非法状态抛出中文错误' }
+    Assert-True $threw '非法状态抛异常'
+
+    $nullTask = $null
+    Set-WbTaskStatus $nullTask 'Done' $clock
+    Assert-True ($null -eq $nullTask) '空任务安全返回'
+
+    # 标签函数直接返回数组（空数组不被压平）。
+    $emptyTags = ConvertFrom-WbTagsText ''
+    Assert-True ($emptyTags -is [string[]]) '空文本返回 string[]'
+    Assert-Eq 0 $emptyTags.Count '空文本标签数为 0'
+    $multi = ConvertFrom-WbTagsText 'a, b，c；d  e,,a'
+    Assert-Seq @('a', 'b', 'c', 'd', 'e') $multi '文本标签拆分与去重'
+    $oneTag = ConvertFrom-WbTagsText 'solo'
+    Assert-True ($oneTag -is [string[]]) '单标签返回 string[]'
+    Assert-Eq 1 $oneTag.Count '单标签数量为 1'
+
+    # ---------- 4. Format-WbStars ----------
+    Assert-Eq '—' (Format-WbStars 0) '0 星显示破折号'
+    Assert-Eq '★☆☆☆☆' (Format-WbStars 1) '1 星'
+    Assert-Eq '★★☆☆☆' (Format-WbStars 2) '2 星'
+    Assert-Eq '★★★☆☆' (Format-WbStars 3) '3 星'
+    Assert-Eq '★★★★☆' (Format-WbStars 4) '4 星'
+    Assert-Eq '★★★★★' (Format-WbStars 5) '5 星'
+    Assert-Eq '—' (Format-WbStars -2) '负数夹取为 0'
+    Assert-Eq '★★★★★' (Format-WbStars 8) '超界夹取为 5'
+
+    # ---------- 5. Sort-WbTasks ----------
+    $base = [datetimeoffset]::Parse('2026-06-01T00:00:00+00:00')
+    $a = New-WbTask -Title 'A' -Due $base.AddHours(3) -Priority 1 -Status 'NotStarted' -Now $base
+    $b = New-WbTask -Title 'B' -Due $base.AddHours(1) -Priority 5 -Status 'InProgress' -Now $base
+    $c = New-WbTask -Title 'C' -Due $base.AddHours(2) -Priority 5 -Status 'Done' -Now $base
+    $d = New-WbTask -Title 'D' -Due $base.AddHours(0) -Priority 0 -Status 'NotStarted' -Now $base
+    $e = New-WbTask -Title 'E' -Due $base.AddHours(1) -Priority 3 -Status 'InProgress' -Now $base
+    $set = @($a, $b, $c, $d, $e)
+
+    $dueAsc = Sort-WbTasks $set 'DueAsc'
+    Assert-Seq @('D', 'B', 'E', 'C', 'A') ($dueAsc | ForEach-Object { $_.title }) 'DueAsc 到期升序+星级降序打破并列'
+    $dueDefault = Sort-WbTasks $set
+    Assert-Seq @('D', 'B', 'E', 'C', 'A') ($dueDefault | ForEach-Object { $_.title }) '默认排序等同 DueAsc'
+
+    $priDesc = Sort-WbTasks $set 'PriorityDesc'
+    Assert-Seq @('B', 'C', 'E', 'A', 'D') ($priDesc | ForEach-Object { $_.title }) 'PriorityDesc 星级降序+到期升序'
+
+    $priAsc = Sort-WbTasks $set 'PriorityAsc'
+    Assert-Seq @('A', 'E', 'B', 'C', 'D') ($priAsc | ForEach-Object { $_.title }) 'PriorityAsc 1..5 升序、未评级最后'
+
+    $statusOrder = Sort-WbTasks $set 'StatusOrder'
+    Assert-Seq @('B', 'E', 'A', 'D', 'C') ($statusOrder | ForEach-Object { $_.title }) 'StatusOrder 进行中->未开始->已完成'
+
+    $emptySort = Sort-WbTasks @() 'DueAsc'
+    Assert-True ($emptySort -is [object[]]) '空排序返回 object[]'
+    Assert-Eq 0 $emptySort.Count '空排序数量为 0'
+    $nullSort = Sort-WbTasks $null 'DueAsc'
+    Assert-Eq 0 $nullSort.Count '空引用排序数量为 0'
+    $singleSort = Sort-WbTasks @($a) 'DueAsc'
+    Assert-Eq 1 $singleSort.Count '单项排序数量为 1'
+    Assert-Eq 'A' $singleSort[0]['title'] '单项排序内容正确'
+
+    # ---------- 6. Get-WbAllTags ----------
+    $stTags = New-WbState
+    $stTags['tasks'] = @(
+        (New-WbTask -Title 'x' -Due $base -Tags @('Alpha', 'beta') -Now $base),
+        (New-WbTask -Title 'y' -Due $base -Tags @('alpha', 'Gamma') -Now $base)
+    )
+    $activeTags = Get-WbAllTags $stTags $false
+    Assert-Eq 3 $activeTags.Count '活跃标签去重后数量为 3'
+    Assert-True ($activeTags -ccontains 'Alpha') '保留首次出现的大小写 Alpha'
+    Assert-True (-not ($activeTags -ccontains 'alpha')) '大小写不敏感去重'
+    $stTags['tasks'][1]['archived'] = $true
+    $activeTags2 = Get-WbAllTags $stTags $false
+    Assert-Eq 2 $activeTags2.Count '归档任务标签被排除'
+    $allTags = Get-WbAllTags $stTags $true
+    Assert-Eq 3 $allTags.Count 'IncludeArchived 包含归档标签'
+
+    # ---------- 7. Save-WbState / Load-WbState JSON 往返 ----------
+    $rtDir = Join-Path $tmp 'roundtrip'
+    $rt = New-WbState
+    $rt['tasks'] = @(
+        (New-WbTask -Title 'zero' -Due $base -Tags @() -Priority 0 -Status 'NotStarted' -Now $base),
+        (New-WbTask -Title 'one' -Due $base -Tags @('solo') -Priority 5 -Status 'Done' -Now $base),
+        (New-WbTask -Title 'two' -Due $base -Tags @('a', 'b') -Priority 2 -Status 'InProgress' -Now $base)
+    )
+    $id0 = $rt['tasks'][0]['id']; $id1 = $rt['tasks'][1]['id']; $id2 = $rt['tasks'][2]['id']
+    Save-WbState $rtDir $rt
+    $rawJson = [System.IO.File]::ReadAllText((Join-Path $rtDir 'state.json'), [System.Text.Encoding]::UTF8)
+    Assert-True ($rawJson -match '"tags":\s*\[\s*\]') '零标签序列化为空数组'
+    Assert-True ($rawJson -match '"solo"') '单标签出现在 JSON 中'
+    Assert-True (-not ($rawJson -match '"tags":\s*"solo"')) '单标签未被压平为标量字符串'
+
+    $back = (Load-WbState $rtDir).State
+    $b0 = Find-WbTask $back $id0
+    $b1 = Find-WbTask $back $id1
+    $b2 = Find-WbTask $back $id2
+    Assert-Eq 0 (@($b0['tags']).Count) '往返后零标签仍为空数组'
+    Assert-Eq 0 $b0['priority'] '往返后 priority 保真(0)'
+    Assert-Eq 'NotStarted' $b0['status'] '往返后 status 保真(NotStarted)'
+    Assert-True (-not $b0['done']) '往返后 done 保真(false)'
+
+    Assert-Eq 1 (@($b1['tags']).Count) '往返后单标签数量为 1（未塌缩）'
+    Assert-True ($b1['tags'] -is [string[]]) '往返后单标签仍为 string[]'
+    Assert-Eq 'solo' $b1['tags'][0] '往返后单标签值正确'
+    Assert-Eq 5 $b1['priority'] '往返后 priority 保真(5)'
+    Assert-Eq 'Done' $b1['status'] '往返后 status 保真(Done)'
+    Assert-True ($b1['done']) '往返后 done 保真(true)'
+
+    Assert-Seq @('a', 'b') $b2['tags'] '往返后双标签保真'
+    Assert-Eq 2 $b2['priority'] '往返后 priority 保真(2)'
+    Assert-Eq 'InProgress' $b2['status'] '往返后 status 保真(InProgress)'
+    Assert-True (-not $b2['done']) '往返后 InProgress done=false'
+}
+finally {
+    if ([System.IO.Directory]::Exists($tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Output ("PASS={0} FAILED={1}" -f $script:Pass, $script:Fail)
+if ($script:Fail -gt 0) { $script:Failures | ForEach-Object { Write-Output ("  - " + $_) } }
+Write-Output ("FAILED={0}" -f $script:Fail)
+if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
