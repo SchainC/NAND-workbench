@@ -131,7 +131,7 @@ try {
     Assert-True ($global:WbNotify.TrayIcon -and $global:WbNotify.TrayIcon.Visible) 'NotifyIcon 已创建并可见'
     $trayMenu = $global:WbNotify.TrayMenu
     $itemIds = @($trayMenu.Items | Where-Object { $_.Kind -ne 'Separator' } | ForEach-Object { $_.Id })
-    Assert-True (($itemIds -join ',') -eq 'open,jump,scan,toggle-popup,toggle-flash,toggle-tray,toggle-mute,dirs,theme,exit') '托盘菜单包含打开、跳转、检查、四项开关、目录、主题与退出'
+    Assert-True (($itemIds -join ',') -eq 'open,jump,scan,toggle-popup,toggle-flash,toggle-tray,toggle-mute,dirs,theme,restart,exit') '托盘菜单包含重新启动与原有操作'
     Assert-True ($null -eq $global:WbNotify.TrayIcon.ContextMenuStrip) '禁用 NotifyIcon 自动菜单定位'
     $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $cursorPoint = [System.Drawing.Point]::new($workArea.Right - 20, $workArea.Bottom - 20)
@@ -179,6 +179,10 @@ try {
     Assert-True ($script:CurrentTheme -eq 'Dark') '外观主题二级菜单切换至深岩主题'
     $themeLight = $themeItem.SubItems | Where-Object { $_.Id -eq 'theme-light' } | Select-Object -First 1
     $themeLight.PerformClick()
+    $script:RestartCount = 0
+    $global:WbNotify.RestartAction = { $script:RestartCount++ }
+    (& $findItem 'restart').PerformClick()
+    Assert-True ($script:RestartCount -eq 1 -and $script:ExitCount -eq 0) '重新启动菜单触发专用重启操作'
     (& $findItem 'exit').PerformClick()
     Assert-True ($script:ExitCount -eq 1) '退出菜单触发退出操作'
 

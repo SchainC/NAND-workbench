@@ -28,6 +28,7 @@ $script:PagesLoaded = @{ Overview = $true }
 $script:PresetsLoaded = $false
 $script:Mutex = $null
 $script:ForceExit = $false
+$script:RestartRequested = $false
 $script:NotifyInitialized = $false
 $script:NotifyMutexSuffix = ''
 $script:IsAutomatedRun = [bool]($AutoCloseSeconds -gt 0 -or $ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST -or $env:WB_WPF_DIAG -or $env:WB_DISABLE_TRAY)
@@ -97,6 +98,8 @@ function Initialize-Notifications {
         . (Join-Path $script:WpfDir 'NotifySupport.ps1')
         $wbRoot = Split-Path -Parent $PSScriptRoot
         Initialize-WbNotifySupport -Window $script:Window -State $script:State -StateDir $script:StateDir -MutexSuffix $script:NotifyMutexSuffix -IconPath $script:AppIconPath -AppDir $wbRoot -Automated $script:IsAutomatedRun -SaveAction ${function:Save-State} -ScanAction ${function:Start-SyncScan} -ExitAction ${function:Request-WorkbenchExit} -LocateAction ${function:Show-BoundTodo} -NavigateAction ${function:Show-Page} -ThemeAction ${function:Set-ThemeAndRefresh} -GetThemeAction ${function:Get-CurrentThemeName} -SyncUiAction ${function:Sync-TraySettingsUi}
+        $global:WbNotify.RestartAction = ${function:Request-WorkbenchRestart}
+        $global:WbNotify.ConfirmCompletionAction = ${function:Confirm-NandCompletion}
         $script:NotifyInitialized = $true
         Write-Diag 'NotifySupport ready'
     } catch { Write-AppLog ('提醒模块初始化失败：' + $_.Exception.Message) }
@@ -106,8 +109,27 @@ function Request-WorkbenchExit {
     if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { Dispose-WbNotifications }
     if ($script:Window) { $script:Window.Close() }
 }
+function Request-WorkbenchRestart {
+    # 保存失败时留在当前窗口，避免丢失尚未持久化的修改。
+    Save-WbState $script:StateDir $script:State
+    $script:RestartRequested = $true
+    Request-WorkbenchExit
+}
+function Confirm-NandCompletion([string]$TaskId) {
+    $task = $script:State.tasks | Where-Object { $_.id -eq $TaskId } | Select-Object -First 1
+    if (-not $task -or $task.kind -ne 'NandEta' -or $task.done -or $task.archived) { return }
+    Set-WbTaskStatus $task 'Done'
+    Save-State
+    Update-Overview
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+}
 function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [string]$Status, [string]$LastEventTime) {
     if (-not $TaskId -or -not $LastEventTime) { return $false }
+    if ($Status -eq 'Done') {
+        foreach ($task in @($script:State.tasks)) {
+            if ($task.id -eq $TaskId -and -not $task.done) { $task.binding['completionDetectedAt'] = $LastEventTime }
+        }
+    }
     $key = "$TaskId|nand-done|$LastEventTime"
     if ($script:State.shown.ContainsKey($key)) { return $false }
     $script:State.shown[$key] = [datetimeoffset]::Now.ToString('o')
@@ -121,9 +143,6 @@ function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [s
     return $true
 }
 function Send-NandResultNotifications($Results) {
-    $foreground = [bool]$script:Window.IsActive
-    if (Get-Command Test-WbMainWindowForeground -ErrorAction SilentlyContinue) { $foreground = Test-WbMainWindowForeground }
-    if ($foreground) { return }
     $changed = $false
     foreach ($result in @($Results)) {
         $timing = $result.Timing
@@ -505,6 +524,9 @@ function Get-ComboSelectedTag($Combo, [string]$Default = '') {
     return $Default
 }
 function Get-TaskStatusVisual($Task) {
+    if ($Task.kind -eq 'NandEta' -and -not $Task.done -and -not $Task.archived -and (Get-WbTaskDue $Task) -le [datetimeoffset]::Now) {
+        return @{ Text = '逾期'; Bg = (Get-Brush 'Brush.RedSoft'); Fg = (Get-Brush 'Brush.Red') }
+    }
     $s = [string]$Task.status
     if (-not $s) { $s = $(if ($Task.done) { 'Done' } else { 'NotStarted' }) }
     switch ($s) {
@@ -1142,7 +1164,8 @@ function Add-GridContextMenu($Grid) {
     $archiveSel.Header = '归档选中已完成项'; $archiveSel.Style = $script:Window.Resources['MenuItem.Base']
     $archiveSel.Add_Click({
             param($s, $e)
-            $tasks = @(& $getGridTasks $Grid | Where-Object { $_.done -and -not $_.archived })
+            $tasks = & $getGridTasks $Grid
+            $tasks = @($tasks | Where-Object { $_.done -and -not $_.archived })
             if ($tasks.Count -gt 0) { Invoke-ArchiveTasksWithUndo $tasks }
         }.GetNewClosure())
     $delete = New-Object System.Windows.Controls.MenuItem
@@ -2090,7 +2113,9 @@ function New-EtaBinding($t) {
     return @{ die = [string]$t.Die; script = $scriptText; planPath = $t.Plan.Path; planHash = $t.Plan.Sha256; segments = $segs; lastEventTime = $t.LastEventTime.ToString('o'); eta = $null; pending = $null; pendingSession = $null }
 }
 function New-EtaTaskFromTiming($t, [string]$Title, [bool]$AutoSync, [string]$Notes) {
-    return New-WbTask -Title $Title -Due ([datetimeoffset]$t.Eta) -Kind 'NandEta' -Binding (New-EtaBinding $t) -AutoSync $AutoSync -Notes $Notes
+    $task = New-WbTask -Title $Title -Due ([datetimeoffset]$t.Eta) -Kind 'NandEta' -Binding (New-EtaBinding $t) -AutoSync $AutoSync -Notes $Notes -Status 'InProgress'
+    if ($t.Status -eq 'Done') { $task.binding['completionDetectedAt'] = $t.LastEventTime.ToString('o') }
+    return $task
 }
 function Save-NewEtaTasks($Tasks) {
     $previousTasks = $script:State.tasks
@@ -2107,6 +2132,7 @@ function Update-EtaTaskFromTiming($Task, $Timing) {
     $replacement = $Task.Clone()
     $replacement.due = ([datetimeoffset]$Timing.Eta).ToString('o')
     $replacement.binding = New-EtaBinding $Timing
+    if ($Timing.Status -eq 'Done') { $replacement.binding['completionDetectedAt'] = $Timing.LastEventTime.ToString('o') }
     $replacement.binding.eta = $replacement.due
     $replacement.lastAutoUpdate = [datetimeoffset]::Now.ToString('o')
     return $replacement
@@ -2419,7 +2445,7 @@ function Update-Settings {
     Set-GridItems $u.SettingsRootGrid @(Get-SettingsRootRows)
     Set-GridItems $u.SettingsSourceGrid @(Get-SettingsSourceRows)
     $sourceCount = @($script:State.settings.sessionSources).Count
-    $mirrorPath = $(if ($script:State.settings.logRoot) { Join-Path $script:State.settings.logRoot '_wb_remote' } else { '尚未设置本地日志目录' })
+    $mirrorPath = $(if ($script:State.settings.logRoot) { (Join-Path $script:State.settings.logRoot '_wb_remote') + '\<测试机IP或主机名>' } else { '尚未设置本地日志目录' })
     $u.SettingsSourceHint.Text = "共 $sourceCount 个来源；镜像位置：$mirrorPath。使用当前 Windows 登录身份或 cmdkey 预配置凭据，应用不保存密码。"
     $planRoot = [string]$script:State.settings.planRoot
     if ($planRoot -and [System.IO.Directory]::Exists($planRoot)) {
@@ -2698,6 +2724,7 @@ function Complete-SyncScan {
     }
     Save-State
     if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview }
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
     if ($script:Ui.PageSettings.Visibility -eq 'Visible') { Update-Settings }
 }
 
@@ -3257,11 +3284,19 @@ try {
 
 try {
     $script:UiTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:NandOverdueIds = ''
     $script:UiTimer.Interval = [TimeSpan]::FromSeconds(2)
     $script:UiTimer.Add_Tick({
             try {
                 if ($script:Sync.Busy -and $script:Sync.Async -and $script:Sync.Async.IsCompleted) { Complete-SyncScan }
                 Update-Reminders
+                # 到达 ETA 时刷新状态标签，不等待日志扫描或切换页面。
+                $overdueIds = (@($script:State.tasks | Where-Object { $_.kind -eq 'NandEta' -and -not $_.done -and -not $_.archived -and (Get-WbTaskDue $_) -le [datetimeoffset]::Now } | ForEach-Object { $_.id } | Sort-Object) -join ',')
+                if ($overdueIds -ne $script:NandOverdueIds) {
+                    $script:NandOverdueIds = $overdueIds
+                    Update-Overview
+                    if ($script:PagesLoaded['Todo']) { Update-Todo }
+                }
                 if ((([datetime]::Now - $script:LastRefresh).TotalSeconds -ge 60) -and $script:Ui.PageOverview.Visibility -eq 'Visible') {
                     $script:LastRefresh = [datetime]::Now; Update-Overview
                 }
@@ -3352,6 +3387,10 @@ try {
     $script:UiTimer.Stop(); $script:SyncTimer.Stop()
     foreach ($h in @($script:NativeIconHandles)) { try { if ('WbShellNative' -as [type]) { [void][WbShellNative]::DestroyIcon($h) } } catch { } }
     $script:NativeIconHandles = @()
+    if ($script:RestartRequested) {
+        # 主窗口关闭和单实例锁释放后再启动，沿用当前状态目录环境变量。
+        Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"')) -WorkingDirectory $PSScriptRoot
+    }
 } catch {
     Write-AppLog ('运行失败：' + $_.Exception.ToString())
     try { [void][System.Windows.MessageBox]::Show("工作台发生错误：`r`n$($_.Exception.Message)", '个人工作台', 'OK', 'Error') } catch { }

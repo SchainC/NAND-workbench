@@ -503,6 +503,9 @@ function global:Build-WbTrayMenuItems {
         (& $makeItem 'dirs' '打开目录' 'Submenu' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' $null $false $false $null $null $dirItems),
         (& $makeItem 'theme' '外观主题' 'Submenu' 'M12,4 V6 M12,18 V20 M4,12 H6 M18,12 H20 M6.3,6.3 L7.7,7.7 M16.3,16.3 L17.7,17.7 M17.7,6.3 L16.3,7.7 M7.7,16.3 L6.3,17.7 M12,8 A4,4 0 1 0 12,16 A4,4 0 1 0 12,8 Z' $null $false $false $null $null $themeItems),
         (& $makeItem 'sep-4' '' 'Separator' '' $null),
+        (& $makeItem 'restart' '重新启动' 'Action' 'M20,11 A8,8 0 1 0 18,17 M20,4 V11 H13' {
+                if ($global:WbNotify.RestartAction) { & $global:WbNotify.RestartAction }
+            }),
         (& $makeItem 'exit' '退出' 'Action' 'M12,3 V11 M7.05,5.05 A8,8 0 1 0 16.95,5.05' {
                 if ($global:WbNotify.ExitAction) { & $global:WbNotify.ExitAction }
                 else { Dispose-WbNotifications; if ($global:WbNotify.Window) { $global:WbNotify.Window.Close() } }
@@ -943,6 +946,7 @@ function global:Show-CompletionPopup {
     $open = {
         param($sender, $eventArgs)
         if ($eventArgs) { $eventArgs.Handled = $true }
+        if ($TaskId -and $Status -in @('Done', 'LikelyDone', 'Due') -and $global:WbNotify.ConfirmCompletionAction) { & $global:WbNotify.ConfirmCompletionAction $TaskId }
         Restore-WbMainWindow
         if ($TaskId -and $global:WbNotify.LocateAction) {
             foreach ($task in @($global:WbNotify.State.tasks)) {
@@ -953,7 +957,12 @@ function global:Show-CompletionPopup {
     }.GetNewClosure()
     $card.Add_MouseLeftButtonUp($open)
     $viewButton.Add_Click($open)
-    $dismissButton.Add_Click({ param($sender, $eventArgs) $eventArgs.Handled = $true; $popup.Close() }.GetNewClosure())
+    $dismissButton.Add_Click({
+            param($sender, $eventArgs)
+            $eventArgs.Handled = $true
+            if ($TaskId -and $Status -in @('Done', 'LikelyDone', 'Due') -and $global:WbNotify.ConfirmCompletionAction) { & $global:WbNotify.ConfirmCompletionAction $TaskId }
+            $popup.Close()
+        }.GetNewClosure())
     $popup.Add_Closed({
             for ($i = $global:WbNotify.Popups.Count - 1; $i -ge 0; $i--) {
                 if ($global:WbNotify.Popups[$i].Window -eq $popup) { $global:WbNotify.Popups.RemoveAt($i) }
