@@ -338,6 +338,19 @@ try {
     } finally {
         $liveWriter.Dispose()
     }
+
+    # 15. cmdkey 凭据通路：使用 .invalid 测试目标，写入后立即清理，不影响真实主机。
+    $cmdkeyArgs = @(Get-WbCmdkeyArguments -Target '10.0.0.10' -User 'wbuser')
+    Assert-True (($cmdkeyArgs -join ' ') -eq '/add:10.0.0.10 /user:wbuser /pass:') 'cmdkey 参数应为 目标/账号//pass: 提示'
+    Assert-True (-not (Set-WbRemoteCredential -Target '' -User 'wbuser').Ok) '缺少目标时凭据写入应失败'
+    $credWithPassword = Set-WbRemoteCredential -Target 'wb-credtest-a.invalid' -User 'wbuser-a' -Password 'wb-pass-a'
+    Assert-True ($credWithPassword.Ok) ('带密码凭据写入失败：' + $credWithPassword.Message)
+    $credEmpty = Set-WbRemoteCredential -Target 'wb-credtest-b.invalid' -User 'wbuser-b' -Password ''
+    Assert-True ($credEmpty.Ok) ('空密码凭据写入失败：' + $credEmpty.Message)
+    $credListed = (& cmdkey.exe '/list:wb-credtest-a.invalid' | Out-String)
+    Assert-True ($credListed -match 'wbuser-a') '凭据应出现在 Windows 凭据管理器'
+    [void](& cmdkey.exe '/delete:wb-credtest-a.invalid')
+    [void](& cmdkey.exe '/delete:wb-credtest-b.invalid')
 } finally {
     $result = [pscustomobject]@{
         Passed = ($failures.Count -eq 0); Pass = $script:Pass; Fail = $script:Fail; Failures = @($failures.ToArray()); Run = $run

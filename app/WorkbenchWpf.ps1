@@ -2269,12 +2269,16 @@ function Select-SettingsSourceRow($Row) {
     if ($null -eq $source) { return }
     $script:Ui.SettingsSourceName.Text = [string]$source.name
     $script:Ui.SettingsSourceUnc.Text = [string]$source.uncRoot
+    $script:Ui.SettingsSourceUser.Text = [string]$source.user
+    $script:Ui.SettingsSourcePassword.Password = ''
     $script:Ui.SettingsSourceEnabled.IsChecked = [bool]$source.enabled
     $script:Ui.SettingsSourceJson.IsChecked = [bool]$source.sameDirJson
 }
 function Clear-SettingsSourceEditor {
     $script:Ui.SettingsSourceName.Text = ''
     $script:Ui.SettingsSourceUnc.Text = ''
+    $script:Ui.SettingsSourceUser.Text = ''
+    $script:Ui.SettingsSourcePassword.Password = ''
     $script:Ui.SettingsSourceEnabled.IsChecked = $true
     $script:Ui.SettingsSourceJson.IsChecked = $true
     $script:Ui.SettingsSourceGrid.SelectedItem = $null
@@ -2288,6 +2292,10 @@ function Save-SettingsSource([switch]$CheckNow) {
     $source = $null
     if ($null -ne $selected) { $source = @($script:State.settings.sessionSources | Where-Object { $_.id -eq $selected.Id })[0] }
     if ($null -eq $source) {
+        # 未选中行时按名称+UNC 匹配已有来源，避免重复点击保存产生重复条目
+        $source = @($script:State.settings.sessionSources | Where-Object { [string]$_.name -eq $name -and [string]$_.uncRoot -eq $unc })[0]
+    }
+    if ($null -eq $source) {
         $source = @{ id = ('src_' + [guid]::NewGuid().ToString('N').Substring(0, 8)); name = $name; uncRoot = $unc; enabled = $true; sameDirJson = $true }
         $script:State.settings.sessionSources = @($script:State.settings.sessionSources) + @($source)
     } else {
@@ -2295,10 +2303,54 @@ function Save-SettingsSource([switch]$CheckNow) {
     }
     $source.enabled = [bool]$script:Ui.SettingsSourceEnabled.IsChecked
     $source.sameDirJson = [bool]$script:Ui.SettingsSourceJson.IsChecked
+    $source.user = $script:Ui.SettingsSourceUser.Text.Trim()
+    $script:Ui.SettingsSourcePassword.Password = ''
     $script:Sync.Cache = @{}
     Save-State
     Update-Settings
     if ($CheckNow) { Start-SyncScan $true }
+}
+# 「设置凭据并测试」：保存来源 → 写 Windows 凭据（cmdkey）→ 断旧会话 → 验证端口/共享/日志数量，全程结果写入下方提示。
+function Set-SettingsSourceCredential {
+    Ensure-ModuleLoaded @('SessionRemote')
+    $u = $script:Ui
+    [void](Save-SettingsSource)
+    $name = $u.SettingsSourceName.Text.Trim()
+    $unc = $u.SettingsSourceUnc.Text.Trim()
+    $source = @($script:State.settings.sessionSources | Where-Object { [string]$_.name -eq $name -and [string]$_.uncRoot -eq $unc })[0]
+    if ($null -eq $source) { return }
+    $hostName = Get-WbRemoteHostName ([string]$source.uncRoot)
+    $account = $u.SettingsSourceUser.Text.Trim()
+    $password = $u.SettingsSourcePassword.Password
+    $steps = New-Object System.Collections.ArrayList
+    if ($account) {
+        $cred = Set-WbRemoteCredential -Target $hostName -User $account -Password $password
+        if (-not $cred.Ok) {
+            $u.SettingsSourceHint.Text = "凭据写入失败（$hostName → $account）：$($cred.Message)"
+            Set-DynamicForeground $u.SettingsSourceHint 'Brush.Red'
+            return
+        }
+        $u.SettingsSourcePassword.Password = ''
+        [void]$steps.Add("凭据已写入 Windows：$hostName → $account$(if ($password) { '' } else { '（无密码）' })")
+        Clear-WbRemoteSession $hostName
+        [void]$steps.Add('已断开旧 SMB 会话')
+    } else {
+        [void]$steps.Add('未填写账号：使用当前 Windows 登录身份')
+    }
+    $test = Test-WbRemoteSource $source
+    if (-not $test.Ok) {
+        $u.SettingsSourceHint.Text = (($steps -join '；') + "；共享仍不可访问：$($test.Message)")
+        Set-DynamicForeground $u.SettingsSourceHint 'Brush.Orange'
+        return
+    }
+    $sessionCount = -1
+    try {
+        $root = [System.IO.Path]::GetFullPath([string]$source.uncRoot).TrimEnd('\')
+        $sessionCount = @([System.IO.Directory]::EnumerateFiles($root, 'session*.dat', [System.IO.SearchOption]::AllDirectories)).Count
+    } catch { }
+    $found = $(if ($sessionCount -ge 0) { "共享可访问，发现 $sessionCount 个 session*.dat" } else { '共享可访问' })
+    $u.SettingsSourceHint.Text = (($steps -join '；') + "；$found。可点「保存并立即检查」开始镜像同步。")
+    Set-DynamicForeground $u.SettingsSourceHint 'Brush.Green'
 }
 function Remove-SettingsSource {
     $selected = $script:Ui.SettingsSourceGrid.SelectedItem
@@ -2536,6 +2588,7 @@ function Initialize-Settings {
     $u.SettingsSourceCheck.Add_Click({ Save-SettingsSource -CheckNow })
     $u.SettingsSourceTest.Add_Click({ Save-SettingsSource -CheckNow })
     $u.SettingsSourceDelete.Add_Click({ Remove-SettingsSource })
+    $u.SettingsSourceCred.Add_Click({ Set-SettingsSourceCredential })
     $u.SettingsRdpHost.Add_TextChanged({ Update-SettingsRdpHint })
     $u.SettingsRdpSourceDir.Add_TextChanged({ Update-SettingsRdpHint })
     $u.SettingsRdpExport.Add_Click({ Export-SettingsRdpFile })
@@ -2802,6 +2855,7 @@ $script:UiNamesByPage = @{
         'SettingsSyncMinutes', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
+        'SettingsSourceUser', 'SettingsSourcePassword', 'SettingsSourceCred',
         'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpOnceCmd', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
     )
 }

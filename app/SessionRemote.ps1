@@ -91,6 +91,38 @@ function Test-WbRemoteSource($Source) {
     }
 }
 
+# cmdkey 凭据通路：密码经标准输入传入（/pass: 空值时 cmdkey 会交互索要密码），不出现在命令行参数里；空行即无密码。
+function Get-WbCmdkeyArguments([string]$Target, [string]$User) {
+    return @("/add:$Target", "/user:$User", '/pass:')
+}
+
+function Set-WbRemoteCredential {
+    param(
+        [string]$Target,
+        [string]$User,
+        [string]$Password = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Target) -or [string]::IsNullOrWhiteSpace($User)) {
+        return @{ Ok = $false; Code = -1; Message = '缺少凭据目标或账号' }
+    }
+    try {
+        $argList = @(Get-WbCmdkeyArguments -Target $Target.Trim() -User $User.Trim())
+        $output = ([string]$Password | & cmdkey.exe @argList 2>&1 | Out-String).Trim()
+        $code = $LASTEXITCODE
+    } catch {
+        return @{ Ok = $false; Code = -1; Message = $_.Exception.Message }
+    }
+    $ok = ($code -eq 0)
+    $message = $(if ($ok) { 'cmdkey 写入成功' } else { "cmdkey 失败（exit $code）：$output" })
+    return @{ Ok = $ok; Code = $code; Message = $message; Output = $output }
+}
+
+# 断开指定主机的现有 SMB 会话，让新写入的凭据在下次连接时生效；本来没有会话时报错属正常。
+function Clear-WbRemoteSession([string]$HostName) {
+    if ([string]::IsNullOrWhiteSpace($HostName)) { return }
+    try { [void](& net.exe use "\\$HostName" /delete /y 2>&1 | Out-String) } catch { }
+}
+
 function Get-WbRemoteRelativePath([string]$Root, [string]$FullPath) {
     $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     $fileFull = [System.IO.Path]::GetFullPath($FullPath)

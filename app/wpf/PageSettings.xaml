@@ -147,6 +147,22 @@
                         <TextBlock Grid.Column="2" Text="UNC 根目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
                         <TextBox x:Name="SettingsSourceUnc" Grid.Column="3" Style="{StaticResource TextBox.Base}"/>
                       </Grid>
+                      <Grid Margin="0,6,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="54"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="54"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="账号" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SettingsSourceUser" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"
+                                 ToolTip="连接测试机使用的 Windows 账号（可含域，如 计算机名\用户名）；留空表示使用当前登录身份"/>
+                        <TextBlock Grid.Column="2" Text="密码" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                        <PasswordBox x:Name="SettingsSourcePassword" Grid.Column="3" Style="{StaticResource PasswordBox.Base}" Margin="0,0,6,0"
+                                     ToolTip="密码只写入 Windows 凭据管理器（cmdkey），不保存到工作台状态；留空表示该账号无密码"/>
+                        <TextBlock Grid.Column="4" Text="密码留空 = 无密码" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+                      </Grid>
                       <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <CheckBox x:Name="SettingsSourceEnabled" Content="启用" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                         <CheckBox x:Name="SettingsSourceJson" Content="同时拉取同目录 JSON" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"/>
@@ -155,11 +171,13 @@
                         <Button x:Name="SettingsSourceNew" Content="新增" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
                         <Button x:Name="SettingsSourceSave" Content="保存来源" Style="{StaticResource Button.Primary}" Margin="0,0,6,0"/>
                         <Button x:Name="SettingsSourceDelete" Content="删除" Style="{StaticResource Button.Danger}" Margin="0,0,6,0"/>
+                        <Button x:Name="SettingsSourceCred" Content="设置凭据并测试" Style="{StaticResource Button.Base}" Margin="0,0,6,0"
+                                ToolTip="把账号密码写入 Windows 凭据管理器，断开旧会话后验证端口与共享读取，结果在下方提示"/>
                         <Button x:Name="SettingsSourceTest" Content="测试连接" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
                         <Button x:Name="SettingsSourceCheck" Content="保存并立即检查" Style="{StaticResource Button.Base}"/>
                       </StackPanel>
                       <TextBlock x:Name="SettingsSourceHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
-                                 Text="使用当前 Windows 登录身份或 cmdkey 预配置凭据；应用不保存密码。镜像写入统一日志目录下的 _wb_remote。"/>
+                                 Text="使用当前 Windows 登录身份，或填写账号后点「设置凭据并测试」写入 Windows 凭据管理器（密码留空表示无密码）；应用不保存密码。镜像写入统一日志目录下的 _wb_remote。"/>
                         </StackPanel>
                         <Separator Margin="0,12" Background="{DynamicResource Brush.Line}"/>
                         <StackPanel>

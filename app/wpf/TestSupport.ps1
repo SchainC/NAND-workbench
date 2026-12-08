@@ -33,6 +33,13 @@ function Run-Smoke {
             $script:Ui.SettingsSourceEnabled.IsChecked = $true
             $script:Ui.SettingsSourceJson.IsChecked = $true
             Save-SettingsSource
+            $script:Ui.SettingsSourceUser.Text = 'tester'
+            $script:Ui.SettingsSourcePassword.Password = 'smoke-secret-1'
+            [void](Save-SettingsSource)
+            $smokeStateText = ''
+            foreach ($stateFile in @(Get-ChildItem -LiteralPath $script:StateDir -Filter '*.json' -ErrorAction SilentlyContinue)) {
+                $smokeStateText += [System.IO.File]::ReadAllText($stateFile.FullName, [System.Text.Encoding]::UTF8)
+            }
             $script:Ui.SettingsSyncMinutes.Text = '5'
             Save-SettingsSyncMinutes
             $script:Ui.SettingsRdpHost.Text = '10.0.0.10'
@@ -73,6 +80,10 @@ function Run-Smoke {
                 RootAddVisible = $script:Ui.SettingsRootAdd.Visibility -eq 'Visible'
                 TestComputerColumnCounts = @($smokeColumnCounts)
                 TestComputers = @($smokeTestComputers)
+                CredButtonVisible = $script:Ui.SettingsSourceCred.Visibility -eq 'Visible'
+                UserPersisted = ([string]@($script:State.settings.sessionSources)[0].user -eq 'tester')
+                PasswordCleared = $script:Ui.SettingsSourcePassword.Password -eq ''
+                PasswordLeaked = $smokeStateText -match 'smoke-secret-1'
             }
         }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'archive') {
