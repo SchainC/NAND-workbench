@@ -5,9 +5,9 @@ function Get-WbRemoteErrorInfo($Exception) {
     $code = 0
     $current = $Exception
     while ($null -ne $current) {
-        if ($current -is [System.Runtime.InteropServices.COMException] -or $current -is [System.ComponentModel.Win32Exception]) {
-            if ($current.HResult -ne 0) { $code = $current.HResult -band 0xFFFF; break }
-        }
+        # .NET 文件 IO 错误（IOException 等）同样携带 0x8007xxxx 形式的 Win32 错误码，需一并识别；
+        # 方法调用包装异常（0x80131xxx）不是有效错误码，跳过继续向内查找。
+        if (($current.HResult -band 0x80070000) -eq 0x80070000) { $code = $current.HResult -band 0xFFFF; break }
         $current = $current.InnerException
     }
     if ($code -eq 0 -and $null -ne $Exception) { $code = $Exception.HResult -band 0xFFFF }
@@ -26,7 +26,12 @@ function Get-WbRemoteErrorInfo($Exception) {
         3 { $category = 'Path' }
         2 { $category = 'Path' }
     }
-    $message = $(if ($null -ne $Exception) { [string]$Exception.Message } else { '未知错误' })
+    $message = '未知错误'
+    $current = $Exception
+    while ($null -ne $current) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$current.Message)) { $message = [string]$current.Message }
+        $current = $current.InnerException
+    }
     return @{ Category = $category; Code = $code; Message = $message }
 }
 

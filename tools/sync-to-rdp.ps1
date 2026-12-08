@@ -167,6 +167,8 @@ function Invoke-SyncPass {
             $destBase = $targetFull
             if ($multi) {
                 $leaf = [System.IO.Path]::GetFileName($srcFull)
+                if (-not $leaf) { $leaf = ($srcFull -replace '[:\\/]', '') }
+                $leaf = ($leaf -replace '[<>:"/\\|?*]', '')
                 if (-not $leaf) { $leaf = 'root' }
                 $destBase = Join-Path $targetFull ("src_$($idx + 1)_$leaf")
             }
