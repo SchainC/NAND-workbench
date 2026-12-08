@@ -107,7 +107,7 @@ function Update-WbStateDefaults($State) {
     if ($State['syncMessages'] -isnot [System.Array]) { $State['syncMessages'] = @() }
     if ($null -eq $State['shown'] -or $State['shown'] -isnot [hashtable]) { $State['shown'] = @{} }
     foreach ($t in $State['tasks']) {
-        if ($t -isnot [hashtable] -or -not $t['id'] -or -not $t['due']) { throw '待办记录缺少 id 或 due' }
+        if ($t -isnot [hashtable] -or -not $t['id']) { throw '待办记录缺少 id' }
         foreach ($f in 'title', 'kind', 'notes', 'completedAt', 'created', 'lastAutoUpdate', 'autoSync', 'done', 'archived', 'archivedAt', 'binding', 'bake', 'status', 'priority', 'tags') {
             if (-not $t.ContainsKey($f)) { $t[$f] = $null }
         }
@@ -177,6 +177,21 @@ function Get-WbTaskDue($Task) {
     return [System.DateTimeOffset]::Parse([string]$Task['due'], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
 }
 
+# 临时 ETA 的待办不写截止时间：due 允许为空，读取前先判断，避免解析空值抛错。
+function Test-WbTaskHasDue($Task) {
+    if ($null -eq $Task) { return $false }
+    return -not [string]::IsNullOrWhiteSpace([string]$Task['due'])
+}
+function Get-WbTaskDueOrNull($Task) {
+    if (-not (Test-WbTaskHasDue $Task)) { return $null }
+    try { return Get-WbTaskDue $Task } catch { return $null }
+}
+
+function Test-WbProvisionalTask($Task) {
+    if ($null -eq $Task -or $null -eq $Task['binding']) { return $false }
+    return [string]$Task['binding']['etaKind'] -eq 'provisional'
+}
+
 function Find-WbTask($State, [string]$Id) {
     foreach ($t in @($State['tasks'])) { if ($t['id'] -eq $Id) { return $t } }
     return $null
@@ -185,7 +200,7 @@ function Find-WbTask($State, [string]$Id) {
 function New-WbTask {
     param(
         [Parameter(Mandatory)][string]$Title,
-        [Parameter(Mandatory)][datetimeoffset]$Due,
+        $Due = $null,
         [string]$Kind = 'Manual', [string]$Notes = '', $Binding = $null, $Bake = $null,
         [bool]$AutoSync = $false, [datetimeoffset]$Now = [System.DateTimeOffset]::Now,
         [string]$Status = 'NotStarted', [int]$Priority = 0, [string[]]$Tags = @()
@@ -195,8 +210,11 @@ function New-WbTask {
     if ($Kind -eq 'Bake') { $source = 'Bake 样品' }
     if ($Status -notin $script:WbTaskStatuses) { $Status = 'NotStarted' }
     if ($Priority -lt 0) { $Priority = 0 } elseif ($Priority -gt 5) { $Priority = 5 }
+    # due 允许为空：临时 ETA 的待办在数据补齐前不写截止时间。
+    $dueText = $null
+    if ($null -ne $Due) { $dueText = ([datetimeoffset]$Due).ToString('o') }
     return @{
-        id = [guid]::NewGuid().ToString('N'); title = $Title; due = $Due.ToString('o'); kind = $Kind; notes = $Notes
+        id = [guid]::NewGuid().ToString('N'); title = $Title; due = $dueText; kind = $Kind; notes = $Notes
         done = ($Status -eq 'Done'); completedAt = $(if ($Status -eq 'Done') { $Now.ToString('o') } else { $null })
         archived = $false; archivedAt = $null; created = $Now.ToString('o')
         binding = $Binding; bake = $Bake
@@ -337,6 +355,8 @@ function Get-WbQuickDue([string]$Preset, [datetime]$Day) {
 
 function Get-WbBucket($Task, [datetimeoffset]$Now) {
     if ($Task['done']) { return 'Done' }
+    # 临时 ETA 与没有截止时间的待办都不参与今日/本周/逾期分桶。
+    if ((Test-WbProvisionalTask $Task) -or -not (Test-WbTaskHasDue $Task)) { return 'Provisional' }
     $due = Get-WbTaskDue $Task
     if ($due -le $Now) { return 'Overdue' }
     if ($due.LocalDateTime.Date -eq $Now.LocalDateTime.Date) { return 'Today' }
@@ -345,10 +365,10 @@ function Get-WbBucket($Task, [datetimeoffset]$Now) {
     return 'Later'
 }
 
-# 输入元素为 @{ Due = <已解析的 DateTimeOffset>; Task = <任务> }，按 Due 升序返回任务数组，
-# 避免排序时对同一条任务再次解析 ISO 时间。
+# 输入元素为 @{ Due = <已解析的 DateTimeOffset> 或 $null; Task = <任务> }，按 Due 升序返回任务数组，
+# 避免排序时对同一条任务再次解析 ISO 时间；没有截止时间的排在最后。
 function Sort-WbTaskItemsByDue($Items) {
-    $ordered = @($Items | Sort-Object { $_.Due })
+    $ordered = @($Items | Sort-Object { $(if ($null -eq $_.Due) { [System.DateTimeOffset]::MaxValue } else { $_.Due }) })
     $result = [object[]]::new($ordered.Count)
     for ($i = 0; $i -lt $ordered.Count; $i++) { $result[$i] = $ordered[$i].Task }
     return $result
@@ -365,11 +385,13 @@ function Get-WbTaskViews($State, [datetimeoffset]$Now) {
     $countToday = 0
     foreach ($t in @($State['tasks'])) {
         if ($t['done'] -or $t['archived']) { continue }
-        # 每个任务只解析一次 due，分桶与排序都复用它。
-        $due = Get-WbTaskDue $t
+        # 每个任务只解析一次 due，分桶与排序都复用它；没有截止时间时保持 $null。
+        $due = Get-WbTaskDueOrNull $t
         [void]$all.Add($t)
         $item = @{ Due = $due; Task = $t }
         [void]$active.Add($item)
+        # 临时 ETA 与没有截止时间的待办不参与今日/本周/逾期统计。
+        if ((Test-WbProvisionalTask $t) -or $null -eq $due) { continue }
         if ($due -le $Now) {
             [void]$overdue.Add($item)
             if ($due -ge $w.Start) { [void]$week.Add($item) }
@@ -393,6 +415,8 @@ function Get-WbDueReminders($State, [datetimeoffset]$Now) {
     $due = @()
     foreach ($t in @($State['tasks'])) {
         if ($t['done']) { continue }
+        if (Test-WbProvisionalTask $t) { continue }
+        if (-not (Test-WbTaskHasDue $t)) { continue }
         if ((Get-WbTaskDue $t) -gt $Now) { continue }
         $key = [string]$t['id'] + '|' + [string]$t['due']
         if (-not $State['shown'].ContainsKey($key)) { $due += $t }

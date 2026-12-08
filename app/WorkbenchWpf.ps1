@@ -413,7 +413,17 @@ function Toggle-Maximize {
 }
 
 function Get-WeekdayCn($D) { return @('周日', '周一', '周二', '周三', '周四', '周五', '周六')[[int]$D.DayOfWeek] }
-function Get-DueText($Task) { return (Get-WbTaskDue $Task).LocalDateTime.ToString('MM-dd HH:mm') }
+# 临时 ETA 的待办没有截止时间：展示层统一显示「待数据补齐」，不出现任何时间。
+function Get-DueTextOrPending($Task) {
+    $due = Get-WbTaskDueOrNull $Task
+    if ($null -eq $due) { return '待数据补齐' }
+    return $due.LocalDateTime.ToString('MM-dd HH:mm')
+}
+function Get-DueSortKey($Task) {
+    $due = Get-WbTaskDueOrNull $Task
+    if ($null -eq $due) { return [System.DateTimeOffset]::MaxValue }
+    return $due
+}
 function Get-TodoCategory($Task) {
     if ($Task.kind -in @('NandEta', 'Bake')) { return 'Test' }
     return 'Personal'
@@ -423,12 +433,20 @@ function Get-StageStatusText([string]$S) {
     if ($map.ContainsKey($S)) { return $map[$S] }
     return $S
 }
+function Test-ProvisionalTiming($T) {
+    return [bool]($null -ne $T -and $T.Status -eq 'Partial' -and $null -ne $T.ProvisionalEta)
+}
 function Get-PlanStatusText($T) {
     switch ($T.Status) {
         'Done' { return "已完成：全部 $($T.Stages.Count) 个步骤均有记录且循环量达标（最后记录 $(Format-WbTime $T.LastEventTime -Seconds)）" }
         'LikelyDone' { return "疑似完成：全部步骤均已执行、循环量达标，仅最后一步没有完成标记（最后记录 $(Format-WbTime $T.LastEventTime -Seconds)）" }
         'Estimated' { return "预计结束 $(Format-WbTime $T.Eta)（从日志最后记录起还需 $(Format-WbDuration ($T.KnownSeconds + $T.ExternalWaitSeconds))）" }
-        'Partial' { return "暂不能估算整场结束时间：已知部分还需 $(Format-WbDuration $T.KnownSeconds)，另有未知项 $($T.Unknown -join '、')" }
+        'Partial' {
+            if (Test-ProvisionalTiming $T) {
+                return "暂不生成截止时间：缺少未知阶段 $($T.Unknown -join '、')；自动拉取补齐后自动写入并计入统计"
+            }
+            return "暂不能估算整场结束时间：已知部分还需 $(Format-WbDuration $T.KnownSeconds)，另有未知项 $($T.Unknown -join '、')"
+        }
         default { return "暂不能估算：未知项 $($T.Unknown -join '、')" }
     }
 }
@@ -524,7 +542,7 @@ function Get-ComboSelectedTag($Combo, [string]$Default = '') {
     return $Default
 }
 function Get-TaskStatusVisual($Task) {
-    if ($Task.kind -eq 'NandEta' -and -not $Task.done -and -not $Task.archived -and (Get-WbTaskDue $Task) -le [datetimeoffset]::Now) {
+    if ($Task.kind -eq 'NandEta' -and -not $Task.done -and -not $Task.archived -and (Get-DueSortKey $Task) -le [datetimeoffset]::Now) {
         return @{ Text = '逾期'; Bg = (Get-Brush 'Brush.RedSoft'); Fg = (Get-Brush 'Brush.Red') }
     }
     $s = [string]$Task.status
@@ -562,15 +580,17 @@ function Get-TaskNotesVisual($Task) {
     return @{ HasNotes = [bool]$has; Glyph = $(if ($has) { '✎' } else { '' }); ToolTip = $notes }
 }
 function Get-TaskDueVisual($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
-    $dueStr = Get-DueText $Task
+    $due = Get-WbTaskDueOrNull $Task
+    $dueStr = $(if ($null -eq $due) { '待数据补齐' } else { $due.LocalDateTime.ToString('MM-dd HH:mm') })
     if ($ShowArchive) {
-        return @{ DueState = ('已归档 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' }
+        return @{ DueState = $(if ($null -eq $due) { '已归档' } else { '已归档 · ' + $dueStr }); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' }
     }
     $b = Get-WbBucket $Task $Now
     switch ($b) {
-        'Done' { return @{ DueState = ('已完成 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' } }
+        'Done' { return @{ DueState = $(if ($null -eq $due) { '已完成' } else { '已完成 · ' + $dueStr }); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' } }
         'Overdue' { return @{ DueState = ('逾期 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Red'); DueWeight = 'Medium' } }
-        'Today' { return @{ DueState = ('今日 ' + (Get-WbTaskDue $Task).LocalDateTime.ToString('HH:mm')); StateBrush = (Get-Brush 'Brush.Accent'); DueWeight = 'Normal' } }
+        'Today' { return @{ DueState = ('今日 ' + $due.LocalDateTime.ToString('HH:mm')); StateBrush = (Get-Brush 'Brush.Accent'); DueWeight = 'Normal' } }
+        'Provisional' { return @{ DueState = '待数据补齐'; StateBrush = (Get-Brush 'Brush.Orange'); DueWeight = 'Normal' } }
         default { return @{ DueState = $dueStr; StateBrush = (Get-Brush 'Brush.Text'); DueWeight = 'Normal' } }
     }
 }
@@ -785,15 +805,18 @@ function Invoke-TaskCheckToggle($Task) {
 function New-OverviewRow($Task, [datetimeoffset]$Now) {
     $rowStyle = Get-TaskRowStyle $Task
     $isDone = $rowStyle.IsDone
+    $due = Get-WbTaskDueOrNull $Task
+    $dueText = $(if ($null -eq $due) { '待数据补齐' } else { $due.LocalDateTime.ToString('MM-dd HH:mm') })
     if ($isDone) {
-        $st = '已完成 · ' + (Get-DueText $Task)
+        $st = $(if ($null -eq $due) { '已完成' } else { '已完成 · ' + $dueText })
         $brush = Get-Brush 'Brush.Done'
         $weight = 'Normal'
     } else {
         $b = Get-WbBucket $Task $Now
-        if ($b -eq 'Overdue') { $st = '逾期 · ' + (Get-DueText $Task); $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
-        elseif ($b -eq 'Today') { $st = '今日 ' + (Get-WbTaskDue $Task).LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
-        else { $st = Get-DueText $Task; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
+        if ($b -eq 'Overdue') { $st = '逾期 · ' + $dueText; $brush = Get-Brush 'Brush.Red'; $weight = 'Medium' }
+        elseif ($b -eq 'Today') { $st = '今日 ' + $due.LocalDateTime.ToString('HH:mm'); $brush = Get-Brush 'Brush.Accent'; $weight = 'Normal' }
+        elseif ($b -eq 'Provisional') { $st = '待数据补齐'; $brush = Get-Brush 'Brush.Orange'; $weight = 'Normal' }
+        else { $st = $dueText; $brush = Get-Brush 'Brush.Text'; $weight = 'Normal' }
     }
     $kind = $(if ($Task.kind -eq 'Bake') { 'Bake' } elseif ($Task.kind -eq 'NandEta') { 'NAND' } else { '个人' })
     $sv = Get-TaskStatusVisual $Task
@@ -821,7 +844,7 @@ function Update-Overview {
     $activeSorted = Sort-WbTasks $v.Active $sortMode
     $todayDate = $now.LocalDateTime.Date
     $doneToday = @($script:State.tasks | Where-Object { $null -ne $_ -and -not $_.archived -and $_.done -and (Test-TaskCompletedToday $_ $todayDate) } |
-            Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-WbTaskDue $_ } })
+            Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-DueSortKey $_ } })
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($t in @($activeSorted)) {
         if ($null -eq $t) { continue }
@@ -836,26 +859,27 @@ function Update-Overview {
     $script:Ui.OverviewEmpty.Visibility = $(if ($priorityCount -gt 0) { 'Collapsed' } else { 'Visible' })
 
     $rows = New-Object System.Collections.Generic.List[object]
-    $tests = @($script:State.tasks | Where-Object { -not $_.done -and -not $_.archived -and (Get-TodoCategory $_) -eq 'Test' } | Sort-Object { Get-WbTaskDue $_ })
+    $tests = @($script:State.tasks | Where-Object { -not $_.done -and -not $_.archived -and (Get-TodoCategory $_) -eq 'Test' } | Sort-Object { Get-DueSortKey $_ })
     foreach ($t in $tests) {
         if ($t.kind -eq 'Bake' -or -not $t.binding) {
             $condition = $(if ($t.bake) { "$($t.bake.tempC)°C · $($t.bake.condition) · $($t.bake.label)" } else { [string]$t.source })
             $sync = [string]$t.source; $brush = Get-Brush 'Brush.TextMuted'
-            $rows.Add((New-Row @{ Kind = 'Bake'; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $condition; Sync = $sync; SyncBrush = $brush; Task = $t }))
+            $rows.Add((New-Row @{ Kind = 'Bake'; Title = [string]$t.title; Due = (Get-DueTextOrPending $t); Condition = $condition; Sync = $sync; SyncBrush = $brush; Task = $t }))
             continue
         }
         $b = $t.binding
         $pending = ''
         if ($b.pendingSession) { $pending = '发现新 session，待确认' }
         elseif ($b.pending -eq 'planChanged') { $pending = 'JSON 已变更，待确认' }
-        elseif ($b.pending -eq 'incomplete') { $pending = '新进度暂不能完整估算' }
+        elseif ($b.pending -eq 'needsConfirm') { $pending = '新 session 未通过校验，待确认' }
+        elseif ($b.pending -eq 'incomplete') { $pending = $(if ([string]$b.etaKind -eq 'provisional') { '临时 ETA · 缺少未知阶段' } else { '新进度暂不能完整估算' }) }
         elseif ($b.pending -eq 'missing') { $pending = '日志文件不存在' }
         $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' })
         $lastText = '—'
         if ($b.lastEventTime) { try { $lastText = Format-WbTimeShort ([datetime]::Parse([string]$b.lastEventTime)) } catch { } }
         $sync = (($syncText, $pending | Where-Object { $_ }) -join ' · ')
         $brush = $(if ($pending) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
-        $rows.Add((New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueText $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t }))
+        $rows.Add((New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueTextOrPending $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t }))
     }
     Set-GridItems $script:Ui.OverviewTestGrid $rows
     $testCount = $rows.Count
@@ -915,7 +939,7 @@ function Update-TodoTagFilterOptions {
 }
 function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Views) {
     if ($Filter -eq 'All') {
-        return @($State.tasks | Where-Object { $null -ne $_ -and -not $_.archived } | Sort-Object { Get-WbTaskDue $_ })
+        return @($State.tasks | Where-Object { $null -ne $_ -and -not $_.archived } | Sort-Object { Get-DueSortKey $_ })
     }
     $todayDate = $Now.LocalDateTime.Date
     $w = Get-WbWeekRange $Now
@@ -999,7 +1023,7 @@ function Update-Todo {
             WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
             Stars = $starV.Stars; StarBrush = $starV.Brush; StarToolTip = $starV.ToolTip
             TagText = $tagText
-            Due = (Get-DueText $t); DueState = $dueV.DueState; StateBrush = $dueV.StateBrush; DueWeight = $dueV.DueWeight
+            Due = (Get-DueTextOrPending $t); DueState = $dueV.DueState; StateBrush = $dueV.StateBrush; DueWeight = $dueV.DueWeight
             NotesGlyph = $noteV.Glyph; NotesToolTip = $noteV.ToolTip; HasNotes = $noteV.HasNotes
             Task = $t
         }
@@ -1304,12 +1328,22 @@ function Show-TaskDialog($Task) {
 
     $heading.Text = $(if ($isNew) { '新建待办' } else { '编辑待办' })
     $title.Text = $(if ($isNew) { '' } else { [string]$Task.title })
-    $dueValue = $(if ($isNew) { [datetime]::Today.AddHours(18) } else { (Get-WbTaskDue $Task).LocalDateTime })
-    $dp.SelectedDate = $dueValue.Date
-    $time.Text = $dueValue.ToString('HH:mm')
+    # 临时 ETA 的待办没有截止时间：日期与时间留空，用户填写即视为人工确认（转正）。
+    $existingDue = $(if ($isNew) { $null } else { Get-WbTaskDueOrNull $Task })
+    $hasDue = ($isNew -or $null -ne $existingDue)
+    if ($isNew) {
+        $dp.SelectedDate = [datetime]::Today; $time.Text = '18:00'
+    } elseif ($null -ne $existingDue) {
+        $dp.SelectedDate = $existingDue.LocalDateTime.Date; $time.Text = $existingDue.LocalDateTime.ToString('HH:mm')
+    } else {
+        $dp.SelectedDate = $null; $time.Text = ''
+    }
     $notes.Text = $(if ($isNew) { '' } else { [string]$Task.notes })
     $check.Visibility = $(if ($bound) { 'Visible' } else { 'Collapsed' })
     $hint.Visibility = $(if ($bound) { 'Visible' } else { 'Collapsed' })
+    if ($hint -and $bound -and -not $hasDue) {
+        $hint.Text = '当前为临时 ETA，尚未设置截止时间；填写日期与时间即视为人工确认，开始计入统计。'
+    }
     $check.IsChecked = $(if ($isNew) { $false } else { [bool]$Task.autoSync })
 
     $initStatus = $(if ($isNew) { 'NotStarted' } elseif ($Task.status) { [string]$Task.status } elseif ($Task.done) { 'Done' } else { 'NotStarted' })
@@ -1385,12 +1419,13 @@ function Show-TaskDialog($Task) {
             try {
                 $t = $title.Text.Trim()
                 if (-not $t) { throw '请填写标题。' }
-                $due = Get-DateTimeFromInputs $dp $time
+                $due = $null
+                if ($hasDue -or $null -ne $dp.SelectedDate -or $time.Text.Trim()) { $due = Get-DateTimeFromInputs $dp $time }
                 $selStatus = 'NotStarted'
                 if ($stDone -and $stDone.IsChecked) { $selStatus = 'Done' }
                 elseif ($stInProgress -and $stInProgress.IsChecked) { $selStatus = 'InProgress' }
                 $selTags = $(if ($tagsInput) { ConvertFrom-WbTagsText $tagsInput.Text } else { @() })
-                $win.Tag = @{ Title = $t; Due = [datetimeoffset]$due; Notes = $notes.Text; AutoSync = [bool]$check.IsChecked; Status = $selStatus; Priority = [int]$starState.Value; Tags = $selTags }
+                $win.Tag = @{ Title = $t; Due = $(if ($null -eq $due) { $null } else { [datetimeoffset]$due }); Notes = $notes.Text; AutoSync = [bool]$check.IsChecked; Status = $selStatus; Priority = [int]$starState.Value; Tags = $selTags }
                 $win.Close()
             } catch { $err.Text = $_.Exception.Message }
         }.GetNewClosure())
@@ -1475,7 +1510,12 @@ function Show-EtaDialog($Timing, [string]$DefaultTitle) {
     $ok = $root.FindName('EtaOk')
     $cancel = $root.FindName('EtaCancel')
     $title.Text = $DefaultTitle
-    $info.Text = "截止：$(Format-WbTime $Timing.Eta -Seconds)    最近检查点：$(Format-WbTime $Timing.LastEventTime -Seconds)"
+    if (Test-ProvisionalTiming $Timing) {
+        $info.Text = "缺少未知阶段：$($Timing.Unknown -join '、')`r`n暂不写入截止时间，数据补齐后自动写入并计入统计`r`n最近检查点：$(Format-WbTime $Timing.LastEventTime -Seconds)"
+    }
+    else {
+        $info.Text = "截止：$(Format-WbTime $Timing.Eta -Seconds)    最近检查点：$(Format-WbTime $Timing.LastEventTime -Seconds)"
+    }
     $check.IsChecked = $true
     $ok.Add_Click({
             try {
@@ -1510,7 +1550,15 @@ function Save-Task($Task) {
         Set-TodoFilter 'All'
         Select-TodoRow $t
     } else {
-        $Task.title = $r.Title; $Task.notes = $r.Notes; $Task.due = $r.Due.ToString('o')
+        $Task.title = $r.Title; $Task.notes = $r.Notes
+        if ($null -eq $r.Due) {
+            # 仍然不填截止时间：保持临时 ETA 状态，等待数据补齐。
+            $Task.due = $null
+        } else {
+            $Task.due = $r.Due.ToString('o')
+            # 手工填写截止时间即视为人工确认：临时 ETA 转正，开始计入统计与提醒。
+            if ($bound) { Set-EtaTaskManualDue $Task $r.Due }
+        }
         $Task.priority = [int]$r.Priority
         $Task.tags = ConvertTo-WbTagList $r.Tags
         Set-WbTaskStatus $Task ([string]$r.Status)
@@ -1519,6 +1567,18 @@ function Save-Task($Task) {
         if ($script:PagesLoaded['Todo']) { Update-Todo }
     }
     Update-Overview
+}
+
+# 人工在待办对话框里填写截止时间：binding 从临时转为最终，不再等待自动拉取。
+function Set-EtaTaskManualDue($Task, $Due) {
+    $b = $Task.binding
+    if ($null -eq $b) { return }
+    $iso = ([datetimeoffset]$Due).ToString('o')
+    $b['eta'] = $iso
+    $b['etaKind'] = 'final'
+    $b['provisionalEta'] = $null
+    $b['unknownStages'] = @()
+    $b['pending'] = $null
 }
 
 # ------------------------------ Bake 取样 ------------------------------
@@ -1760,8 +1820,8 @@ function Update-NandBindActions($Timing = $script:Nand.Timing) {
     $u.NandBind.IsEnabled = [bool](@(Get-BindableTimings).Count -gt 0)
     $u.NandBindConfirm.Visibility = 'Visible'
     $u.NandBindConfirm.Content = '确认…'
-    $u.NandBindConfirm.ToolTip = '将当前计算结果保存到待办'
-    $u.NandBindConfirm.IsEnabled = [bool]($Timing -and $Timing.Complete -and $Timing.Eta)
+    $u.NandBindConfirm.ToolTip = $(if (Test-ProvisionalTiming $Timing) { '先保存为临时待办（不写截止时间）；数据补齐后自动写入' } else { '将当前计算结果保存到待办' })
+    $u.NandBindConfirm.IsEnabled = [bool](($Timing -and $Timing.Complete -and $Timing.Eta) -or (Test-ProvisionalTiming $Timing))
 }
 function Invalidate-NandWork([string]$Message = '输入已更改，请重新计算。') {
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
@@ -1855,8 +1915,9 @@ function Update-NandResultSummary {
         $u.NandEtaSub.Text = ''; $u.NandFlow.Text = ''; $u.NandObservedSub.Text = ''; $u.NandTotalSub.Text = ''; $u.NandLastSub.Text = ''
         return
     }
-    $u.NandEta.Text = $(if ($t.Eta) { Format-WbTime $t.Eta } else { '暂无法估算' })
-    $u.NandEtaSub.Text = $(if ($t.Eta) { '剩余 ' + (Format-WbDuration ($t.KnownSeconds + $t.ExternalWaitSeconds)) } elseif ($t.Unknown) { '缺少估算依据' } else { '暂无 ETA' })
+    $provisional = Test-ProvisionalTiming $t
+    $u.NandEta.Text = $(if ($t.Eta) { Format-WbTime $t.Eta } elseif ($provisional) { '待数据补齐' } else { '暂无法估算' })
+    $u.NandEtaSub.Text = $(if ($t.Eta) { '剩余 ' + (Format-WbDuration ($t.KnownSeconds + $t.ExternalWaitSeconds)) } elseif ($provisional) { '缺少未知阶段 ' + @($t.Unknown).Count + ' 项' } elseif ($t.Unknown) { '缺少估算依据' } else { '暂无 ETA' })
     $u.NandEtaSub.ToolTip = Get-PlanStatusText $t
     $u.NandDie.Text = 'Die ' + $t.Die
     $u.NandFlow.Text = [string]$t.FlowName
@@ -1950,6 +2011,7 @@ function Update-NandDetail {
     [void]$sb.AppendLine("时间基准：$($t.LatestSessionName) 的最后记录 $(Format-WbTime $t.LastEventTime -Seconds)；$(Get-PlanStatusText $t)")
     [void]$sb.AppendLine("--- 当前结果：流程 $($t.FlowName)，Die $($t.Die)，项目 $($t.Plan.Name)，当前脚本 session $($t.Chain.Count) 个$historyText，当前脚本有效观测 $(Format-WbDuration $t.ObservedSeconds)（首末跨度 $(Format-WbDuration $t.WallSeconds)）")
     if ($t.Eta -and $t.FirstEventTime) { [void]$sb.AppendLine("总时长：首条记录 $(Format-WbTime $t.FirstEventTime -Seconds) → 预计结束 $(Format-WbTime $t.Eta -Seconds)，计 $(Format-WbDuration ($t.Eta - $t.FirstEventTime).TotalSeconds)") }
+    elseif (Test-ProvisionalTiming $t) { [void]$sb.AppendLine("暂不生成截止时间：缺少未知阶段 $($t.Unknown -join '、')；数据补齐后自动写入并计入统计") }
     foreach ($gp in @($t.Gaps)) {
         if ($gp.Seconds -gt 1800) { [void]$sb.AppendLine("空档：$($gp.From) → $($gp.To) 之间 $(Format-WbDuration $gp.Seconds) 未计入机台耗时") }
     }
@@ -2102,6 +2164,11 @@ function Show-BoundTodo($Task) {
     if ($Task.archived) { $script:ShowArchive = $true; Update-Todo }
     Select-TodoRow $Task
 }
+function Get-EtaTimingDue($t) {
+    # 临时 ETA 不写截止时间：只有完整的最终 ETA 才返回时间。
+    if ($null -ne $t.Eta) { return $t.Eta }
+    return $null
+}
 function New-EtaBinding($t) {
     $segs = @()
     foreach ($s in (@($t.PreviousSegments) + @($t.Chain))) {
@@ -2110,10 +2177,22 @@ function New-EtaBinding($t) {
     }
     $scriptText = [string]$t.Chain[0].Session.Script
     if (-not $scriptText) { $scriptText = $t.Plan.Path }
-    return @{ die = [string]$t.Die; script = $scriptText; planPath = $t.Plan.Path; planHash = $t.Plan.Sha256; segments = $segs; lastEventTime = $t.LastEventTime.ToString('o'); eta = $null; pending = $null; pendingSession = $null }
+    $provisional = Test-ProvisionalTiming $t
+    $due = Get-EtaTimingDue $t
+    return @{
+        die = [string]$t.Die; script = $scriptText; planPath = $t.Plan.Path; planHash = $t.Plan.Sha256; segments = $segs
+        lastEventTime = $(if ($null -ne $t.LastEventTime) { $t.LastEventTime.ToString('o') } else { $null })
+        eta = $(if (-not $provisional -and $null -ne $due) { ([datetimeoffset]$due).ToString('o') } else { $null })
+        etaKind = $(if ($provisional) { 'provisional' } else { 'final' })
+        provisionalEta = $null
+        unknownStages = @($t.Unknown); knownSeconds = [double]$t.KnownSeconds; externalWaitSeconds = [double]$t.ExternalWaitSeconds
+        pending = $null; pendingSession = $null
+    }
 }
 function New-EtaTaskFromTiming($t, [string]$Title, [bool]$AutoSync, [string]$Notes) {
-    $task = New-WbTask -Title $Title -Due ([datetimeoffset]$t.Eta) -Kind 'NandEta' -Binding (New-EtaBinding $t) -AutoSync $AutoSync -Notes $Notes -Status 'InProgress'
+    $due = Get-EtaTimingDue $t
+    if ($null -eq $due -and -not (Test-ProvisionalTiming $t)) { throw '当前结果没有可用于待办的截止时间。' }
+    $task = New-WbTask -Title $Title -Due $(if ($null -eq $due) { $null } else { [datetimeoffset]$due }) -Kind 'NandEta' -Binding (New-EtaBinding $t) -AutoSync $AutoSync -Notes $Notes -Status 'InProgress'
     if ($t.Status -eq 'Done') { $task.binding['completionDetectedAt'] = $t.LastEventTime.ToString('o') }
     return $task
 }
@@ -2130,10 +2209,15 @@ function Save-NewEtaTasks($Tasks) {
 }
 function Update-EtaTaskFromTiming($Task, $Timing) {
     $replacement = $Task.Clone()
-    $replacement.due = ([datetimeoffset]$Timing.Eta).ToString('o')
+    $currentKind = 'final'
+    if ($Task.binding -and $Task.binding.etaKind) { $currentKind = [string]$Task.binding.etaKind }
+    # 已有最终 ETA 时，不用只覆盖已知阶段的临时时间降级。
+    if ((Test-ProvisionalTiming $Timing) -and $currentKind -eq 'final') { return $replacement }
+    $due = Get-EtaTimingDue $Timing
+    if ($null -eq $due -and -not (Test-ProvisionalTiming $Timing)) { throw '当前结果没有可用于待办的截止时间。' }
+    $replacement.due = $(if ($null -eq $due) { $null } else { ([datetimeoffset]$due).ToString('o') })
     $replacement.binding = New-EtaBinding $Timing
     if ($Timing.Status -eq 'Done') { $replacement.binding['completionDetectedAt'] = $Timing.LastEventTime.ToString('o') }
-    $replacement.binding.eta = $replacement.due
     $replacement.lastAutoUpdate = [datetimeoffset]::Now.ToString('o')
     return $replacement
 }
@@ -2142,7 +2226,7 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
         $t = $script:Nand.Timing
         if ($null -eq $t) { return }
         $existing = Find-BoundTask (Get-NandKey $t)
-        if (-not $t.Complete -or -not $t.Eta) { return }
+        if ((-not $t.Complete -or -not $t.Eta) -and -not (Test-ProvisionalTiming $t)) { return }
         if ($existing) {
             $previousTasks = $script:State.tasks
             try {
@@ -2159,7 +2243,9 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
             Show-BoundTodo $updated
             return
         }
-        $options = Show-EtaDialog $t "Die$($t.Die) $($t.FlowName)（$($t.Plan.Name)）"
+        $defaultTitle = "Die$($t.Die) $($t.FlowName)（$($t.Plan.Name)）"
+        if (Test-ProvisionalTiming $t) { $defaultTitle += '（临时）' }
+        $options = Show-EtaDialog $t $defaultTitle
         if (-not $options) { return }
         $task = New-EtaTaskFromTiming $t $options.Title $options.AutoSync $options.Notes
         if (-not (Save-NewEtaTasks @($task))) { return }
@@ -2198,7 +2284,9 @@ function Open-Binding($Task) {
     $b = $Task.binding
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
     $script:Nand.Segments = @(); $script:Nand.Timing = $null; $script:Nand.Results = @(); $script:Nand.Estimates = @{}
-    $script:Ui.NandWait.Text = ''
+    $externalWaitMinutes = 0.0
+    try { $externalWaitMinutes = [double]$b.externalWaitSeconds / 60.0 } catch { }
+    $script:Ui.NandWait.Text = $(if ($externalWaitMinutes -gt 0) { $externalWaitMinutes.ToString([System.Globalization.CultureInfo]::InvariantCulture) } else { '' })
     $chainId = [guid]::NewGuid().ToString('N')
     foreach ($s in @($b.segments)) {
         $script:Nand.Segments += (New-NandSegment ([string]$s.sessionPath) ([string]$s.relation) ([string]$s.json) $chainId)
@@ -2673,9 +2761,17 @@ if (-not $remote.Ok) {
 }
 $updates = @{}
 $pending = @{}
+$autoMergedIds = @($res.AutoMerged | ForEach-Object { [string]$_.TaskId })
 foreach ($t in @($loaded.State.tasks)) {
     if ($t.kind -ne 'NandEta' -or $null -eq $t.binding) { continue }
-    if (@($res.Updated) -contains $t.id) { $updates[$t.id] = @{ due = $t.due; lastEventTime = $t.binding.lastEventTime; eta = $t.binding.eta; lastAutoUpdate = $t.lastAutoUpdate } }
+    if (@($res.Updated) -contains $t.id) {
+        $updates[$t.id] = @{
+            due = $t.due; lastEventTime = $t.binding.lastEventTime; eta = $t.binding.eta; lastAutoUpdate = $t.lastAutoUpdate
+            etaKind = $t.binding.etaKind; provisionalEta = $t.binding.provisionalEta
+            unknownStages = @($t.binding.unknownStages); knownSeconds = $t.binding.knownSeconds; externalWaitSeconds = $t.binding.externalWaitSeconds
+            segments = $(if ($autoMergedIds -contains [string]$t.id) { @($t.binding.segments) } else { $null })
+        }
+    }
     $pending[$t.id] = @{ pending = $t.binding.pending; pendingSession = $t.binding.pendingSession }
 }
 $res.TaskUpdates = $updates
@@ -2686,11 +2782,17 @@ $res.StateDir = (Split-Path -Parent $statePath)
 $res
 '@
 function Get-WbSyncFingerprint {
+    $nandTasks = @()
+    foreach ($task in @($script:State.tasks)) {
+        if ($task.kind -ne 'NandEta' -or $null -eq $task.binding) { continue }
+        $nandTasks += @{ id = [string]$task.id; due = [string]$task.due; autoSync = [bool]$task.autoSync; binding = $task.binding }
+    }
     $payload = @{
         roots   = @(Get-WbLogRoots $script:State)
         sources = @($script:State.settings.sessionSources)
+        nandTasks = $nandTasks
     }
-    $json = ConvertTo-Json -InputObject $payload -Depth 6 -Compress
+    $json = ConvertTo-Json -InputObject $payload -Depth 12 -Compress
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { return [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($json))).Replace('-', '') }
     finally { $sha.Dispose() }
@@ -2737,8 +2839,10 @@ function Complete-SyncScan {
     if ($null -eq $res) {
         $script:State.lastSync = [datetimeoffset]::Now.ToString('o'); $script:State.lastSyncOk = $false
         $script:State.syncMessages = @("检查失败：$err"); $script:State.lastUpdated = 0
-    } else {
-        # 结果必须对应当前状态目录、当前日志目录列表和来源指纹，否则丢弃，避免切页或改设置后串结果。
+        Save-State
+    }
+    else {
+        # 结果必须对应当前状态目录、日志目录、来源及 NAND 绑定；扫描期间有修改则整批丢弃。
         $currentRoots = @(Get-WbLogRoots $script:State)
         $resultRoots = @($res.Roots)
         $rootsMatch = ($resultRoots.Count -eq $currentRoots.Count)
@@ -2748,37 +2852,87 @@ function Complete-SyncScan {
             }
         }
         if ([string]$res.StateDir -ne [string]$script:StateDir -or -not $rootsMatch -or [string]$res.SourceFingerprint -ne (Get-WbSyncFingerprint)) { return }
-        if ($null -eq $script:State.settings.syncSourceStatus -or $script:State.settings.syncSourceStatus -isnot [hashtable]) { $script:State.settings.syncSourceStatus = @{} }
-        foreach ($id in @($res.SourceStatus.Keys)) { $script:State.settings.syncSourceStatus[$id] = $res.SourceStatus[$id] }
+
+        $taskBackups = @{}
+        foreach ($id in @($res.Pending.Keys)) {
+            $task = Find-WbTask $script:State $id
+            if ($null -eq $task) { continue }
+            $copy = $task.Clone()
+            if ($task.binding -is [hashtable]) { $copy.binding = $task.binding.Clone() }
+            $taskBackups[[string]$id] = $copy
+        }
+        $hadSourceStatus = $script:State.settings.ContainsKey('syncSourceStatus')
+        $sourceStatusBackup = @{}
+        if ($hadSourceStatus -and $script:State.settings.syncSourceStatus -is [hashtable]) {
+            foreach ($id in @($script:State.settings.syncSourceStatus.Keys)) {
+                $value = $script:State.settings.syncSourceStatus[$id]
+                $sourceStatusBackup[[string]$id] = $(if ($value -is [hashtable]) { $value.Clone() } else { $value })
+            }
+        }
+        $syncBackup = @{
+            lastSync = $script:State.lastSync; lastSyncOk = $script:State.lastSyncOk
+            syncMessages = @($script:State.syncMessages); lastUpdated = $script:State.lastUpdated
+        }
+
+        if ($res.SourceStatus -is [hashtable]) {
+            if ($null -eq $script:State.settings.syncSourceStatus -or $script:State.settings.syncSourceStatus -isnot [hashtable]) { $script:State.settings.syncSourceStatus = @{} }
+            foreach ($id in @($res.SourceStatus.Keys)) { $script:State.settings.syncSourceStatus[$id] = $res.SourceStatus[$id] }
+        }
         $n = 0
         foreach ($id in @($res.TaskUpdates.Keys)) {
             $u = $res.TaskUpdates[$id]
             $task = Find-WbTask $script:State $id
-            if ($null -eq $task -or $task.done -or -not $task.autoSync -or $null -eq $task.binding) { continue }
+            if ($null -eq $task -or $task.done -or $null -eq $task.binding) { continue }
+            # 停用自动同步的任务只在「原本没有截止时间、本轮补齐数据」时写入，避免一直不计入统计。
+            $fillDue = (-not $task.autoSync -and [string]::IsNullOrWhiteSpace([string]$task.due) -and -not [string]::IsNullOrWhiteSpace([string]$u.due))
+            if (-not $task.autoSync -and -not $fillDue) { continue }
             $task.due = $u.due; $task.lastAutoUpdate = $u.lastAutoUpdate
-            $task.binding.lastEventTime = $u.lastEventTime; $task.binding.eta = $u.eta; $task.binding.pending = $null
+            $task.binding.lastEventTime = $u.lastEventTime; $task.binding.eta = $u.eta
+            $task.binding.etaKind = $u.etaKind; $task.binding.provisionalEta = $u.provisionalEta
+            $task.binding.unknownStages = @($u.unknownStages)
+            $task.binding.knownSeconds = $u.knownSeconds; $task.binding.externalWaitSeconds = $u.externalWaitSeconds
+            if ($null -ne $u.segments) { $task.binding.segments = @($u.segments) }
             $n++
         }
         foreach ($id in @($res.Pending.Keys)) {
             $task = Find-WbTask $script:State $id
             if ($null -eq $task -or $task.done -or $null -eq $task.binding) { continue }
             $p = $res.Pending[$id]
-            if ($p.pendingSession) { $task.binding.pendingSession = $p.pendingSession }
-            if ($p.pending) { $task.binding.pending = $p.pending }
+            # 显式写入 null，允许本轮清除已解决的 pending / pendingSession。
+            $task.binding.pending = $p.pending; $task.binding.pendingSession = $p.pendingSession
         }
         $msgs = @($res.Notes)
         if (-not $res.Ok) { $msgs = @($res.Message) + $msgs }
-        elseif ($n -gt 0) { $msgs = @("本次更新了 $n 项待办的截止时间") + $msgs }
+        elseif ($n -gt 0) { $msgs = @("本次更新了 $n 项待办的截止状态") + $msgs }
         $script:State.lastSync = $res.CheckedAt; $script:State.lastSyncOk = [bool]$res.Ok
         $script:State.syncMessages = $msgs; $script:State.lastUpdated = $n
-        foreach ($completed in @($res.Completed)) {
-            [void](Send-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime))
+
+        try { Save-WbState $script:StateDir $script:State }
+        catch {
+            for ($i = 0; $i -lt @($script:State.tasks).Count; $i++) {
+                $id = [string]$script:State.tasks[$i].id
+                if ($taskBackups.ContainsKey($id)) { $script:State.tasks[$i] = $taskBackups[$id] }
+            }
+            if ($hadSourceStatus) { $script:State.settings.syncSourceStatus = $sourceStatusBackup }
+            else { [void]$script:State.settings.Remove('syncSourceStatus') }
+            $script:State.lastSync = $syncBackup.lastSync; $script:State.lastSyncOk = $syncBackup.lastSyncOk
+            $script:State.syncMessages = @('同步结果保存失败，已回滚本轮修改：' + $_.Exception.Message)
+            $script:State.lastUpdated = 0
+            Write-AppLog ('同步结果保存失败：' + $_.Exception.Message)
+            if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '同步结果保存失败，已回滚本轮修改' }
+        }
+        if ($script:State.lastUpdated -eq 0 -and $script:State.syncMessages.Count -gt 0 -and $script:State.syncMessages[0] -like '同步结果保存失败*') { $script:Sync.SaveFailed = $true }
+        else { $script:Sync.SaveFailed = $false }
+        if (-not $script:Sync.SaveFailed) {
+            foreach ($completed in @($res.Completed)) {
+                [void](Send-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime))
+            }
         }
     }
-    Save-State
     if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview }
     if ($script:PagesLoaded['Todo']) { Update-Todo }
     if ($script:Ui.PageSettings.Visibility -eq 'Visible') { Update-Settings }
+    Update-StatusBar
 }
 
 # ------------------------------ 到期提醒 ------------------------------
@@ -3345,7 +3499,7 @@ try {
                 if ($script:Sync.Busy -and $script:Sync.Async -and $script:Sync.Async.IsCompleted) { Complete-SyncScan }
                 Update-Reminders
                 # 到达 ETA 时刷新状态标签，不等待日志扫描或切换页面。
-                $overdueIds = (@($script:State.tasks | Where-Object { $_.kind -eq 'NandEta' -and -not $_.done -and -not $_.archived -and (Get-WbTaskDue $_) -le [datetimeoffset]::Now } | ForEach-Object { $_.id } | Sort-Object) -join ',')
+                $overdueIds = (@($script:State.tasks | Where-Object { $_.kind -eq 'NandEta' -and -not $_.done -and -not $_.archived -and (Get-DueSortKey $_) -le [datetimeoffset]::Now } | ForEach-Object { $_.id } | Sort-Object) -join ',')
                 if ($overdueIds -ne $script:NandOverdueIds) {
                     $script:NandOverdueIds = $overdueIds
                     Update-Overview

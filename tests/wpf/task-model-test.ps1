@@ -241,6 +241,29 @@ try {
     Assert-Eq 2 $b2['priority'] '往返后 priority 保真(2)'
     Assert-Eq 'InProgress' $b2['status'] '往返后 status 保真(InProgress)'
     Assert-True (-not $b2['done']) '往返后 InProgress done=false'
+
+    # ---------- 8. due 允许为空（临时 ETA 不写截止时间） ----------
+    $noDue = New-WbTask -Title '无截止时间' -Kind 'NandEta' -Binding @{ etaKind = 'provisional' } -Now $base
+    Assert-True ($null -eq $noDue['due']) '不传 Due 时 due 为空'
+    Assert-True (-not (Test-WbTaskHasDue $noDue)) 'Test-WbTaskHasDue 对空 due 返回 false'
+    Assert-True ($null -eq (Get-WbTaskDueOrNull $noDue)) 'Get-WbTaskDueOrNull 对空 due 返回 null'
+
+    $noDueDir = Join-Path $tmp 'nodue'
+    $noDueState = New-WbState
+    $noDueState['tasks'] = @($noDue, (New-WbTask -Title '有截止时间' -Due $base -Now $base))
+    Save-WbState $noDueDir $noDueState
+    $noDueBack = (Load-WbState $noDueDir).State
+    $noDueTask = Find-WbTask $noDueBack $noDue['id']
+    Assert-True ($null -ne $noDueTask -and $null -eq $noDueTask['due']) '空 due 的任务可正常加载且保持为空'
+
+    $nowForNoDue = [datetimeoffset]::Parse($base.ToString('o'))
+    Assert-Eq 'Provisional' (Get-WbBucket $noDueTask $nowForNoDue) '空 due 归入 Provisional 分桶'
+    $noDueViews = Get-WbTaskViews $noDueBack $nowForNoDue
+    Assert-Eq 2 (@($noDueViews['Active']).Count) '空 due 任务仍保留在活动待办中'
+    Assert-True (@($noDueViews['Overdue'] | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不出现在逾期列表'
+    Assert-True (@($noDueViews['Today'] | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不出现在今日列表'
+    Assert-True ($noDueViews['Active'][-1]['id'] -eq $noDue['id']) '空 due 任务排序在最后'
+    Assert-True (@(Get-WbDueReminders $noDueBack $nowForNoDue.AddDays(30) | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不触发到期提醒'
 }
 finally {
     if ([System.IO.Directory]::Exists($tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }

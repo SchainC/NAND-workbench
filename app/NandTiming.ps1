@@ -434,6 +434,17 @@ function Get-WbTiming {
     }
     elseif ($known -gt 0) { $status = 'Partial' }
 
+    $unknownKeys = @($unknown | ForEach-Object { $_.Key })
+    $provisionalEta = $null; $provisionalSeconds = $null
+    if ($status -eq 'Partial' -and $known -gt 0 -and $null -ne $lastEvent) {
+        $provisionalSeconds = $known + $external
+        $provisionalEta = $lastEvent.AddSeconds($provisionalSeconds)
+        [void]$diag.Add("临时时间仅包含已知阶段，未包含未知阶段：$($unknownKeys -join '、')")
+        if ($provisionalEta -lt $Now) {
+            [void]$diag.Add('最早可能结束时间已过，但仍有未知阶段；请等待后续日志或确认测试是否仍在运行')
+        }
+    }
+
     if ($null -ne $eta -and $eta -lt $Now -and $status -eq 'Estimated') {
         [void]$diag.Add('预计结束时间已过，但日志没有完成证据；请确认测试是否仍在运行或日志是否延迟写入')
     }
@@ -445,11 +456,12 @@ function Get-WbTiming {
         CycleEstimateAllowed = [bool](@($activePlan.Steps | Where-Object { Test-WbCycleStepAllowed $_ }).Count -gt 0)
         Die = $die; Plan = $activePlan; Chain = $chain; PreviousSegments = $previous
         Stages = @($stageList); Status = $status; Complete = $complete; Eta = $eta; Evidence = $evidence
+        ProvisionalEta = $provisionalEta; ProvisionalSeconds = $provisionalSeconds; ProvisionalUnknown = $unknownKeys
         KnownSeconds = $known; RemainingSeconds = $(if ($complete -or $known -gt 0) { $known } else { $null })
         ObservedSeconds = $observed; WallSeconds = $wall; Gaps = @($gaps)
         ExternalWaitSeconds = $external; ExternalWaitLabel = $ExternalWaitLabel
         FirstEventTime = $firstEvent; LastEventTime = $lastEvent; LatestSessionName = $lastChainSeg.Session.Name; HoursSinceLastEvent = $hours
-        Unknown = @($unknown | ForEach-Object { $_.Key }); Diagnostics = @($diag)
+        Unknown = $unknownKeys; Diagnostics = @($diag)
     }
 }
 

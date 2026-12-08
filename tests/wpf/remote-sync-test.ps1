@@ -339,6 +339,146 @@ try {
         $liveWriter.Dispose()
     }
 
+    # 14b. 临时 ETA：已知循环 + 未知单次阶段可生成下限；严格匹配的续跑 session 自动并入并在数据充分后升级 final。
+    $provisionalRoot = Join-Path $run 'provisional'
+    [void][System.IO.Directory]::CreateDirectory($provisionalRoot)
+    $provisionalPlan = Join-Path $provisionalRoot 'Provisional.json'
+    $provisionalInitial = Join-Path $provisionalRoot 'session300000.dat'
+    $provisionalNext = Join-Path $provisionalRoot 'session300001.dat'
+    Write-TestFile $provisionalPlan (@'
+{
+  "parameter_": { "TaskID": "Provisional ETA" },
+  "root": {
+    "program_01": { "folder": "program", "specifiedblock": ["100"], "duplication": 150, "delay(ms)": 0, "Loginterval": 10 },
+    "pagerd_0001": { "folder": "pagerd1" },
+    "pagerd_0002": { "folder": "pagerd2" },
+    "delay_0001": { "folder": "delay1", "interval(s)": 60 }
+  }
+}
+'@)
+    Write-TestFile $provisionalInitial ("<Script> $provisionalPlan`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n[20261203-101020]program_01 <block> 100 <cycle> 100`r`n")
+    Write-TestFile $provisionalNext ("<Script> $provisionalPlan`r`n<Die> 85`r`n[20261203-102000]pagerd_0001 <progress> 50`r`n[20261203-102100]pagerd_0002 <progress> 50`r`n")
+
+    $provisionalPlanObj = New-WbPlan $provisionalPlan
+    $initialSession = Read-WbSession $provisionalInitial
+    $partialTiming = Get-WbTiming -Plan $provisionalPlanObj -Segments @(@{ Session = $initialSession; Relation = 'NewSegment'; Plan = $provisionalPlanObj }) -Now ([datetime]::Parse('2026-12-03T11:00:00')) -ExternalWaitMinutes 0
+    Assert-True ($partialTiming.Status -eq 'Partial' -and -not $partialTiming.Complete -and $null -eq $partialTiming.Eta) '部分结果应保持 Partial / Complete=false / Eta=null'
+    Assert-True ($null -ne $partialTiming.ProvisionalEta -and @($partialTiming.Unknown).Count -eq 2) '部分结果应生成临时 ETA 并保留未知阶段'
+    Assert-True ((@($partialTiming.Diagnostics) -join "`n") -match '未包含未知阶段') '临时 ETA 诊断应明确未包含未知阶段'
+
+    $provisionalState = New-WbState
+    $provisionalTask = New-WbTask -Title '临时 ETA 同步验证' -Kind 'NandEta' -AutoSync $true -Binding @{
+        die = '85'; script = $provisionalPlan; planPath = $provisionalPlan; planHash = $provisionalPlanObj.Sha256
+        segments = @(@{ sessionPath = $provisionalInitial; relation = 'NewSegment'; json = $provisionalPlan })
+        lastEventTime = $partialTiming.LastEventTime.ToString('o'); eta = $null; etaKind = 'provisional'
+        provisionalEta = $null
+        unknownStages = @($partialTiming.Unknown); knownSeconds = [double]$partialTiming.KnownSeconds; externalWaitSeconds = 0.0
+        pending = 'incomplete'; pendingSession = $null
+    }
+    Assert-True ($null -eq $provisionalTask.due -and $null -eq $provisionalTask.binding.provisionalEta) '临时 ETA 待办不应写入截止时间'
+    $provisionalState.tasks = @($provisionalTask)
+    $provisionalCache = @{}
+    $provisionalScan = Invoke-WbSyncScan -Root $provisionalRoot -State $provisionalState -Now ([datetimeoffset]::Parse('2026-12-03T11:00:00+08:00')) -Cache $provisionalCache
+    Assert-True (@($provisionalScan.AutoMerged).Count -eq 1) '严格匹配的续跑 session 应自动并入'
+    Assert-True (@($provisionalScan.Updated) -contains $provisionalTask.id) '自动并入后应继续更新临时状态'
+    Assert-True (@($provisionalTask.binding.segments).Count -eq 2 -and $provisionalTask.binding.etaKind -eq 'provisional') '并入后应保留 provisional 状态'
+    Assert-True ($provisionalTask.binding.pending -eq 'incomplete' -and $null -eq $provisionalTask.binding.pendingSession) '并入后应清除候选并标记仍缺少未知阶段'
+    Assert-True ($null -eq $provisionalTask.due -and $null -eq $provisionalTask.binding.provisionalEta -and @($provisionalTask.binding.unknownStages).Count -ge 1) '数据不足时不应写入截止时间，但应保留未知阶段'
+
+    Add-Content -LiteralPath $provisionalNext -Value '[20261203-102200]delay_0001 <state> done' -Encoding UTF8
+    $finalScan = Invoke-WbSyncScan -Root $provisionalRoot -State $provisionalState -Now ([datetimeoffset]::Parse('2026-12-03T11:05:00+08:00')) -Cache $provisionalCache
+    Assert-True (@($finalScan.Updated) -contains $provisionalTask.id) '数据充分后应更新最终 ETA'
+    Assert-True ($provisionalTask.binding.etaKind -eq 'final' -and $null -eq $provisionalTask.binding.provisionalEta) '数据充分后应升级 final'
+    Assert-True ($null -eq $provisionalTask.binding.pending) '最终 ETA 应清除 incomplete'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$provisionalTask.due) -and [string]$provisionalTask.due -eq [string]$provisionalTask.binding.eta) '数据充分后应写入截止时间'
+
+    # 14c. 临时 ETA 与没有截止时间的待办不触发到期提醒，也不进入今日/本周/逾期 KPI；旧数据缺少 etaKind 时仍按 final 处理。
+    $provisionalReminderState = New-WbState
+    $pastDue = [datetimeoffset]::Now.AddHours(-2)
+    $provisionalReminderTask = New-WbTask -Title '临时提醒验证' -Due $pastDue -Kind 'NandEta' -AutoSync $true -Binding @{ etaKind = 'provisional' }
+    $noDueReminderTask = New-WbTask -Title '无截止提醒验证' -Kind 'NandEta' -AutoSync $true -Binding @{ etaKind = 'provisional' }
+    $finalReminderTask = New-WbTask -Title '最终提醒验证' -Due $pastDue -Kind 'NandEta' -AutoSync $true -Binding @{ die = '85' }
+    $provisionalReminderState.tasks = @($provisionalReminderTask, $noDueReminderTask, $finalReminderTask)
+    $reminders = @(Get-WbDueReminders $provisionalReminderState ([datetimeoffset]::Now))
+    Assert-True ($reminders.Count -eq 1 -and $reminders[0].id -eq $finalReminderTask.id) '临时 ETA 与无截止时间的待办不应触发到期提醒，旧数据仍应提醒'
+    $provisionalViews = Get-WbTaskViews $provisionalReminderState ([datetimeoffset]::Now)
+    Assert-True ($provisionalViews.Counts.Overdue -eq 1 -and @($provisionalViews.Overdue).Count -eq 1 -and @($provisionalViews.Active).Count -eq 3) '临时 ETA 与无截止时间的待办不应计入逾期 KPI，但应保留在活动待办中'
+    Assert-True ((Get-WbBucket $provisionalReminderTask ([datetimeoffset]::Now)) -eq 'Provisional' -and (Get-WbBucket $noDueReminderTask ([datetimeoffset]::Now)) -eq 'Provisional') '临时 ETA 与无截止时间应使用独立分桶'
+    Assert-True ($provisionalViews.Active[-1].id -eq $noDueReminderTask.id) '没有截止时间的待办应排在最后'
+
+    # 14d. 严格续跑校验：任一条件不满足都不并入；绑定 session 追加进度时临时 ETA 继续更新；多个候选转人工确认。
+    $strictRoot = Join-Path $run 'provisional-strict'
+    $rejectDir = Join-Path $run 'provisional-strict-reject'
+    [void][System.IO.Directory]::CreateDirectory($strictRoot)
+    [void][System.IO.Directory]::CreateDirectory($rejectDir)
+    $strictPlan = Join-Path $strictRoot 'Provisional.json'
+    Copy-Item -LiteralPath $provisionalPlan -Destination $strictPlan -Force
+    $strictOtherPlan = Join-Path $rejectDir 'Provisional.json'
+    Write-TestFile $strictOtherPlan ((Get-Content -LiteralPath $strictPlan -Raw) -replace 'Provisional ETA', 'Provisional ETA Other')
+    $strictInitial = Join-Path $strictRoot 'session500000.dat'
+    Write-TestFile $strictInitial ("<Script> $strictPlan`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n[20261203-101020]program_01 <block> 100 <cycle> 100`r`n")
+    $strictPlanObj = New-WbPlan $strictPlan
+    $strictTiming = Get-WbTiming -Plan $strictPlanObj -Segments @(@{ Session = (Read-WbSession $strictInitial); Relation = 'NewSegment'; Plan = $strictPlanObj }) -Now ([datetime]::Parse('2026-12-03T11:00:00')) -ExternalWaitMinutes 0
+    $strictTask = New-WbTask -Title '严格校验验证' -Kind 'NandEta' -AutoSync $true -Binding @{
+        die = '85'; script = $strictPlan; planPath = $strictPlan; planHash = $strictPlanObj.Sha256
+        segments = @(@{ sessionPath = $strictInitial; relation = 'NewSegment'; json = $strictPlan })
+        lastEventTime = $strictTiming.LastEventTime.ToString('o'); eta = $null; etaKind = 'provisional'
+        provisionalEta = $null
+        unknownStages = @($strictTiming.Unknown); knownSeconds = [double]$strictTiming.KnownSeconds; externalWaitSeconds = 0.0
+        pending = 'incomplete'; pendingSession = $null
+    }
+    $strictState = New-WbState
+    $strictState.tasks = @($strictTask)
+    $strictCache = @{}
+    $strictNow = [datetimeoffset]::Parse('2026-12-03T11:00:00+08:00')
+
+    $rejectCases = @(
+        @{ Name = 'session500101.dat'; Body = "<Script> $strictPlan`r`n<Die> 86`r`n[20261203-103000]pagerd_0001 <progress> 50`r`n"; Reason = 'Die 不一致' }
+        @{ Name = 'session500102.dat'; Body = "<Script> $(Join-Path $rejectDir 'Other.json')`r`n<Die> 85`r`n[20261203-103000]pagerd_0001 <progress> 50`r`n"; Reason = '测试脚本不一致' }
+        @{ Name = 'session500103.dat'; Body = "<Script> $strictOtherPlan`r`n<Die> 85`r`n[20261203-103000]pagerd_0001 <progress> 50`r`n"; Reason = '候选测试 JSON 与原计划不一致' }
+        @{ Name = 'session500104.dat'; Body = "<Script> $strictPlan`r`n<Die> 85`r`n[20261203-090000]pagerd_0001 <progress> 50`r`n"; Reason = '早于现有链尾' }
+        @{ Name = 'session500105.dat'; Body = "<Script> $strictPlan`r`n<Die> 85`r`n"; Reason = '没有有效首末事件时间' }
+        @{ Name = 'session500106.dat'; Body = "<Script> $strictPlan`r`n<Die> 85`r`n[20261203-103000]unknown_step <progress> 50`r`n"; Reason = '尚未命中任何计划步骤' }
+    )
+    foreach ($case in $rejectCases) {
+        $rejectPath = Join-Path $rejectDir $case.Name
+        Write-TestFile $rejectPath $case.Body
+        $rejected = Test-WbContinuationCandidate -Task $strictTask -Session (Read-WbSession $rejectPath) -Now $strictNow
+        Assert-True (-not $rejected.Ok -and ([string]$rejected.Reason) -match ([regex]::Escape($case.Reason))) ("严格校验应拒绝（" + $case.Reason + "），实际：" + [string]$rejected.Reason)
+    }
+
+    Add-Content -LiteralPath $strictInitial -Value '[20261203-102000]program_01 <block> 100 <cycle> 120' -Encoding UTF8
+    $appendScan = Invoke-WbSyncScan -Root $strictRoot -State $strictState -Now $strictNow -Cache $strictCache
+    Assert-True (@($appendScan.Updated) -contains $strictTask.id -and $strictTask.binding.etaKind -eq 'provisional' -and $null -eq $strictTask.due) '绑定 session 追加进度时应保持 provisional 且不写截止时间'
+
+    Write-TestFile (Join-Path $strictRoot 'session500001.dat') ("<Script> $strictPlan`r`n<Die> 85`r`n[20261203-103000]pagerd_0001 <progress> 50`r`n")
+    Write-TestFile (Join-Path $strictRoot 'session500002.dat') ("<Script> $strictPlan`r`n<Die> 85`r`n[20261203-103100]pagerd_0001 <progress> 50`r`n")
+    $ambiguousScan = Invoke-WbSyncScan -Root $strictRoot -State $strictState -Now $strictNow -Cache $strictCache
+    Assert-True (@($ambiguousScan.AutoMerged).Count -eq 0 -and $strictTask.binding.pending -eq 'needsConfirm' -and @($strictTask.binding.segments).Count -eq 1 -and $null -eq $strictTask.due) '多个歧义候选应转人工确认且不改动原状态'
+
+    # 14e. 旧数据收敛：已写入临时截止时间的临时待办，在下次同步时清空截止时间。
+    $legacyRoot = Join-Path $run 'provisional-legacy'
+    [void][System.IO.Directory]::CreateDirectory($legacyRoot)
+    $legacyPlan = Join-Path $legacyRoot 'Provisional.json'
+    Copy-Item -LiteralPath $provisionalPlan -Destination $legacyPlan -Force
+    $legacySession = Join-Path $legacyRoot 'session600000.dat'
+    Write-TestFile $legacySession ("<Script> $legacyPlan`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n[20261203-101020]program_01 <block> 100 <cycle> 100`r`n")
+    $legacyPlanObj = New-WbPlan $legacyPlan
+    $legacyTiming = Get-WbTiming -Plan $legacyPlanObj -Segments @(@{ Session = (Read-WbSession $legacySession); Relation = 'NewSegment'; Plan = $legacyPlanObj }) -Now ([datetime]::Parse('2026-12-03T11:00:00')) -ExternalWaitMinutes 0
+    $legacyTask = New-WbTask -Title '旧临时待办' -Due ([datetimeoffset]$legacyTiming.ProvisionalEta) -Kind 'NandEta' -AutoSync $true -Binding @{
+        die = '85'; script = $legacyPlan; planPath = $legacyPlan; planHash = $legacyPlanObj.Sha256
+        segments = @(@{ sessionPath = $legacySession; relation = 'NewSegment'; json = $legacyPlan })
+        lastEventTime = $legacyTiming.LastEventTime.ToString('o'); eta = $null; etaKind = 'provisional'
+        provisionalEta = ([datetimeoffset]$legacyTiming.ProvisionalEta).ToString('o')
+        unknownStages = @($legacyTiming.Unknown); knownSeconds = [double]$legacyTiming.KnownSeconds; externalWaitSeconds = 0.0
+        pending = 'incomplete'; pendingSession = $null
+    }
+    $legacyState = New-WbState
+    $legacyState.tasks = @($legacyTask)
+    $legacyScan = Invoke-WbSyncScan -Root $legacyRoot -State $legacyState -Now $strictNow -Cache @{}
+    Assert-True ($null -eq $legacyTask.due -and $null -eq $legacyTask.binding.provisionalEta -and @($legacyScan.Updated) -contains $legacyTask.id) '旧临时待办应在下次同步时清空截止时间'
+    Assert-True ((@($legacyScan.Notes) -join "`n") -match '已清空原临时时间') '清空旧临时截止时间应给出说明'
+
     # 15. cmdkey 凭据通路：使用 .invalid 测试目标，写入后立即清理，不影响真实主机。
     $cmdkeyArgs = @(Get-WbCmdkeyArguments -Target '10.0.0.10' -User 'wbuser')
     Assert-True (($cmdkeyArgs -join ' ') -eq '/add:10.0.0.10 /user:wbuser /pass:') 'cmdkey 参数应为 目标/账号//pass: 提示'
@@ -351,6 +491,16 @@ try {
     Assert-True ($credListed -match 'wbuser-a') '凭据应出现在 Windows 凭据管理器'
     [void](& cmdkey.exe '/delete:wb-credtest-a.invalid')
     [void](& cmdkey.exe '/delete:wb-credtest-b.invalid')
+
+    # 16. 多来源中继（sync-to-rdp.ps1）：每个来源归档到 src_N_<名称> 子目录；盘符根目录用盘符命名。
+    $relayA = Join-Path $run 'relay-a'
+    $relayB = Join-Path $run 'relay-b'
+    $relayTarget = Join-Path $run 'relay-target'
+    Write-TestFile (Join-Path $relayA 'Log\session000001.dat') 'a'
+    Write-TestFile (Join-Path $relayB 'Log\session000002.dat') 'b'
+    & $rdpScript -SourceRoots @($relayA, $relayB) -TargetRoot $relayTarget -RunOnce
+    Assert-True ([System.IO.File]::Exists((Join-Path $relayTarget 'src_1_relay-a\Log\session000001.dat'))) '多来源中继应按 src_1_<名称> 归档第一个来源'
+    Assert-True ([System.IO.File]::Exists((Join-Path $relayTarget 'src_2_relay-b\Log\session000002.dat'))) '多来源中继应按 src_2_<名称> 归档第二个来源'
 } finally {
     $result = [pscustomobject]@{
         Passed = ($failures.Count -eq 0); Pass = $script:Pass; Fail = $script:Fail; Failures = @($failures.ToArray()); Run = $run
