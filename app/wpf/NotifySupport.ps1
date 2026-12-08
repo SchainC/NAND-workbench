@@ -1,5 +1,6 @@
 ﻿function global:Initialize-WbNotifyNative {
     if ('WbNotifyNative' -as [type]) { return }
+    Add-Type -AssemblyName System.Drawing
     $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly((New-Object System.Reflection.AssemblyName('WbNotifyNativeAsm')), [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
     $mod = $asm.DefineDynamicModule('WbNotifyNativeMod')
     $structAttrs = [System.Reflection.TypeAttributes]::Public -bor [System.Reflection.TypeAttributes]::SequentialLayout -bor [System.Reflection.TypeAttributes]::Sealed
