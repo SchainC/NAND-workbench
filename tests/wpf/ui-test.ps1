@@ -306,6 +306,19 @@ try {
             Add-Result 'ETA 确认后创建待办' ($t.Count -eq 1)
         }
     }
+
+    # 10. 最大化后窗口与底部状态栏不越过桌面工作区（不被任务栏遮挡）
+    Invoke-ById $win 'WinMaximize'
+    Start-Sleep -Milliseconds 350
+    $maxWinRect = $win.Current.BoundingRectangle
+    $statusEl = Wait-ById $win 'StatusText'
+    $statusRect = $(if ($statusEl) { $statusEl.Current.BoundingRectangle } else { [System.Windows.Rect]::Empty })
+    $wa = [System.Windows.Forms.Screen]::FromPoint([System.Drawing.Point]::new([int]($maxWinRect.Left + 100), [int]($maxWinRect.Top + 100))).WorkingArea
+    $withinWorkArea = ($maxWinRect.Left -ge ($wa.Left - 1)) -and ($maxWinRect.Top -ge ($wa.Top - 1)) -and ($maxWinRect.Right -le ($wa.Right + 1)) -and ($maxWinRect.Bottom -le ($wa.Bottom + 1)) -and (-not $statusRect.IsEmpty) -and ($statusRect.Bottom -le ($wa.Bottom + 1))
+    Add-Result '最大化不遮挡桌面底栏' $withinWorkArea ("win=$maxWinRect status=$statusRect wa=$wa")
+    Invoke-ById $win 'WinMaximize'
+    Start-Sleep -Milliseconds 250
+
     Stop-App $win
     Remove-Item Env:WB_SMOKE -ErrorAction SilentlyContinue
 } catch {

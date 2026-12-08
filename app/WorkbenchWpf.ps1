@@ -171,6 +171,13 @@ function Initialize-AppShellIdentity {
             [void]$tb.DefinePInvokeMethod('GetSystemMetrics', 'user32.dll', $mattrs, $cc, [int], [System.Type[]]@([int]), $winapi, $auto)
             [void]$tb.DefinePInvokeMethod('LoadImage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [string], [uint32], [int], [int], [uint32]), $winapi, $unicode)
             [void]$tb.DefinePInvokeMethod('DestroyIcon', 'user32.dll', $mattrs, $cc, [bool], [System.Type[]]@([IntPtr]), $winapi, $auto)
+            foreach ($sig in @(
+                    @('MonitorFromWindow', [IntPtr], [System.Type[]]@([IntPtr], [uint32])),
+                    @('GetMonitorInfoW', [bool], [System.Type[]]@([IntPtr], [IntPtr]))
+                )) {
+                $pm = $tb.DefinePInvokeMethod($sig[0], 'user32.dll', $mattrs, $cc, $sig[1], $sig[2], $winapi, $unicode)
+                $pm.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+            }
             [void]$tb.CreateType()
         }
         [void][WbShellNative]::SetCurrentProcessExplicitAppUserModelID('PersonalWorkbench.App')
@@ -210,6 +217,58 @@ function Apply-WindowIcon($Win) {
     if ($script:AppIcon) { try { $Win.Icon = $script:AppIcon } catch { } }
     if (-not $script:AppIconPath) { return }
     $Win.Add_SourceInitialized({ param($s, $e) Set-WindowNativeIcon $s })
+}
+function Register-MainWindowMaxBoundsHook($Win) {
+    if ($null -eq $Win -or -not ('WbShellNative' -as [type])) { return }
+    $Win.Add_SourceInitialized({
+            param($s, $e)
+            try {
+                $src = [System.Windows.Interop.HwndSource]::FromVisual($s)
+                if ($null -eq $src) { return }
+                $hook = [System.Windows.Interop.HwndSourceHook] {
+                    param($hwnd, $msg, $wParam, $lParam, [ref]$handled)
+                    if ($msg -eq 0x0024 -and $lParam -ne [IntPtr]::Zero) {
+                        $mon = [WbShellNative]::MonitorFromWindow($hwnd, 2)
+                        if ($mon -ne [IntPtr]::Zero) {
+                            $mi = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(40)
+                            try {
+                                [System.Runtime.InteropServices.Marshal]::WriteInt32($mi, 0, 40)
+                                if ([WbShellNative]::GetMonitorInfoW($mon, $mi)) {
+                                    $mL = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 4)
+                                    $mT = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 8)
+                                    $wL = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 20)
+                                    $wT = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 24)
+                                    $wR = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 28)
+                                    $wB = [System.Runtime.InteropServices.Marshal]::ReadInt32($mi, 32)
+                                    # WindowStyle=None + WindowChrome 默认按整屏含隐藏边框最大化，会把底部状态栏压进任务栏；
+                                    # 按当前显示器 WorkArea 修正 WM_GETMINMAXINFO 并同步最小拖拽尺寸。
+                                    [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 8,  ($wR - $wL))
+                                    [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 12, ($wB - $wT))
+                                    [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 16, ($wL - $mL))
+                                    [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 20, ($wT - $mT))
+                                    $hs = [System.Windows.Interop.HwndSource]::FromHwnd($hwnd)
+                                    $win = $(if ($hs) { $hs.RootVisual } else { $null })
+                                    if ($win) {
+                                        $scaleX = 1.0; $scaleY = 1.0
+                                        if ($hs.CompositionTarget) {
+                                            $m = $hs.CompositionTarget.TransformToDevice
+                                            if ($m.M11 -gt 0) { $scaleX = $m.M11 }
+                                            if ($m.M22 -gt 0) { $scaleY = $m.M22 }
+                                        }
+                                        if ($win.MinWidth -gt 0) { [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 24, [int][Math]::Ceiling($win.MinWidth * $scaleX)) }
+                                        if ($win.MinHeight -gt 0) { [System.Runtime.InteropServices.Marshal]::WriteInt32($lParam, 28, [int][Math]::Ceiling($win.MinHeight * $scaleY)) }
+                                    }
+                                    $handled.Value = $true
+                                }
+                            } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($mi) }
+                        }
+                    }
+                    return [IntPtr]::Zero
+                }
+                $src.AddHook($hook)
+                $script:WindowMaxBoundsHook = $hook
+            } catch { Write-Diag ('注册最大化工作区限制失败：' + $_.Exception.Message) }
+        })
 }
 
 function Get-Brush([string]$Key) {
@@ -3087,7 +3146,11 @@ function Initialize-ShellAndOverview {
     $u.WinMaximize.Add_Click({ Toggle-Maximize })
     $u.WinClose.Add_Click({ $script:Window.Close() })
     $script:Window.Add_StateChanged({
-            $script:Ui.WinMaximize.Content = $(if ($script:Window.WindowState -eq [System.Windows.WindowState]::Maximized) { [string][char]0xE923 } else { [string][char]0xE922 })
+            $isMax = ($script:Window.WindowState -eq [System.Windows.WindowState]::Maximized)
+            $script:Ui.WinMaximize.Content = $(if ($isMax) { [string][char]0xE923 } else { [string][char]0xE922 })
+            if ($script:Ui.RootLayout) {
+                $script:Ui.RootLayout.BorderThickness = [System.Windows.Thickness]::new($(if ($isMax) { 0 } else { 1 }))
+            }
         })
     $u.ThemeToggle.Add_Click({ Switch-Theme })
     if ($u.SidebarToggle) { $u.SidebarToggle.Add_Click({ Toggle-Sidebar }) }
@@ -3460,6 +3523,7 @@ try {
     try { $script:Window = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
     Write-Diag 'phase: state+xaml'
     Apply-WindowIcon $script:Window
+    Register-MainWindowMaxBoundsHook $script:Window
 
     $script:InitPhase = 'ui'
     $missing = Get-UiElementsForScope $script:Window $script:UiNamesShell
