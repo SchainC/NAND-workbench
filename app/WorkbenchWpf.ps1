@@ -86,12 +86,17 @@ function Save-State {
     }
 }
 
+function Get-CurrentThemeName { return $script:Theme }
+function Sync-TraySettingsUi {
+    if ($script:PagesLoaded['Settings']) { Update-Settings }
+}
 function Initialize-Notifications {
     if ($script:NotifyInitialized -or $env:WB_DISABLE_TRAY) { return }
     if ($script:IsAutomatedRun -and -not $env:WB_NOTIFY_TEST) { return }
     try {
         . (Join-Path $script:WpfDir 'NotifySupport.ps1')
-        Initialize-WbNotifySupport -Window $script:Window -State $script:State -StateDir $script:StateDir -MutexSuffix $script:NotifyMutexSuffix -IconPath $script:AppIconPath -Automated $script:IsAutomatedRun -SaveAction ${function:Save-State} -ScanAction ${function:Start-SyncScan} -ExitAction ${function:Request-WorkbenchExit} -LocateAction ${function:Show-BoundTodo}
+        $wbRoot = Split-Path -Parent $PSScriptRoot
+        Initialize-WbNotifySupport -Window $script:Window -State $script:State -StateDir $script:StateDir -MutexSuffix $script:NotifyMutexSuffix -IconPath $script:AppIconPath -AppDir $wbRoot -Automated $script:IsAutomatedRun -SaveAction ${function:Save-State} -ScanAction ${function:Start-SyncScan} -ExitAction ${function:Request-WorkbenchExit} -LocateAction ${function:Show-BoundTodo} -NavigateAction ${function:Show-Page} -ThemeAction ${function:Set-ThemeAndRefresh} -GetThemeAction ${function:Get-CurrentThemeName} -SyncUiAction ${function:Sync-TraySettingsUi}
         $script:NotifyInitialized = $true
         Write-Diag 'NotifySupport ready'
     } catch { Write-AppLog ('提醒模块初始化失败：' + $_.Exception.Message) }
@@ -361,15 +366,20 @@ function Apply-Theme([string]$Name) {
     if ($script:Ui.StatusRight) { $script:Ui.StatusRight.Text = $(if ($Name -eq 'Light') { '冷白主题' } else { '深岩主题' }) }
 }
 
-function Switch-Theme {
-    $next = $(if ($script:Theme -eq 'Light') { 'Dark' } else { 'Light' })
-    Apply-Theme $next
+function Set-ThemeAndRefresh([string]$Name) {
+    if ($Name -notin @('Light', 'Dark')) { return }
+    Apply-Theme $Name
     Save-ThemePreference
     Update-Overview
     if ($script:PagesLoaded['Todo']) { Update-Todo }
     if ($script:PagesLoaded['Settings']) { Update-Settings }
     if ($script:PagesLoaded['Nand'] -and $script:Nand.Timing) { Update-NandView }
     if ($script:PagesLoaded['Bake']) { Update-Bake }
+}
+
+function Switch-Theme {
+    $next = $(if ($script:Theme -eq 'Light') { 'Dark' } else { 'Light' })
+    Set-ThemeAndRefresh $next
 }
 function Toggle-Maximize {
     try {
