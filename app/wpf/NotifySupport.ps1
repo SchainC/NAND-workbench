@@ -31,11 +31,6 @@
     & $definePInvoke 'SetForegroundWindow' ([bool]) ([System.Type[]]@([IntPtr])) $auto
     & $definePInvoke 'ShowWindow' ([bool]) ([System.Type[]]@([IntPtr], [int])) $auto
     & $definePInvoke 'GetForegroundWindow' ([IntPtr]) ([System.Type[]]@()) $auto
-    & $definePInvoke 'FindWindowW' ([IntPtr]) ([System.Type[]]@([string], [string])) $unicode
-    & $definePInvoke 'IsWindowVisible' ([bool]) ([System.Type[]]@([IntPtr])) $auto
-    & $definePInvoke 'SetThreadDpiAwarenessContext' ([IntPtr]) ([System.Type[]]@([IntPtr])) $auto
-    & $definePInvoke 'GetPhysicalCursorPos' ([bool]) ([System.Type[]]@([System.Drawing.Point].MakeByRefType())) $auto
-    & $definePInvoke 'SetWindowPos' ([bool]) ([System.Type[]]@([IntPtr], [IntPtr], [int], [int], [int], [int], [uint32])) $auto
     [void]$native.CreateType()
 }
 
@@ -116,40 +111,654 @@ function global:Test-WbMainWindowForeground {
     return ($hwnd -ne [IntPtr]::Zero -and [WbNotifyNative]::GetForegroundWindow() -eq $hwnd)
 }
 
-function global:Invoke-WbTrayCommand([uint32]$Command) {
-    $ctx = $global:WbNotify
-    switch ($Command) {
-        1 { Restore-WbMainWindow }
-        2 { if ($ctx.ScanAction) { & $ctx.ScanAction $true } }
-        3 {
-            $ctx.State.settings.notifyMuted = -not [bool]$ctx.State.settings.notifyMuted
-            if ($ctx.SaveAction) { & $ctx.SaveAction }
+function global:Copy-WbThemeResources {
+    param(
+        [Parameter(Mandatory)]$TargetWindow,
+        $SourceWindow = $null
+    )
+    if ($null -eq $TargetWindow) { return }
+    if ($null -eq $SourceWindow -and $global:WbNotify) { $SourceWindow = $global:WbNotify.Window }
+    $resourceKeys = @(
+        'Brush.Canvas', 'Brush.Sidebar', 'Brush.Surface', 'Brush.SurfaceAlt', 'Brush.SurfaceSubtle',
+        'Brush.Border', 'Brush.Line', 'Brush.Text', 'Brush.TextMuted',
+        'Brush.Accent', 'Brush.AccentHover', 'Brush.AccentSoft', 'Brush.NavSelected', 'Brush.OnAccent', 'Brush.Done',
+        'Brush.Red', 'Brush.RedSoft', 'Brush.Green', 'Brush.GreenSoft', 'Brush.Orange', 'Brush.OrangeSoft',
+        'Font.UI', 'Font.Mono', 'Button.Base', 'Button.Primary'
+    )
+    foreach ($key in $resourceKeys) {
+        if ($SourceWindow -and $SourceWindow.Resources.Contains($key)) {
+            $TargetWindow.Resources[$key] = $SourceWindow.Resources[$key]
         }
-        4 {
-            if ($ctx.ExitAction) { & $ctx.ExitAction }
-            else { Dispose-WbNotifications; if ($ctx.Window) { $ctx.Window.Close() } }
-        }
+    }
+    if ($TargetWindow.Resources.Contains('Font.UI')) {
+        $TargetWindow.FontFamily = $TargetWindow.Resources['Font.UI']
     }
 }
 
-function global:Get-WbTrayOverflowWindow {
-    foreach ($class in @('TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow')) {
-        $hwnd = [WbNotifyNative]::FindWindowW($class, $null)
-        if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
+function global:Get-WbTrayThemeName {
+    $ctx = $global:WbNotify
+    if ($ctx -and $ctx.GetThemeAction) {
+        try {
+            $t = & $ctx.GetThemeAction
+            if ($t -in @('Light', 'Dark')) { return $t }
+        } catch { }
     }
-    return [IntPtr]::Zero
+    if ($ctx -and $ctx.Window -and $ctx.Window.Resources.Contains('Brush.Surface')) {
+        try {
+            $surface = $ctx.Window.Resources['Brush.Surface']
+            if ($surface -and $surface.Color.R -lt 128) { return 'Dark' }
+        } catch { }
+    }
+    return 'Light'
 }
 
-function global:Close-WbTrayMenuWithOverflow {
+function global:New-WbVectorIcon {
+    param(
+        [Parameter(Mandatory)][string]$Geometry,
+        [double]$Size = 14,
+        [string]$BrushKey = 'Brush.TextMuted',
+        [double]$StrokeThickness = 1.7
+    )
+    $vb = New-Object System.Windows.Controls.Viewbox
+    $vb.Width = $Size
+    $vb.Height = $Size
+    $vb.Stretch = [System.Windows.Media.Stretch]::Uniform
+    $vb.SnapsToDevicePixels = $true
+
+    $canvas = New-Object System.Windows.Controls.Canvas
+    $canvas.Width = 24
+    $canvas.Height = 24
+
+    $path = New-Object System.Windows.Shapes.Path
+    $path.Data = [System.Windows.Media.Geometry]::Parse($Geometry)
+    $path.StrokeThickness = $StrokeThickness
+    $path.StrokeStartLineCap = [System.Windows.Media.PenLineCap]::Round
+    $path.StrokeEndLineCap = [System.Windows.Media.PenLineCap]::Round
+    $path.StrokeLineJoin = [System.Windows.Media.PenLineJoin]::Round
+    $path.Fill = [System.Windows.Media.Brushes]::Transparent
+    $path.SetResourceReference([System.Windows.Shapes.Path]::StrokeProperty, $BrushKey)
+    [void]$canvas.Children.Add($path)
+    $vb.Child = $canvas
+    return $vb
+}
+
+function global:Get-WbPrimaryLogFolder {
     $ctx = $global:WbNotify
-    if (-not $ctx.TrayMenu -or -not $ctx.TrayMenu.Visible) {
-        if ($ctx.TrayCloseTimer) { $ctx.TrayCloseTimer.Stop() }
-        return
+    if (-not $ctx -or -not $ctx.State -or -not $ctx.State.settings) { return '' }
+    $roots = @()
+    if ($null -ne $ctx.State.settings.logRoots) { $roots += @($ctx.State.settings.logRoots) }
+    if ($ctx.State.settings.logRoot) { $roots += [string]$ctx.State.settings.logRoot }
+    foreach ($r in $roots) {
+        $p = ([string]$r).Trim()
+        if ($p -and [System.IO.Directory]::Exists($p)) { return $p }
     }
-    $overflow = Get-WbTrayOverflowWindow
-    $visible = ($overflow -ne [IntPtr]::Zero -and [WbNotifyNative]::IsWindowVisible($overflow))
-    if ($visible) { $ctx.TrayOverflowSeen = $true }
-    elseif ($ctx.TrayOverflowSeen) { $ctx.TrayMenu.Close() }
+    foreach ($r in $roots) {
+        $p = ([string]$r).Trim()
+        if ($p) { return $p }
+    }
+    return ''
+}
+
+function global:Open-WbFolderPath([string]$Path) {
+    if (-not $Path) { return }
+    try {
+        if (-not [System.IO.Directory]::Exists($Path)) { [void][System.IO.Directory]::CreateDirectory($Path) }
+        Start-Process explorer.exe -ArgumentList ('"' + $Path + '"')
+    } catch { }
+}
+
+function global:Get-WbTrayMenuGeometry {
+    param($Window, [double]$ShadowMargin = 10)
+    if ($null -eq $Window -or -not $Window.IsVisible) {
+        return [pscustomobject]@{ Left = 0; Top = 0; Right = 0; Bottom = 0; Bounds = [System.Drawing.Rectangle]::Empty }
+    }
+    $scaleX = 1.0; $scaleY = 1.0
+    try {
+        $src = [System.Windows.PresentationSource]::FromVisual($Window)
+        if ($src -and $src.CompositionTarget) {
+            $m = $src.CompositionTarget.TransformToDevice
+            if ($m.M11 -gt 0) { $scaleX = $m.M11 }
+            if ($m.M22 -gt 0) { $scaleY = $m.M22 }
+        }
+    } catch { }
+    $left = [int][math]::Round(($Window.Left + $ShadowMargin) * $scaleX)
+    $top = [int][math]::Round(($Window.Top + $ShadowMargin) * $scaleY)
+    $width = [int][math]::Round(([math]::Max(0, $Window.ActualWidth - ($ShadowMargin * 2))) * $scaleX)
+    $height = [int][math]::Round(([math]::Max(0, $Window.ActualHeight - ($ShadowMargin * 2))) * $scaleY)
+    return [pscustomobject]@{
+        Left = $left; Top = $top; Right = $left + $width; Bottom = $top + $height
+        Bounds = [System.Drawing.Rectangle]::new($left, $top, $width, $height)
+    }
+}
+
+function global:New-WbTrayPopupShell {
+    param([double]$MinWidth = 216)
+    $win = New-Object System.Windows.Window
+    [System.Windows.NameScope]::SetNameScope($win, (New-Object System.Windows.NameScope))
+    $win.WindowStyle = [System.Windows.WindowStyle]::None
+    $win.ResizeMode = [System.Windows.ResizeMode]::NoResize
+    $win.AllowsTransparency = $true
+    $win.Background = [System.Windows.Media.Brushes]::Transparent
+    $win.Topmost = $true
+    $win.ShowInTaskbar = $false
+    $win.SizeToContent = [System.Windows.SizeToContent]::WidthAndHeight
+    $win.UseLayoutRounding = $true
+    $win.SnapsToDevicePixels = $true
+
+    $card = New-Object System.Windows.Controls.Border
+    $card.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $card.BorderThickness = [System.Windows.Thickness]::new(1)
+    $card.Padding = [System.Windows.Thickness]::new(5, 6, 5, 6)
+    $card.Margin = [System.Windows.Thickness]::new(10)
+    $card.MinWidth = $MinWidth
+    $card.SnapsToDevicePixels = $true
+    $card.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Brush.Surface')
+    $card.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'Brush.Border')
+
+    $shadow = New-Object System.Windows.Media.Effects.DropShadowEffect
+    $shadow.BlurRadius = 18
+    $shadow.ShadowDepth = 3
+    $shadow.Direction = 270
+    $shadow.Color = [System.Windows.Media.Colors]::Black
+    $shadow.Opacity = $(if ((Get-WbTrayThemeName) -eq 'Dark') { 0.42 } else { 0.16 })
+    $card.Effect = $shadow
+
+    $stack = New-Object System.Windows.Controls.StackPanel
+    $stack.Orientation = [System.Windows.Controls.Orientation]::Vertical
+    $card.Child = $stack
+    $win.Content = $card
+    return @{ Window = $win; Card = $card; Stack = $stack; Shadow = $shadow }
+}
+
+function global:New-WbTrayMenuRowVisual {
+    param(
+        [Parameter(Mandatory)]$Item,
+        [Parameter(Mandatory)]$OwnerWindow,
+        [bool]$IsSubmenu = $false
+    )
+    if ($Item.Kind -eq 'Separator') {
+        $sep = New-Object System.Windows.Controls.Border
+        $sep.Height = 1
+        $sep.Margin = [System.Windows.Thickness]::new(8, 4, 8, 4)
+        $sep.SnapsToDevicePixels = $true
+        $sep.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Brush.Line')
+        return $sep
+    }
+
+    $enabled = $true
+    if ($null -ne $Item.EnabledCheck) { $enabled = [bool](& $Item.EnabledCheck) }
+    $checked = $false
+    if ($null -ne $Item.CheckedCheck) { $checked = [bool](& $Item.CheckedCheck) }
+
+    $row = New-Object System.Windows.Controls.Border
+    $row.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $row.Padding = [System.Windows.Thickness]::new(6, 0, 10, 0)
+    $row.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
+    $row.MinHeight = 32
+    $row.Background = [System.Windows.Media.Brushes]::Transparent
+    $row.Cursor = $(if ($enabled) { [System.Windows.Input.Cursors]::Hand } else { [System.Windows.Input.Cursors]::Arrow })
+    $row.SnapsToDevicePixels = $true
+    $row.IsEnabled = $enabled
+
+    $grid = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::new(24)
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+    [void]$grid.ColumnDefinitions.Add($c0)
+    [void]$grid.ColumnDefinitions.Add($c1)
+    [void]$grid.ColumnDefinitions.Add($c2)
+
+    $leftSlot = New-Object System.Windows.Controls.Border
+    $leftSlot.Width = 20
+    $leftSlot.Height = 20
+    $leftSlot.CornerRadius = [System.Windows.CornerRadius]::new(5)
+    $leftSlot.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+    $leftSlot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [System.Windows.Controls.Grid]::SetColumn($leftSlot, 0)
+
+    if ($Item.Kind -eq 'Toggle' -or $Item.Kind -eq 'Radio') {
+        if ($checked) {
+            $leftSlot.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Brush.AccentSoft')
+            $leftSlot.Child = New-WbVectorIcon -Geometry 'M5.5,12.5 L10,17 L18.5,7.5' -Size 12 -BrushKey 'Brush.Accent' -StrokeThickness 2.2
+        } else {
+            $leftSlot.Background = [System.Windows.Media.Brushes]::Transparent
+        }
+    } elseif ($Item.Icon) {
+        $iconBrush = $(if (-not $enabled) { 'Brush.Done' } elseif ($Item.Primary) { 'Brush.Accent' } else { 'Brush.TextMuted' })
+        $leftSlot.Child = New-WbVectorIcon -Geometry $Item.Icon -Size 14 -BrushKey $iconBrush -StrokeThickness 1.7
+    }
+    [void]$grid.Children.Add($leftSlot)
+
+    $label = New-Object System.Windows.Controls.TextBlock
+    $label.Text = $Item.Label
+    $label.FontSize = 12.5
+    $label.FontWeight = $(if ($Item.Primary) { [System.Windows.FontWeights]::Medium } else { [System.Windows.FontWeights]::Normal })
+    $label.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $label.Margin = [System.Windows.Thickness]::new(8, 0, 12, 0)
+    $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($enabled) { 'Brush.Text' } else { 'Brush.Done' }))
+    [System.Windows.Controls.Grid]::SetColumn($label, 1)
+    [void]$grid.Children.Add($label)
+
+    if ($Item.Hint) {
+        $hint = New-Object System.Windows.Controls.TextBlock
+        $hint.Text = $Item.Hint
+        $hint.FontSize = 11
+        $hint.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $hint.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
+        $hint.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.TextMuted')
+        [System.Windows.Controls.Grid]::SetColumn($hint, 2)
+        [void]$grid.Children.Add($hint)
+    } elseif ($Item.Kind -eq 'Submenu') {
+        $chev = New-WbVectorIcon -Geometry 'M9,6 L15,12 L9,18' -Size 11 -BrushKey 'Brush.TextMuted' -StrokeThickness 1.8
+        $chev.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $chev.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        [System.Windows.Controls.Grid]::SetColumn($chev, 2)
+        [void]$grid.Children.Add($chev)
+    }
+
+    if ($Item.Tooltip) { $row.ToolTip = $Item.Tooltip }
+    $row.Child = $grid
+
+    if ($enabled) {
+        $row.Add_MouseEnter({
+                param($s, $e)
+                $hoverKey = $(if ($Item.Danger) { 'Brush.RedSoft' } else { 'Brush.NavSelected' })
+                $s.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $hoverKey)
+                if ($Item.Danger) {
+                    $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Red')
+                    if ($leftSlot.Child -and $leftSlot.Child.Child -and $leftSlot.Child.Child.Children.Count -gt 0) {
+                        $leftSlot.Child.Child.Children[0].SetResourceReference([System.Windows.Shapes.Path]::StrokeProperty, 'Brush.Red')
+                    }
+                }
+                if (-not $IsSubmenu -and $global:WbNotify -and $global:WbNotify.TrayMenu) {
+                    $global:WbNotify.TrayMenu.HandleParentRowEnter($Item, $s)
+                }
+            }.GetNewClosure())
+        $row.Add_MouseLeave({
+                param($s, $e)
+                $keepSubHighlight = ($false -eq $IsSubmenu -and $Item.Kind -eq 'Submenu' -and $global:WbNotify -and $global:WbNotify.TrayMenu -and $global:WbNotify.TrayMenu.ActiveSubParentId -eq $Item.Id)
+                if (-not $keepSubHighlight) {
+                    $s.Background = [System.Windows.Media.Brushes]::Transparent
+                }
+                if ($Item.Danger) {
+                    $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
+                    if ($leftSlot.Child -and $leftSlot.Child.Child -and $leftSlot.Child.Child.Children.Count -gt 0) {
+                        $leftSlot.Child.Child.Children[0].SetResourceReference([System.Windows.Shapes.Path]::StrokeProperty, 'Brush.TextMuted')
+                    }
+                }
+                if (-not $IsSubmenu -and $Item.Kind -eq 'Submenu' -and $global:WbNotify -and $global:WbNotify.TrayMenu) {
+                    $global:WbNotify.TrayMenu.ScheduleSubmenuClose()
+                }
+            }.GetNewClosure())
+        $row.Add_MouseLeftButtonUp({
+                param($s, $e)
+                if ($e) { $e.Handled = $true }
+                if ($Item.Kind -eq 'Submenu') {
+                    if ($global:WbNotify -and $global:WbNotify.TrayMenu) {
+                        $global:WbNotify.TrayMenu.OpenSubmenu($Item, $s)
+                    }
+                    return
+                }
+                if ($global:WbNotify -and $global:WbNotify.TrayMenu) { $global:WbNotify.TrayMenu.Close() }
+                if ($Item.Action) { & $Item.Action }
+            }.GetNewClosure())
+    }
+    return $row
+}
+
+function global:Build-WbTrayMenuItems {
+    $ctx = $global:WbNotify
+    $makeItem = {
+        param($Id, $Label, $Kind, $Icon, $Action, [bool]$Primary = $false, [bool]$Danger = $false, $CheckedCheck = $null, $EnabledCheck = $null, $SubItems = @(), [string]$Hint = '', [string]$Tooltip = '')
+        $obj = [pscustomobject]@{
+            Id = $Id; Label = $Label; Kind = $Kind; Icon = $Icon; Action = $Action
+            Primary = $Primary; Danger = $Danger; CheckedCheck = $CheckedCheck; EnabledCheck = $EnabledCheck
+            SubItems = @($SubItems); Hint = $Hint; Tooltip = $Tooltip
+        }
+        $obj | Add-Member -MemberType ScriptMethod -Name PerformClick -Value {
+            if ($this.EnabledCheck -and -not (& $this.EnabledCheck)) { return }
+            if ($this.Action) { & $this.Action }
+        }
+        $obj | Add-Member -MemberType ScriptProperty -Name Checked -Value {
+            if ($this.CheckedCheck) { return [bool](& $this.CheckedCheck) }
+            return $false
+        }
+        $obj | Add-Member -MemberType ScriptProperty -Name Enabled -Value {
+            if ($this.EnabledCheck) { return [bool](& $this.EnabledCheck) }
+            return $true
+        }
+        return $obj
+    }
+
+    $navItems = @(
+        (& $makeItem 'nav-overview' '总览' 'Action' 'M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z M14,14 H20 V20 H14 Z' {
+                Restore-WbMainWindow
+                if ($global:WbNotify.NavigateAction) { & $global:WbNotify.NavigateAction 'Overview' }
+            }),
+        (& $makeItem 'nav-nand' 'NAND 计时' 'Action' 'M12,6 V12 L16,14 M12,21 A9,9 0 1 1 12,3 A9,9 0 1 1 12,21 Z' {
+                Restore-WbMainWindow
+                if ($global:WbNotify.NavigateAction) { & $global:WbNotify.NavigateAction 'Nand' }
+            }),
+        (& $makeItem 'nav-bake' '烘烤计时' 'Action' 'M12,3 C9.5,6.5 8,9 8,12.5 A4,4 0 0 0 16,12.5 C16,10.5 15,8.5 13.8,7 C13.5,9 12.2,9.8 11.5,8.2 C11.2,6.5 11.6,4.8 12,3 Z' {
+                Restore-WbMainWindow
+                if ($global:WbNotify.NavigateAction) { & $global:WbNotify.NavigateAction 'Bake' }
+            }),
+        (& $makeItem 'nav-todo' '待办清单' 'Action' 'M9,6 H20 M9,12 H20 M9,18 H20 M4,6 H5 M4,12 H5 M4,18 H5' {
+                Restore-WbMainWindow
+                if ($global:WbNotify.NavigateAction) { & $global:WbNotify.NavigateAction 'Todo' }
+            }),
+        (& $makeItem 'nav-settings' '设置' 'Action' 'M12,8.5 A3.5,3.5 0 1 0 12,15.5 A3.5,3.5 0 1 0 12,8.5 Z M19.4,15 A1.65,1.65 0 0 0 19.7,16.8 L19.8,16.9 A2,2 0 1 1 17,19.7 L16.9,19.6 A1.65,1.65 0 0 0 15.1,19.9 A1.65,1.65 0 0 0 14,21.4 V21.5 A2,2 0 1 1 10,21.5 V21.4 A1.65,1.65 0 0 0 8.9,19.9 A1.65,1.65 0 0 0 7.1,20.2 L7,20.3 A2,2 0 1 1 4.2,17.5 L4.3,17.4 A1.65,1.65 0 0 0 4.6,15.6 A1.65,1.65 0 0 0 3.1,14.5 H3 A2,2 0 1 1 3,10.5 H3.1 A1.65,1.65 0 0 0 4.6,9.4 A1.65,1.65 0 0 0 4.3,7.6 L4.2,7.5 A2,2 0 1 1 7,4.7 L7.1,4.8 A1.65,1.65 0 0 0 8.9,5.1 A1.65,1.65 0 0 0 10,3.6 V3.5 A2,2 0 1 1 14,3.5 V3.6 A1.65,1.65 0 0 0 15.1,5.1 A1.65,1.65 0 0 0 16.9,4.8 L17,4.7 A2,2 0 1 1 19.8,7.5 L19.7,7.6 A1.65,1.65 0 0 0 19.4,9.4 A1.65,1.65 0 0 0 20.9,10.5 H21 A2,2 0 1 1 21,14.5 H20.9 A1.65,1.65 0 0 0 19.4,15 Z' {
+                Restore-WbMainWindow
+                if ($global:WbNotify.NavigateAction) { & $global:WbNotify.NavigateAction 'Settings' }
+            })
+    )
+
+    $dirItems = @(
+        (& $makeItem 'dir-data' '数据目录' 'Action' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' {
+                Open-WbFolderPath $global:WbNotify.StateDir
+            }),
+        (& $makeItem 'dir-logs' '日志目录' 'Action' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' {
+                $p = Get-WbPrimaryLogFolder
+                if ($p) { Open-WbFolderPath $p }
+            } $false $false $null { [bool](Get-WbPrimaryLogFolder) }),
+        (& $makeItem 'dir-app' '工作台目录' 'Action' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' {
+                if ($global:WbNotify.AppDir) { Open-WbFolderPath $global:WbNotify.AppDir }
+            } $false $false $null { [bool]($global:WbNotify.AppDir -and [System.IO.Directory]::Exists($global:WbNotify.AppDir)) })
+    )
+
+    $themeItems = @(
+        (& $makeItem 'theme-light' '冷白主题' 'Radio' '' {
+                if ($global:WbNotify.ThemeAction) { & $global:WbNotify.ThemeAction 'Light' }
+            } $false $false { (Get-WbTrayThemeName) -eq 'Light' }),
+        (& $makeItem 'theme-dark' '深岩主题' 'Radio' '' {
+                if ($global:WbNotify.ThemeAction) { & $global:WbNotify.ThemeAction 'Dark' }
+            } $false $false { (Get-WbTrayThemeName) -eq 'Dark' })
+    )
+
+    $toggleSetting = {
+        param([string]$SettingKey)
+        $s = $global:WbNotify.State
+        if ($s -and $s.settings) {
+            $s.settings[$SettingKey] = -not [bool]$s.settings[$SettingKey]
+            if ($global:WbNotify.SaveAction) { & $global:WbNotify.SaveAction }
+            if ($global:WbNotify.SyncUiAction) { & $global:WbNotify.SyncUiAction }
+        }
+    }
+
+    return @(
+        (& $makeItem 'open' '打开个人工作台' 'Action' 'M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z M14,14 H20 V20 H14 Z' {
+                Restore-WbMainWindow
+            } $true),
+        (& $makeItem 'sep-1' '' 'Separator' '' $null),
+        (& $makeItem 'jump' '快速跳转' 'Submenu' 'M12,3 L20,7.5 L12,12 L4,7.5 Z M4,12.5 L12,17 L20,12.5 M4,16.5 L12,21 L20,16.5' $null $false $false $null $null $navItems),
+        (& $makeItem 'scan' '立即检查日志' 'Action' 'M20,11 A8,8 0 0 0 6.3,5.3 L4,7.5 M4,3.5 V7.5 H8 M4,13 A8,8 0 0 0 17.7,18.7 L20,16.5 M20,20.5 V16.5 H16' {
+                if ($global:WbNotify.ScanAction) { & $global:WbNotify.ScanAction $true }
+            }),
+        (& $makeItem 'sep-2' '' 'Separator' '' $null),
+        (& $makeItem 'toggle-popup' '桌面提醒弹窗' 'Toggle' '' { & $toggleSetting 'notifyPopup' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyPopup }),
+        (& $makeItem 'toggle-flash' '任务栏闪烁' 'Toggle' '' { & $toggleSetting 'notifyFlash' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyFlash }),
+        (& $makeItem 'toggle-tray' '关闭到托盘' 'Toggle' '' { & $toggleSetting 'closeToTray' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.closeToTray }),
+        (& $makeItem 'toggle-mute' '静音提醒' 'Toggle' '' { & $toggleSetting 'notifyMuted' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyMuted }),
+        (& $makeItem 'sep-3' '' 'Separator' '' $null),
+        (& $makeItem 'dirs' '打开目录' 'Submenu' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' $null $false $false $null $null $dirItems),
+        (& $makeItem 'theme' '外观主题' 'Submenu' 'M12,4 V6 M12,18 V20 M4,12 H6 M18,12 H20 M6.3,6.3 L7.7,7.7 M16.3,16.3 L17.7,17.7 M17.7,6.3 L16.3,7.7 M7.7,16.3 L6.3,17.7 M12,8 A4,4 0 1 0 12,16 A4,4 0 1 0 12,8 Z' $null $false $false $null $null $themeItems),
+        (& $makeItem 'sep-4' '' 'Separator' '' $null),
+        (& $makeItem 'exit' '退出' 'Action' 'M12,3 V11 M7.05,5.05 A8,8 0 1 0 16.95,5.05' {
+                if ($global:WbNotify.ExitAction) { & $global:WbNotify.ExitAction }
+                else { Dispose-WbNotifications; if ($global:WbNotify.Window) { $global:WbNotify.Window.Close() } }
+            } $false $true)
+    )
+}
+
+function global:New-WbTrayMenuController {
+    $items = @(Build-WbTrayMenuItems)
+    $ctrl = [pscustomobject]@{
+        Items = $items
+        Window = $null
+        SubWindow = $null
+        ActiveSubParentId = ''
+        ActiveParentRow = $null
+        SubRowMap = @{}
+        SubCloseTimer = $null
+        DeactivateTimer = $null
+        Closing = $false
+    }
+
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Visible -Value {
+        return [bool]($this.Window -and $this.Window.IsVisible)
+    }
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Left -Value {
+        return (Get-WbTrayMenuGeometry $this.Window).Left
+    }
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Top -Value {
+        return (Get-WbTrayMenuGeometry $this.Window).Top
+    }
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Right -Value {
+        return (Get-WbTrayMenuGeometry $this.Window).Right
+    }
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Bottom -Value {
+        return (Get-WbTrayMenuGeometry $this.Window).Bottom
+    }
+    $ctrl | Add-Member -MemberType ScriptProperty -Name Bounds -Value {
+        return (Get-WbTrayMenuGeometry $this.Window).Bounds
+    }
+
+    $ctrl | Add-Member -MemberType ScriptMethod -Name CancelSubCloseTimer -Value {
+        if ($this.SubCloseTimer) { try { $this.SubCloseTimer.Stop() } catch { }; $this.SubCloseTimer = $null }
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name CloseSubmenu -Value {
+        $this.CancelSubCloseTimer()
+        if ($this.ActiveParentRow) {
+            try { $this.ActiveParentRow.Background = [System.Windows.Media.Brushes]::Transparent } catch { }
+            $this.ActiveParentRow = $null
+        }
+        $this.ActiveSubParentId = ''
+        if ($this.SubWindow) {
+            $sw = $this.SubWindow
+            $this.SubWindow = $null
+            try { $sw.Close() } catch { }
+        }
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name ScheduleSubmenuClose -Value {
+        $this.CancelSubCloseTimer()
+        if (-not $this.SubWindow) { return }
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(150)
+        $self = $this
+        $t.Add_Tick({
+                param($s, $e)
+                $s.Stop()
+                if ($self.SubWindow -and $self.SubWindow.IsMouseOver) { return }
+                $self.CloseSubmenu()
+            }.GetNewClosure())
+        $this.SubCloseTimer = $t
+        $t.Start()
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name ScheduleDeactivateCheck -Value {
+        if ($this.DeactivateTimer) { try { $this.DeactivateTimer.Stop() } catch { }; $this.DeactivateTimer = $null }
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(50)
+        $self = $this
+        $t.Add_Tick({
+                param($s, $e)
+                $s.Stop()
+                $mainActive = [bool]($self.Window -and $self.Window.IsActive)
+                $subActive = [bool]($self.SubWindow -and $self.SubWindow.IsActive)
+                if (-not $mainActive -and -not $subActive) { $self.Close() }
+            }.GetNewClosure())
+        $this.DeactivateTimer = $t
+        $t.Start()
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name OpenSubmenu -Value {
+        param($ParentItem, $RowElement)
+        $this.CancelSubCloseTimer()
+        if (-not $ParentItem -or $ParentItem.Kind -ne 'Submenu' -or -not $this.Window -or -not $this.Window.IsVisible) { return }
+        if ($this.ActiveSubParentId -eq $ParentItem.Id -and $this.SubWindow -and $this.SubWindow.IsVisible) { return }
+        $this.CloseSubmenu()
+
+        $shell = New-WbTrayPopupShell -MinWidth 170
+        $subWin = $shell.Window
+        Copy-WbThemeResources -TargetWindow $subWin
+        foreach ($subItem in @($ParentItem.SubItems)) {
+            [void]$shell.Stack.Children.Add((New-WbTrayMenuRowVisual -Item $subItem -OwnerWindow $subWin -IsSubmenu $true))
+        }
+
+        $self = $this
+        $subWin.Add_MouseEnter({ $self.CancelSubCloseTimer() }.GetNewClosure())
+        $subWin.Add_Deactivated({ $self.ScheduleDeactivateCheck() }.GetNewClosure())
+        $subWin.Add_PreviewKeyDown({
+                param($s, $e)
+                if ($e.Key -eq [System.Windows.Input.Key]::Escape) { $self.Close(); $e.Handled = $true }
+            }.GetNewClosure())
+
+        $subWin.Opacity = 0
+        $subWin.Left = -32000
+        $subWin.Top = -32000
+        $subWin.Show()
+        $subWin.UpdateLayout()
+
+        $scaleX = 1.0; $scaleY = 1.0
+        try {
+            $src = [System.Windows.PresentationSource]::FromVisual($this.Window)
+            if ($src -and $src.CompositionTarget) {
+                $fromDev = $src.CompositionTarget.TransformFromDevice
+                if ($fromDev.M11 -gt 0) { $scaleX = $fromDev.M11 }
+                if ($fromDev.M22 -gt 0) { $scaleY = $fromDev.M22 }
+            }
+        } catch { }
+
+        $shadowMargin = 10.0
+        $rowScreen = $RowElement.PointToScreen([System.Windows.Point]::new(0, 0))
+        $rowDipTop = $rowScreen.Y * $scaleY
+        $waPx = [System.Windows.Forms.Screen]::FromPoint([System.Drawing.Point]::new([int]$rowScreen.X, [int]$rowScreen.Y)).WorkingArea
+        $waLeft = $waPx.Left * $scaleX
+        $waTop = $waPx.Top * $scaleY
+        $waRight = $waPx.Right * $scaleX
+        $waBottom = $waPx.Bottom * $scaleY
+
+        $parentVisibleRight = $this.Window.Left + $this.Window.ActualWidth - $shadowMargin
+        $parentVisibleLeft = $this.Window.Left + $shadowMargin
+        $subCardWidth = $subWin.ActualWidth - ($shadowMargin * 2)
+        $subCardHeight = $subWin.ActualHeight - ($shadowMargin * 2)
+
+        $targetCardLeft = $parentVisibleRight + 4
+        if (($targetCardLeft + $subCardWidth) -gt $waRight) {
+            $targetCardLeft = $parentVisibleLeft - $subCardWidth - 4
+        }
+        if ($targetCardLeft -lt $waLeft) { $targetCardLeft = $waLeft }
+
+        $targetCardTop = $rowDipTop - 6
+        if (($targetCardTop + $subCardHeight) -gt $waBottom) {
+            $targetCardTop = $waBottom - $subCardHeight
+        }
+        if ($targetCardTop -lt $waTop) { $targetCardTop = $waTop }
+
+        $subWin.Left = $targetCardLeft - $shadowMargin
+        $subWin.Top = $targetCardTop - $shadowMargin
+        $subWin.Opacity = 1
+
+        $this.SubWindow = $subWin
+        $this.ActiveSubParentId = $ParentItem.Id
+        $this.ActiveParentRow = $RowElement
+        $RowElement.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Brush.NavSelected')
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name HandleParentRowEnter -Value {
+        param($Item, $RowElement)
+        if ($Item.Kind -eq 'Submenu') {
+            $this.OpenSubmenu($Item, $RowElement)
+        } else {
+            $this.CloseSubmenu()
+        }
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name Close -Value {
+        if ($this.Closing) { return }
+        $this.Closing = $true
+        try {
+            if ($this.DeactivateTimer) { try { $this.DeactivateTimer.Stop() } catch { }; $this.DeactivateTimer = $null }
+            $this.CloseSubmenu()
+            if ($this.Window) {
+                $w = $this.Window
+                $this.Window = $null
+                try { $w.Close() } catch { }
+            }
+            $this.SubRowMap = @{}
+        } finally { $this.Closing = $false }
+    }
+    $ctrl | Add-Member -MemberType ScriptMethod -Name ShowAt -Value {
+        param([System.Drawing.Point]$ScreenPoint)
+        $this.Close()
+
+        $shell = New-WbTrayPopupShell -MinWidth 218
+        $win = $shell.Window
+        Copy-WbThemeResources -TargetWindow $win
+        $this.SubRowMap = @{}
+        foreach ($item in $this.Items) {
+            $row = New-WbTrayMenuRowVisual -Item $item -OwnerWindow $win -IsSubmenu $false
+            if ($item.Kind -eq 'Submenu') { $this.SubRowMap[$item.Id] = $row }
+            [void]$shell.Stack.Children.Add($row)
+        }
+
+        $self = $this
+        $win.Add_Deactivated({ $self.ScheduleDeactivateCheck() }.GetNewClosure())
+        $win.Add_PreviewKeyDown({
+                param($s, $e)
+                if ($e.Key -eq [System.Windows.Input.Key]::Escape) { $self.Close(); $e.Handled = $true }
+            }.GetNewClosure())
+
+        $win.Opacity = 0
+        $win.Left = -32000
+        $win.Top = -32000
+        $win.Show()
+        $win.UpdateLayout()
+
+        $scaleX = 1.0; $scaleY = 1.0
+        try {
+            $src = [System.Windows.PresentationSource]::FromVisual($win)
+            if ($src -and $src.CompositionTarget) {
+                $fromDev = $src.CompositionTarget.TransformFromDevice
+                if ($fromDev.M11 -gt 0) { $scaleX = $fromDev.M11 }
+                if ($fromDev.M22 -gt 0) { $scaleY = $fromDev.M22 }
+            }
+        } catch { }
+
+        $shadowMargin = 10.0
+        $dipX = $ScreenPoint.X * $scaleX
+        $dipY = $ScreenPoint.Y * $scaleY
+        $waPx = [System.Windows.Forms.Screen]::FromPoint($ScreenPoint).WorkingArea
+        $waLeft = $waPx.Left * $scaleX
+        $waTop = $waPx.Top * $scaleY
+        $waRight = $waPx.Right * $scaleX
+        $waBottom = $waPx.Bottom * $scaleY
+
+        $cardW = $win.ActualWidth - ($shadowMargin * 2)
+        $cardH = $win.ActualHeight - ($shadowMargin * 2)
+        $cardLeft = $dipX
+        if (($cardLeft + $cardW) -gt $waRight) { $cardLeft = $dipX - $cardW }
+        if (($cardLeft + $cardW) -gt $waRight) { $cardLeft = $waRight - $cardW }
+        if ($cardLeft -lt $waLeft) { $cardLeft = $waLeft }
+
+        $cardTop = $dipY - $cardH
+        if ($cardTop -lt $waTop) { $cardTop = $dipY }
+        if (($cardTop + $cardH) -gt $waBottom) { $cardTop = $waBottom - $cardH }
+        if ($cardTop -lt $waTop) { $cardTop = $waTop }
+
+        $win.Left = $cardLeft - $shadowMargin
+        $win.Top = $cardTop - $shadowMargin
+        $win.Opacity = 1
+        $this.Window = $win
+
+        try {
+            Initialize-WbNotifyNative
+            $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
+            if ($hwnd -ne [IntPtr]::Zero) { [void][WbNotifyNative]::SetForegroundWindow($hwnd) }
+            [void]$win.Activate()
+        } catch { }
+    }
+    return $ctrl
+}
+
+function global:Sync-WbTrayMuteMenu {
+    # WPF 托盘菜单每次弹出都会读取最新设置并同步主题；保留此函数供设置页勾选联动调用。
 }
 
 function global:Initialize-TrayIcon {
@@ -162,76 +771,21 @@ function global:Initialize-TrayIcon {
         } else {
             [System.Drawing.SystemIcons]::Application.Clone()
         })
-    $menu = New-Object System.Windows.Forms.ContextMenuStrip
-    $openItem = New-Object System.Windows.Forms.ToolStripMenuItem('打开个人工作台')
-    $openItem.Font = [System.Drawing.Font]::new($openItem.Font, [System.Drawing.FontStyle]::Bold)
-    $scanItem = New-Object System.Windows.Forms.ToolStripMenuItem('立即检查日志')
-    $muteItem = New-Object System.Windows.Forms.ToolStripMenuItem('静音提醒')
-    $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem('退出')
-    [void]$menu.Items.Add($openItem)
-    [void]$menu.Items.Add($scanItem)
-    [void]$menu.Items.Add($muteItem)
-    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    [void]$menu.Items.Add($exitItem)
-    $openItem.Add_Click({ Invoke-WbTrayCommand 1 })
-    $scanItem.Add_Click({ Invoke-WbTrayCommand 2 })
-    $muteItem.Add_Click({ Invoke-WbTrayCommand 3 })
-    $exitItem.Add_Click({ Invoke-WbTrayCommand 4 })
-    $closeTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $closeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
-    $closeTimer.Add_Tick({ Close-WbTrayMenuWithOverflow })
-    $menu.Add_Opened({
-            $ctx = $global:WbNotify
-            $ctx.MuteItem.Checked = [bool]$ctx.State.settings.notifyMuted
-            $ctx.TrayOverflowSeen = $false
-            Close-WbTrayMenuWithOverflow
-            $ctx.TrayCloseTimer.Start()
-        })
-    $menu.Add_Closed({ $global:WbNotify.TrayCloseTimer.Stop() })
+    $menu = New-WbTrayMenuController
     $tray = New-Object System.Windows.Forms.NotifyIcon
     $tray.Icon = $icon
     $tray.Text = '个人工作台'
     $ctx.TrayIcon = $tray
     $ctx.TrayOwnedIcon = $icon
     $ctx.TrayMenu = $menu
-    $ctx.MuteItem = $muteItem
-    $ctx.TrayCloseTimer = $closeTimer
+
+    # 不交给 NotifyIcon 自动弹出，避免高缩放下菜单落到屏幕左上角。
     $tray.Add_MouseUp({
             param($sender, $eventArgs)
             if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
                 $trayMenu = $global:WbNotify.TrayMenu
-                if ($trayMenu -and -not $trayMenu.IsDisposed) {
-                    # 获取鼠标坐标和显示菜单必须使用同一 DPI 上下文，避免多屏缩放造成偏移。
-                    $previousDpi = [IntPtr]::Zero
-                    try {
-                        try { $previousDpi = [WbNotifyNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) } catch [System.EntryPointNotFoundException] { }
-                        $point = [System.Drawing.Point]::new(0, 0)
-                        if (-not [WbNotifyNative]::GetPhysicalCursorPos([ref]$point)) { $point = [System.Windows.Forms.Cursor]::Position }
-                        $trayMenu.Show($point, [System.Windows.Forms.ToolStripDropDownDirection]::AboveRight)
-                        $area = [System.Windows.Forms.Screen]::FromPoint($point).WorkingArea
-                        $x = [Math]::Max($area.Left, [Math]::Min($point.X, $area.Right - $trayMenu.Width))
-                        $y = [Math]::Max($area.Top, [Math]::Min($point.Y - $trayMenu.Height, $area.Bottom - $trayMenu.Height))
-                        [void][WbNotifyNative]::SetWindowPos($trayMenu.Handle, [IntPtr]::Zero, $x, $y, 0, 0, 0x15)
-                        # 使用菜单本地坐标裁出圆角，尺寸随实际菜单布局变化。
-                        $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-                        try {
-                            $diameter = 16
-                            $width = $trayMenu.Width; $height = $trayMenu.Height
-                            $path.AddArc(0, 0, $diameter, $diameter, 180, 90)
-                            $path.AddArc($width - $diameter, 0, $diameter, $diameter, 270, 90)
-                            $path.AddArc($width - $diameter, $height - $diameter, $diameter, $diameter, 0, 90)
-                            $path.AddArc(0, $height - $diameter, $diameter, $diameter, 90, 90)
-                            $path.CloseFigure()
-                            $oldRegion = $trayMenu.Region
-                            $trayMenu.Region = [System.Drawing.Region]::new($path)
-                            if ($oldRegion) { $oldRegion.Dispose() }
-                        } finally { $path.Dispose() }
-                    } finally {
-                        if ($previousDpi -ne [IntPtr]::Zero) { [void][WbNotifyNative]::SetThreadDpiAwarenessContext($previousDpi) }
-                    }
-                    # WPF 消息循环中手动显示的 WinForms 菜单必须成为前台窗口，
-                    # 否则外部点击仍由 Explorer 接收，菜单无法自动取消。
-                    [void][WbNotifyNative]::SetForegroundWindow($trayMenu.Handle)
+                if ($trayMenu) {
+                    $trayMenu.ShowAt([System.Windows.Forms.Cursor]::Position)
                 }
             }
         })
@@ -246,14 +800,12 @@ function global:Dispose-TrayIcon {
         try { $ctx.TrayIcon.Visible = $false } catch { }
         try { $ctx.TrayIcon.Dispose() } catch { }
     }
-    if ($ctx.TrayCloseTimer) { $ctx.TrayCloseTimer.Stop() }
-    if ($ctx.TrayMenu) { try { $ctx.TrayMenu.Dispose() } catch { } }
+    if ($ctx.TrayMenu) { try { $ctx.TrayMenu.Close() } catch { } }
     if ($ctx.TrayOwnedIcon) { try { $ctx.TrayOwnedIcon.Dispose() } catch { } }
     $ctx.TrayIcon = $null
-    $ctx.TrayOwnedIcon = $null
     $ctx.TrayMenu = $null
+    $ctx.TrayOwnedIcon = $null
     $ctx.MuteItem = $null
-    $ctx.TrayCloseTimer = $null
 }
 
 function global:Test-WindowsToastAvailable {
@@ -304,15 +856,7 @@ function global:Show-CompletionPopup {
     $popup.SizeToContent = [System.Windows.SizeToContent]::Height
     $popup.Width = 360
     $popup.Tag = $TaskId
-    $resourceKeys = @(
-        'Brush.Surface', 'Brush.SurfaceAlt', 'Brush.SurfaceSubtle', 'Brush.Border', 'Brush.Text', 'Brush.TextMuted',
-        'Brush.Accent', 'Brush.AccentHover', 'Brush.AccentSoft', 'Brush.OnAccent', 'Brush.Done',
-        'Brush.Green', 'Brush.GreenSoft', 'Brush.Orange', 'Brush.OrangeSoft', 'Font.UI', 'Button.Base', 'Button.Primary'
-    )
-    foreach ($key in $resourceKeys) {
-        if ($mainWindow -and $mainWindow.Resources.Contains($key)) { $popup.Resources[$key] = $mainWindow.Resources[$key] }
-    }
-    if ($popup.Resources.Contains('Font.UI')) { $popup.FontFamily = $popup.Resources['Font.UI'] }
+    Copy-WbThemeResources -TargetWindow $popup -SourceWindow $mainWindow
 
     $card = New-Object System.Windows.Controls.Border
     $card.Name = 'NotifyCard'
@@ -458,17 +1002,22 @@ function global:Initialize-WbNotifySupport {
         [Parameter(Mandatory)][string]$StateDir,
         [Parameter(Mandatory)][string]$MutexSuffix,
         [string]$IconPath = '',
+        [string]$AppDir = '',
         [bool]$Automated = $false,
         [scriptblock]$SaveAction = $null,
         [scriptblock]$ScanAction = $null,
         [scriptblock]$ExitAction = $null,
-        [scriptblock]$LocateAction = $null
+        [scriptblock]$LocateAction = $null,
+        [scriptblock]$NavigateAction = $null,
+        [scriptblock]$ThemeAction = $null,
+        [scriptblock]$GetThemeAction = $null,
+        [scriptblock]$SyncUiAction = $null
     )
     $global:WbNotify = @{
-        Window = $Window; State = $State; StateDir = $StateDir; MutexSuffix = $MutexSuffix; IconPath = $IconPath
+        Window = $Window; State = $State; StateDir = $StateDir; MutexSuffix = $MutexSuffix; IconPath = $IconPath; AppDir = $AppDir
         Automated = $Automated; SaveAction = $SaveAction; ScanAction = $ScanAction; ExitAction = $ExitAction; LocateAction = $LocateAction
+        NavigateAction = $NavigateAction; ThemeAction = $ThemeAction; GetThemeAction = $GetThemeAction; SyncUiAction = $SyncUiAction
         TrayIcon = $null; TrayOwnedIcon = $null; TrayMenu = $null; MuteItem = $null
-        TrayCloseTimer = $null; TrayOverflowSeen = $false
         Popups = New-Object System.Collections.ArrayList; HwndSource = $null; HwndHook = $null; ActivateMessage = [uint32]0
         SessionEndingHandler = $null; LastFlashResult = $null; LastError = $null
     }

@@ -124,53 +124,82 @@ try {
     $script:ScanCount = 0
     $script:SaveCount = 0
     $script:ExitCount = 0
-    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id }
+    $script:NavPage = ''
+    $script:CurrentTheme = 'Light'
+    $script:SyncUiCount = 0
+    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -AppDir $Repo -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id } -NavigateAction { param($page) $script:NavPage = [string]$page } -ThemeAction { param($themeName) $script:CurrentTheme = [string]$themeName; $t = $main.Resources['Theme.' + $themeName]; foreach ($k in @($t.Keys)) { $main.Resources[$k] = $t[$k] } } -GetThemeAction { return $script:CurrentTheme } -SyncUiAction { $script:SyncUiCount++ }
     Assert-True ($global:WbNotify.TrayIcon -and $global:WbNotify.TrayIcon.Visible) 'NotifyIcon 已创建并可见'
+    $trayMenu = $global:WbNotify.TrayMenu
+    $itemIds = @($trayMenu.Items | Where-Object { $_.Kind -ne 'Separator' } | ForEach-Object { $_.Id })
+    Assert-True (($itemIds -join ',') -eq 'open,jump,scan,toggle-popup,toggle-flash,toggle-tray,toggle-mute,dirs,theme,exit') '托盘菜单包含打开、跳转、检查、四项开关、目录、主题与退出'
     Assert-True ($null -eq $global:WbNotify.TrayIcon.ContextMenuStrip) '禁用 NotifyIcon 自动菜单定位'
-    $previousCursor = [System.Windows.Forms.Cursor]::Position
-    try {
-        $previousDpi = [WbNotifyNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
-        try {
-            $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-            $point = [System.Drawing.Point]::new($area.Left + 200, $area.Top + 400)
-            [System.Windows.Forms.Cursor]::Position = $point
-            $onMouseUp = $global:WbNotify.TrayIcon.GetType().GetMethod('OnMouseUp', [System.Reflection.BindingFlags]'Instance,NonPublic')
-            [void]$onMouseUp.Invoke($global:WbNotify.TrayIcon, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, 0, 0, 0)))
-            $bounds = $global:WbNotify.TrayMenu.Bounds
-            Assert-True ($bounds.X -eq $point.X -and $bounds.Bottom -eq $point.Y) '托盘菜单位于右键位置右上方' "cursor=$point menu=$bounds"
-            Assert-True ($global:WbNotify.TrayMenu.Region -and -not $global:WbNotify.TrayMenu.Region.IsVisible(0, 0) -and $global:WbNotify.TrayMenu.Region.IsVisible(10, 10)) '托盘菜单圆角裁剪生效'
-        } finally {
-            if ($previousDpi -ne [IntPtr]::Zero) { [void][WbNotifyNative]::SetThreadDpiAwarenessContext($previousDpi) }
-        }
-    } finally {
-        $global:WbNotify.TrayMenu.Close()
-        [System.Windows.Forms.Cursor]::Position = $previousCursor
-    }
-    $overflowProbe = ${function:global:Get-WbTrayOverflowWindow}
-    try {
-        ${function:global:Get-WbTrayOverflowWindow} = { [IntPtr]::Zero }
-        $global:WbNotify.TrayMenu.Show([System.Drawing.Point]::new(100, 100))
-        Pump-Wpf 80
-        $global:WbNotify.TrayOverflowSeen = $true
-        $global:WbNotify.TrayCloseTimer.Start()
-        Pump-Wpf 250
-        Assert-True (-not $global:WbNotify.TrayMenu.Visible) '托盘溢出面板隐藏后自动关闭菜单'
-    } finally {
-        ${function:global:Get-WbTrayOverflowWindow} = $overflowProbe
-        $global:WbNotify.TrayMenu.Close()
-        Pump-Wpf 50
-    }
+    $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $cursorPoint = [System.Drawing.Point]::new($workArea.Right - 20, $workArea.Bottom - 20)
+    [System.Windows.Forms.Cursor]::Position = $cursorPoint
+    $actualCursor = [System.Windows.Forms.Cursor]::Position
+    $mouseArgs = [System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::Right, 1, $cursorPoint.X, $cursorPoint.Y, 0)
+    $onMouseUp = $global:WbNotify.TrayIcon.GetType().GetMethod('OnMouseUp', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    [void]$onMouseUp.Invoke($global:WbNotify.TrayIcon, @($mouseArgs))
+    Pump-Wpf 120
+    $nearActualCursor = $trayMenu.Left -le ($actualCursor.X + 4) -and $trayMenu.Right -ge ($actualCursor.X - 4) -and $trayMenu.Top -le ($actualCursor.Y + 4) -and $trayMenu.Bottom -ge ($actualCursor.Y - 4)
+    Assert-True ($trayMenu.Visible -and $nearActualCursor) '托盘右键弹窗贴近实际鼠标位置' "cursor=$actualCursor menu=$($trayMenu.Bounds)"
+    $trayMenu.ShowAt($cursorPoint)
+    Pump-Wpf 120
+    $nearBottomRight = $trayMenu.Visible -and $trayMenu.Left -ge $workArea.Left -and $trayMenu.Right -le $workArea.Right -and $trayMenu.Top -ge $workArea.Top -and $trayMenu.Bottom -le $workArea.Bottom -and $trayMenu.Right -ge ($cursorPoint.X - 4) -and $trayMenu.Bottom -ge ($cursorPoint.Y - 4)
+    Assert-True $nearBottomRight '托盘右键弹窗在工作区右下角高DPI对齐且不越界' "cursor=$cursorPoint menu=$($trayMenu.Bounds) wa=$workArea"
+    $jumpItem = $trayMenu.Items | Where-Object { $_.Id -eq 'jump' } | Select-Object -First 1
+    $trayMenu.OpenSubmenu($jumpItem, $trayMenu.SubRowMap['jump'])
+    Pump-Wpf 100
+    Assert-True ($null -ne $trayMenu.SubWindow -and $trayMenu.SubWindow.IsVisible) '托盘快速跳转二级菜单正常展开'
+    $trayMenu.Close()
+    Pump-Wpf 50
+    Assert-True (-not $trayMenu.Visible -and $null -eq $trayMenu.SubWindow) '关闭托盘菜单同时收起二级菜单'
+
+    $findItem = { param($id) $trayMenu.Items | Where-Object { $_.Id -eq $id } | Select-Object -First 1 }
     $main.Hide()
-    Invoke-WbTrayCommand 1
+    (& $findItem 'open').PerformClick()
     Pump-Wpf 100
     Assert-True ($main.IsVisible) '打开个人工作台菜单恢复主窗口'
-    Invoke-WbTrayCommand 2
+    (& $findItem 'scan').PerformClick()
     Assert-True ($script:ScanCount -eq 1) '立即检查日志菜单触发手动扫描'
     $muteBefore = [bool]$state.settings.notifyMuted
-    Invoke-WbTrayCommand 3
-    Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq 1) '静音提醒菜单切换并保存设置'
-    Invoke-WbTrayCommand 4
+    (& $findItem 'toggle-mute').PerformClick()
+    Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq 1 -and $script:SyncUiCount -eq 1) '静音提醒开关切换、保存并同步界面'
+    $popupBefore = [bool]$state.settings.notifyPopup
+    (& $findItem 'toggle-popup').PerformClick()
+    Assert-True (([bool]$state.settings.notifyPopup -ne $popupBefore) -and $script:SaveCount -eq 2) '桌面提醒弹窗开关切换并保存设置'
+    $state.settings.notifyPopup = $true
+    $state.settings.notifyMuted = $false
+    $navNand = $jumpItem.SubItems | Where-Object { $_.Id -eq 'nav-nand' } | Select-Object -First 1
+    $navNand.PerformClick()
+    Assert-True ($script:NavPage -eq 'Nand') '快速跳转二级菜单触发目标页面导航'
+    $themeItem = & $findItem 'theme'
+    $themeDark = $themeItem.SubItems | Where-Object { $_.Id -eq 'theme-dark' } | Select-Object -First 1
+    $themeDark.PerformClick()
+    Assert-True ($script:CurrentTheme -eq 'Dark') '外观主题二级菜单切换至深岩主题'
+    $themeLight = $themeItem.SubItems | Where-Object { $_.Id -eq 'theme-light' } | Select-Object -First 1
+    $themeLight.PerformClick()
+    (& $findItem 'exit').PerformClick()
     Assert-True ($script:ExitCount -eq 1) '退出菜单触发退出操作'
+
+    foreach ($menuTheme in 'Light', 'Dark') {
+        $script:CurrentTheme = $menuTheme
+        $themeDict = $main.Resources['Theme.' + $menuTheme]
+        foreach ($k in @($themeDict.Keys)) { $main.Resources[$k] = $themeDict[$k] }
+        $trayMenu.ShowAt([System.Drawing.Point]::new(600, 600))
+        Pump-Wpf 100
+        $w = $trayMenu.Window
+        $w.UpdateLayout()
+        $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap(([int][math]::Ceiling($w.ActualWidth)), ([int][math]::Ceiling($w.ActualHeight)), 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+        $rtb.Render($w)
+        $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+        $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+        $fs = [System.IO.File]::OpenWrite((Join-Path $run ("tray-menu-$menuTheme.png")))
+        try { $enc.Save($fs) } finally { $fs.Dispose() }
+        $trayMenu.Close()
+        Pump-Wpf 40
+    }
+    $script:CurrentTheme = 'Light'
     $expectedStructSize = $(if ([IntPtr]::Size -eq 8) { 32 } else { 20 })
     $actualStructSize = [System.Runtime.InteropServices.Marshal]::SizeOf([System.Activator]::CreateInstance([WbNotifyFlashInfo]))
     Assert-True ($actualStructSize -eq $expectedStructSize) "FLASHWINFO 布局为 $expectedStructSize 字节" "actual=$actualStructSize"

@@ -49,7 +49,7 @@
             </Border>
             <TextBlock Text="个人工作台" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
                        VerticalAlignment="Center" Margin="9,0,0,0"/>
-            <Button x:Name="SidebarToggle" Style="{StaticResource Button.Ghost}"
+            <Button x:Name="SidebarToggle" Style="{StaticResource Button.SidebarToggle}"
                     Width="24" Height="24" MinWidth="24" Padding="0" Margin="6,0,0,0"
                     shell:WindowChrome.IsHitTestVisibleInChrome="True"
                     ToolTip="收起导航栏 (Ctrl+B)" AutomationProperties.Name="收起导航栏">
