@@ -110,6 +110,24 @@ function Get-WbRemoteHostName([string]$UncRoot) {
     return ''
 }
 
+# 镜像子目录名：UNC 来源用测试机 IP/主机名（如 10.13.103.5），非 UNC 已实现来源回退来源 ID。
+function Get-WbRemoteMirrorFolderName($Source) {
+    $hostName = Get-WbRemoteHostName ([string]$Source.uncRoot)
+    if ($hostName) { return $hostName }
+    return [string]$Source.id
+}
+
+# 旧版本镜像按来源 ID 命名（_wb_remote\src_xxx）；首次运行自动改名迁移，避免重复复制。
+function Move-WbLegacyMirrorFolder {
+    param([string]$MirrorRoot, [string]$SourceId, [string]$TargetFolder)
+    if (-not $MirrorRoot -or -not $SourceId -or $TargetFolder -eq $SourceId) { return }
+    $legacy = Join-Path $MirrorRoot $SourceId
+    $target = Join-Path $MirrorRoot $TargetFolder
+    if ([System.IO.Directory]::Exists($legacy) -and -not [System.IO.Directory]::Exists($target)) {
+        try { [System.IO.Directory]::Move($legacy, $target) } catch { }
+    }
+}
+
 function Get-WbSessionTestComputer {
     param(
         [string]$Path,
@@ -221,9 +239,13 @@ function Invoke-WbRemoteMirror {
     if ($null -eq $State.settings.syncSourceStatus -or $State.settings.syncSourceStatus -isnot [hashtable]) {
         $State.settings.syncSourceStatus = @{}
     }
+    $usedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($source in $sources) {
         $sourceId = [string]$source.id
         $sourceName = [string]$source.name
+        $mirrorFolder = Get-WbRemoteMirrorFolderName $source
+        if (-not $usedFolders.Add($mirrorFolder)) { $mirrorFolder = $sourceId }
+        [void]$usedFolders.Add($mirrorFolder)
         $sourceResult = @{
             SourceId = $sourceId; Name = $sourceName; Ok = $false; Copied = 0; Skipped = 0
             ErrorCategory = $null; ErrorCode = 0; Message = $null; CheckedAt = $Now.ToString('o')
@@ -232,7 +254,8 @@ function Invoke-WbRemoteMirror {
             $test = Test-WbRemoteSource $source
             if (-not $test.Ok) { throw ([System.ComponentModel.Win32Exception]::new($test.Code, $test.Message)) }
             $sourceRoot = [System.IO.Path]::GetFullPath([string]$source.uncRoot).TrimEnd('\')
-            $sourceMirror = Join-Path (Join-Path $mirrorRoot $sourceId) ''
+            $sourceMirror = Join-Path (Join-Path $mirrorRoot $mirrorFolder) ''
+            Move-WbLegacyMirrorFolder -MirrorRoot $mirrorRoot -SourceId $sourceId -TargetFolder $mirrorFolder
             $files = New-Object System.Collections.ArrayList
             foreach ($file in [System.IO.Directory]::EnumerateFiles($sourceRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
                 [void]$files.Add($file)

@@ -286,6 +286,18 @@ try {
     Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_remote\src_ip\Lot\session1.dat') -State $computerState) -eq '10.0.0.10') 'SMB 镜像 Session 应显示来源 IP'
     Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_rdp\10.0.0.20\session1.dat') -State $computerState) -eq '10.0.0.20') 'RDP 镜像 Session 应显示测试机 IP'
     Assert-True ((Get-WbSessionTestComputer -Path '\\10.0.0.30\Logs\session1.dat' -State $computerState) -eq '10.0.0.30') '直接 UNC Session 应显示共享主机'
+    Assert-True ((Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_remote\10.0.0.50\Log\session1.dat') -State $computerState) -eq '10.0.0.50') '按 IP 命名的镜像目录应显示对应 IP'
+
+    # 13b. 镜像目录命名：UNC 来源按测试机 IP/主机名，非 UNC 回退来源 ID；旧版来源 ID 目录自动迁移。
+    Assert-True ((Get-WbRemoteMirrorFolderName @{ id = 'src_ip2'; uncRoot = '\\10.0.0.40\Logs' }) -eq '10.0.0.40') '镜像目录名应按测试机 IP 命名'
+    Assert-True ((Get-WbRemoteMirrorFolderName @{ id = 'src_local'; uncRoot = 'D:\local\logs' }) -eq 'src_local') '非 UNC 来源镜像目录名应回退来源 ID'
+    $legacyRoot = Join-Path $run 'legacy-mirror'
+    Write-TestFile (Join-Path $legacyRoot '_wb_remote\src_old\Lot\session1.dat') 'legacy'
+    Move-WbLegacyMirrorFolder -MirrorRoot (Join-Path $legacyRoot '_wb_remote') -SourceId 'src_old' -TargetFolder '10.0.0.40'
+    Assert-True ([System.IO.File]::Exists((Join-Path $legacyRoot '_wb_remote\10.0.0.40\Lot\session1.dat'))) '旧版按来源 ID 命名的镜像目录应迁移为按 IP 命名'
+    Assert-True (-not [System.IO.Directory]::Exists((Join-Path $legacyRoot '_wb_remote\src_old'))) '迁移后旧目录应不存在'
+    Move-WbLegacyMirrorFolder -MirrorRoot (Join-Path $legacyRoot '_wb_remote') -SourceId 'src_old' -TargetFolder '10.0.0.40'
+    Assert-True ([System.IO.File]::Exists((Join-Path $legacyRoot '_wb_remote\10.0.0.40\Lot\session1.dat'))) '旧目录已不存在时重复迁移应静默跳过'
 
     # 14. 活动未关闭句柄（OpenHandle）真流长度探测：写入方保持打开并追加数据（包括不修改 mtime 的极端场景）。
     $liveDir = Join-Path $run 'live_probe'
