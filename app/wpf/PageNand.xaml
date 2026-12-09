@@ -23,9 +23,17 @@
                 <TextBlock Grid.Column="0" Text="NAND 计时" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
                            ToolTip="查看阶段进度与 ETA；文件读取和计时在后台并行计算"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                  <Button x:Name="NandChoose" Content="选择 session…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
-                  <Button x:Name="NandChooseFolder" Content="选择文件夹…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
-                  <Button x:Name="NandResume" Content="追加续跑段…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
+                  <Button x:Name="NandAdd" Content="添加 session ▾" Style="{StaticResource PageButton}" Margin="0,0,6,0"
+                          ToolTip="单独添加 session 日志：可多选文件，或递归扫描文件夹">
+                    <Button.ContextMenu>
+                      <ContextMenu>
+                        <MenuItem Header="选择 session 文件…（可多选）" Tag="Files"/>
+                        <MenuItem Header="递归选择文件夹…" Tag="Folder"/>
+                      </ContextMenu>
+                    </Button.ContextMenu>
+                  </Button>
+                  <Button x:Name="NandResume" Content="追加续跑段…" Style="{StaticResource PageButton}" Margin="0,0,6,0"
+                          ToolTip="仅用于同一任务中断后的 ChainId 续跑"/>
                   <Button x:Name="NandRecalc" Content="计算" Style="{StaticResource Button.Primary}" MinWidth="100"/>
                 </StackPanel>
               </Grid>

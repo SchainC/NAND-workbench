@@ -2400,6 +2400,23 @@ function Find-NandSessionFilesInFolder([string]$FolderPath) {
 function Get-NandSessionFilesFromFolder([string]$FolderPath) {
     return @((Find-NandSessionFilesInFolder $FolderPath).Files)
 }
+function Set-NandAddMenuState([bool]$Scanning) {
+    $u = $script:Ui
+    if (-not $u.NandAdd) { return }
+    if ($u.NandAdd.ContextMenu) {
+        foreach ($item in @($u.NandAdd.ContextMenu.Items)) {
+            $tag = [string]$item.Tag
+            if ($tag -eq 'Files') {
+                $item.IsEnabled = -not $Scanning
+            } elseif ($tag -eq 'Folder' -or $tag -eq 'Cancel') {
+                $item.Header = $(if ($Scanning) { '取消扫描' } else { '递归选择文件夹…' })
+                $item.Tag = $(if ($Scanning) { 'Cancel' } else { 'Folder' })
+                $item.IsEnabled = $true
+            }
+        }
+    }
+    $u.NandAdd.Content = $(if ($Scanning) { '取消扫描 ▾' } else { '添加 session ▾' })
+}
 function Stop-NandFolderScan {
     $job = $script:Nand.ScanJob
     $script:Nand.ScanJob = $null
@@ -2407,13 +2424,13 @@ function Stop-NandFolderScan {
         if ($job.Timer) { try { $job.Timer.Stop() } catch { } }
         if ($job.Ps) { try { $job.Ps.Stop() } catch { }; try { $job.Ps.Dispose() } catch { } }
     }
-    if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $true }
+    Set-NandAddMenuState $false
 }
 function Start-NandFolderScan([string]$FolderPath) {
     Stop-NandFolderScan
     $script:Nand.ScanGen++
     $gen = $script:Nand.ScanGen
-    if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $false }
+    Set-NandAddMenuState $true
     Set-NandDetailState 'Loading'
     $script:Ui.NandDetail.Text = "正在扫描文件夹及其子目录中的 session*.dat：$FolderPath"
     $ps = [powershell]::Create()
@@ -2448,11 +2465,12 @@ function Start-NandFolderScan([string]$FolderPath) {
     $timer = New-Object System.Windows.Threading.DispatcherTimer
     $timer.Interval = [TimeSpan]::FromMilliseconds(80)
     $timer.Add_Tick({
+            param($s, $e)
             $job = $script:Nand.ScanJob
             if (-not $job -or -not $job.Async.IsCompleted) { return }
-            $timer.Stop()
+            if ($s) { $s.Stop() } else { $timer.Stop() }
             $script:Nand.ScanJob = $null
-            if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $true }
+            Set-NandAddMenuState $false
             $res = $null
             try {
                 $out = $job.Ps.EndInvoke($job.Async)
@@ -3174,8 +3192,7 @@ $script:UiNamesShell = @(
 )
 $script:UiNamesByPage = @{
     Nand = @(
-        'NandChooseFolder',
-        'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
+        'NandAdd', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
         'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionEmpty',
         'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
         'NandBind', 'NandBindConfirm', 'NandStageGrid', 'NandStageEmpty', 'NandSplitGrid', 'NandDiagSection', 'NandDiagToggle', 'NandDiagPanel', 'NandDetail'
@@ -3332,30 +3349,51 @@ function Remove-NandSelectedSessions {
 }
 function Initialize-Nand {
     $u = $script:Ui
-    $u.NandChooseFolder.Add_Click({
-            Add-Type -AssemblyName System.Windows.Forms
-            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dlg.Description = '选择包含 session*.dat 的文件夹'
-            $last = [string]$script:State.settings.lastSessionDir
-            if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.SelectedPath = $last }
-            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-                $script:State.settings.lastSessionDir = $dlg.SelectedPath; Save-State
-                Start-NandFolderScan $dlg.SelectedPath
-            }
-        })
-    $u.NandChoose.Add_Click({
-            $dlg = New-Object Microsoft.Win32.OpenFileDialog
-            try {
-                $dlg.Filter = 'session 日志|session*.dat|所有文件|*.*'
-                $dlg.Multiselect = $true
-                $last = [string]$script:State.settings.lastSessionDir
-                if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
-                elseif ([System.IO.Directory]::Exists([string]$script:State.settings.logRoot)) { $dlg.InitialDirectory = [string]$script:State.settings.logRoot }
-                if ($dlg.ShowDialog($script:Window)) {
-                    $script:State.settings.lastSessionDir = [System.IO.Path]::GetDirectoryName($dlg.FileNames[0]); Save-State
-                    Add-NandSessions $dlg.FileNames 'Continue' ''
-                }
-            } finally { }
+    if ($u.NandAdd.ContextMenu) {
+        foreach ($item in @($u.NandAdd.ContextMenu.Items)) {
+            $item.Add_Click({
+                    param($s, $e)
+                    switch ([string]$s.Tag) {
+                        'Files' {
+                            $dlg = New-Object Microsoft.Win32.OpenFileDialog
+                            try {
+                                $dlg.Filter = 'session 日志|session*.dat|所有文件|*.*'
+                                $dlg.Multiselect = $true
+                                $last = [string]$script:State.settings.lastSessionDir
+                                if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
+                                elseif ([System.IO.Directory]::Exists([string]$script:State.settings.logRoot)) { $dlg.InitialDirectory = [string]$script:State.settings.logRoot }
+                                if ($dlg.ShowDialog($script:Window)) {
+                                    $script:State.settings.lastSessionDir = [System.IO.Path]::GetDirectoryName($dlg.FileNames[0]); Save-State
+                                    Add-NandSessions $dlg.FileNames 'Continue' ''
+                                }
+                            } finally { }
+                        }
+                        'Folder' {
+                            Add-Type -AssemblyName System.Windows.Forms
+                            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+                            $dlg.Description = '选择包含 session*.dat 的文件夹'
+                            $last = [string]$script:State.settings.lastSessionDir
+                            if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.SelectedPath = $last }
+                            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                                $script:State.settings.lastSessionDir = $dlg.SelectedPath; Save-State
+                                Start-NandFolderScan $dlg.SelectedPath
+                            }
+                        }
+                        'Cancel' {
+                            Stop-NandFolderScan
+                            Set-NandDetailState 'Normal'
+                            $script:Ui.NandDetail.Text = '已取消扫描，已导入的 session 保持原样。'
+                        }
+                    }
+                })
+        }
+    }
+    $u.NandAdd.Add_Click({
+            $menu = $script:Ui.NandAdd.ContextMenu
+            if (-not $menu) { return }
+            $menu.PlacementTarget = $script:Ui.NandAdd
+            $menu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+            $menu.IsOpen = $true
         })
     $u.NandBrowse.Add_Click({
             $dlg = New-Object Microsoft.Win32.OpenFileDialog

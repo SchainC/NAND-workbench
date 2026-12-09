@@ -20,6 +20,10 @@ $sessionB = Join-Path $die12 'session120000.dat'
 Copy-Item (Join-Path $fixtureRoot 'session100000.dat') $sessionA
 Copy-Item (Join-Path $fixtureRoot 'multi-session120000.dat') $sessionB
 Copy-Item (Join-Path $fixtureRoot 'QA PE Single.json') (Join-Path $root 'QA PE Single.json')
+$scanDir = Join-Path $run 'scan-input'
+$scanNested = Join-Path $scanDir 'nested'
+[void][IO.Directory]::CreateDirectory($scanNested)
+Copy-Item (Join-Path $fixtureRoot 'session100000.dat') (Join-Path $scanNested 'session900000.dat')
 $missingJsonSession = Join-Path (Join-Path $root 'Die99') 'session999999.dat'
 [void][IO.Directory]::CreateDirectory((Split-Path $missingJsonSession))
 @('<Script>missing-plan.json','<Die>99','[20261203-120000]program_0001 <block>1') | Set-Content -Encoding UTF8 $missingJsonSession

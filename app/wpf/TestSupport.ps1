@@ -34,6 +34,42 @@ function Run-NandMultiFolderTest {
             $txt = [regex]::Replace($txt, '(?m)^<Script>.*$', '<Script> ' + $pair[1])
             [System.IO.File]::WriteAllText($pair[0], $txt, (New-Object System.Text.UTF8Encoding($false)))
         }
+
+        $menuItems = @($script:Ui.NandAdd.ContextMenu.Items)
+        $menuTags = @($menuItems | ForEach-Object { [string]$_.Tag })
+        $menuHeaders = @($menuItems | ForEach-Object { [string]$_.Header })
+        Add-NandCheck 'NAND 合并为添加 session 入口且菜单两项' ($menuItems.Count -eq 2 -and ($menuTags -join ',') -eq 'Files,Folder' -and ($menuHeaders -join '|') -match 'session 文件' -and ($menuHeaders -join '|') -match '文件夹') ("tags=$($menuTags -join ',') headers=$($menuHeaders -join '|')")
+        Add-NandCheck '旧选择入口移除且追加续跑保留' ($null -eq $script:Ui.NandChoose -and $null -eq $script:Ui.NandChooseFolder -and $null -ne $script:Ui.NandResume) ''
+
+        $scanDir = Join-Path $root 'scan-input'
+        $script:Nand.Segments = @((New-NandSegment $sA 'Continue' '' 'keep-chain'))
+        $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = 'keep-chain'
+        Update-NandSessionRows
+        $beforeCancel = $script:Nand.Segments.Count
+        Start-NandFolderScan $scanDir
+        $cancelItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Cancel' }) | Select-Object -First 1
+        $filesItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Files' }) | Select-Object -First 1
+        $duringScan = ([string]$script:Ui.NandAdd.Content -match '取消扫描') -and ($null -ne $cancelItem) -and ([string]$cancelItem.Header -eq '取消扫描') -and (-not $filesItem.IsEnabled)
+        Stop-NandFolderScan
+        for ($i = 0; $i -lt 6; $i++) { & $pump }
+        $afterCancel = $script:Nand.Segments.Count
+        $restored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
+        $chainKept = $false
+        if ($afterCancel -gt 0) { $chainKept = ([string]$script:Nand.Segments[0].ChainId -eq 'keep-chain') }
+        Add-NandCheck '扫描期间同一入口可取消且不清空列表' ($duringScan -and ($afterCancel -eq $beforeCancel) -and $restored -and $chainKept) "during=$duringScan after=$afterCancel/$beforeCancel restored=$restored chainKept=$chainKept"
+
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+        Update-NandSessionRows
+        Start-NandFolderScan $scanDir
+        $scanEnd = [datetime]::Now.AddSeconds(30)
+        while ($script:Nand.ScanJob -and [datetime]::Now -lt $scanEnd) { & $pump }
+        $scanRows = $script:Nand.Segments.Count
+        $scanDetail = [string]$script:Ui.NandDetail.Text
+        $menuRestored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
+        Add-NandCheck '递归扫描结束导入 session 并恢复菜单' ($scanRows -eq 1 -and $scanDetail -match '本次新增 1 个' -and $menuRestored) "rows=$scanRows detail=$scanDetail restored=$menuRestored"
+
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+        Update-NandSessionRows
         $selected = @($sA, $sB)
         Add-NandSessions $selected 'Continue' ''
         $firstCount = $script:Nand.Segments.Count
