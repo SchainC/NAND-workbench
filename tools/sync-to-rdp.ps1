@@ -75,7 +75,8 @@ function Get-SyncFileSignature {
 function Copy-SyncFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
-        [Parameter(Mandatory)][string]$DestinationPath
+        [Parameter(Mandatory)][string]$DestinationPath,
+        [byte[]]$Buffer = $null
     )
     $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
     $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
@@ -89,7 +90,7 @@ function Copy-SyncFileAtomic {
         $sourceLength = $source.Length
         $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
         $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        $buffer = New-Object byte[] 1048576
+        if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = New-Object byte[] 1048576 }
         $remaining = $sourceLength
         while ($remaining -gt 0) {
             $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
@@ -152,6 +153,7 @@ function Invoke-SyncPass {
     $summary = @{ Available = $false; Copied = 0; Skipped = 0; Errors = 0 }
     if (-not (Test-SyncTargetAvailable $TargetRoot)) { return $summary }
     $summary.Available = $true
+    $copyBuffer = New-Object byte[] 1048576
     $targetFull = [System.IO.Path]::GetFullPath($TargetRoot).TrimEnd('\', '/')
     $multi = ($SourceRoots.Count -gt 1)
     $cutoffUtc = $null
@@ -185,8 +187,10 @@ function Invoke-SyncPass {
             }
             if ($IncludeJson) {
                 $jsons = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+                $sessionDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                 foreach ($f in $files) {
                     $dir = [System.IO.Path]::GetDirectoryName($f)
+                    if (-not $sessionDirs.Add($dir)) { continue }
                     try {
                         foreach ($j in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
                             [void]$jsons.Add($j)
@@ -207,7 +211,7 @@ function Invoke-SyncPass {
                         $dstSig = Get-SyncFileSignature -Path $dst
                     }
                     if ($dstSig -eq $sig) { $summary.Skipped++; continue }
-                    Copy-SyncFileAtomic -SourcePath $file -DestinationPath $dst
+                    Copy-SyncFileAtomic -SourcePath $file -DestinationPath $dst -Buffer $copyBuffer
                     $summary.Copied++
                 } catch {
                     $summary.Errors++

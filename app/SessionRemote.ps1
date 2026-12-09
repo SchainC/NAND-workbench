@@ -198,7 +198,8 @@ function Get-WbSessionTestComputer {
 function Copy-WbRemoteFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
-        [Parameter(Mandatory)][string]$DestinationPath
+        [Parameter(Mandatory)][string]$DestinationPath,
+        [byte[]]$Buffer = $null
     )
     $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
     $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
@@ -212,7 +213,7 @@ function Copy-WbRemoteFileAtomic {
         $sourceLength = $source.Length
         $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
         $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        $buffer = New-Object byte[] 1048576
+        if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = New-Object byte[] 1048576 }
         $remaining = $sourceLength
         while ($remaining -gt 0) {
             $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
@@ -242,11 +243,13 @@ function Copy-WbRemoteFileWithRetry {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$DestinationPath,
-        [int]$Retries = 2
+        [int]$Retries = 2,
+        [byte[]]$Buffer = $null
     )
+    if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = New-Object byte[] 1048576 }
     $lastError = $null
     for ($attempt = 0; $attempt -le $Retries; $attempt++) {
-        try { return Copy-WbRemoteFileAtomic -SourcePath $SourcePath -DestinationPath $DestinationPath }
+        try { return Copy-WbRemoteFileAtomic -SourcePath $SourcePath -DestinationPath $DestinationPath -Buffer $Buffer }
         catch {
             $lastError = $_
             if ($attempt -lt $Retries) { Start-Sleep -Milliseconds (150 * ($attempt + 1)) }
@@ -276,6 +279,7 @@ function Invoke-WbRemoteMirror {
     if ($null -eq $State.settings.syncSourceStatus -or $State.settings.syncSourceStatus -isnot [hashtable]) {
         $State.settings.syncSourceStatus = @{}
     }
+    $copyBuffer = New-Object byte[] 1048576
     $usedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($source in $sources) {
         $sourceId = [string]$source.id
@@ -294,15 +298,51 @@ function Invoke-WbRemoteMirror {
             $sourceMirror = Join-Path (Join-Path $mirrorRoot $mirrorFolder) ''
             Move-WbLegacyMirrorFolder -MirrorRoot $mirrorRoot -SourceId $sourceId -TargetFolder $mirrorFolder
             $files = New-Object System.Collections.ArrayList
-            foreach ($file in [System.IO.Directory]::EnumerateFiles($sourceRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
-                [void]$files.Add($file)
+            $stack = New-Object 'System.Collections.Generic.Stack[string]'
+            $stack.Push($sourceRoot)
+            while ($stack.Count -gt 0) {
+                $dir = $stack.Pop()
+                try {
+                    foreach ($file in [System.IO.Directory]::EnumerateFiles($dir, 'session*.dat', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                        [void]$files.Add($file)
+                    }
+                    foreach ($sub in [System.IO.Directory]::EnumerateDirectories($dir)) {
+                        try {
+                            if (([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                            $stack.Push($sub)
+                        }
+                        catch {
+                            $info = Get-WbRemoteErrorInfo $_.Exception
+                            $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                            $sourceResult.Message = "部分子目录无法访问：$sub（$($info.Message)）"
+                            $result.Notes += "$sourceName：$($sourceResult.Message)"
+                        }
+                    }
+                }
+                catch {
+                    if ($dir -eq $sourceRoot) { throw }
+                    $info = Get-WbRemoteErrorInfo $_.Exception
+                    $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                    $sourceResult.Message = "部分子目录无法访问：$dir（$($info.Message)）"
+                    $result.Notes += "$sourceName：$($sourceResult.Message)"
+                }
             }
             $jsonCandidates = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
             if ($source.sameDirJson) {
+                $sessionDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                 foreach ($file in $files) {
                     $dir = [System.IO.Path]::GetDirectoryName($file)
-                    foreach ($json in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
-                        [void]$jsonCandidates.Add($json)
+                    if (-not $sessionDirs.Add($dir)) { continue }
+                    try {
+                        foreach ($json in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                            [void]$jsonCandidates.Add($json)
+                        }
+                    }
+                    catch {
+                        $info = Get-WbRemoteErrorInfo $_.Exception
+                        $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                        $sourceResult.Message = "部分子目录无法访问：$dir（$($info.Message)）"
+                        $result.Notes += "$sourceName：$($sourceResult.Message)"
                     }
                 }
             }
@@ -317,7 +357,7 @@ function Invoke-WbRemoteMirror {
                 }
                 if ($destinationSignature -eq $signature) { $sourceResult.Skipped++; continue }
                 try {
-                    [void](Copy-WbRemoteFileWithRetry -SourcePath $file -DestinationPath $destination -Retries 2)
+                    [void](Copy-WbRemoteFileWithRetry -SourcePath $file -DestinationPath $destination -Retries 2 -Buffer $copyBuffer)
                     $sourceResult.Copied++
                 } catch {
                     $info = Get-WbRemoteErrorInfo $_.Exception

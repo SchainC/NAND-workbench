@@ -48,8 +48,9 @@ function Import-WbJsonFile {
         $script:WbSerializationLoaded = $true
     }
     $bytes = [System.IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $bytes = $bytes[3..($bytes.Length - 1)] }
-    $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($bytes, [System.Xml.XmlDictionaryReaderQuotas]::Max)
+    $offset = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $offset = 3 }
+    $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($bytes, $offset, ($bytes.Length - $offset), [System.Xml.XmlDictionaryReaderQuotas]::Max)
     try {
         if (-not $reader.Read()) { throw "内容为空" }
         $node = Read-WbJsonNode $reader
@@ -185,9 +186,15 @@ function Read-WbSession {
     if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
     # 以共享读写方式打开，不妨碍测试程序继续写日志
     $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
-    $length = $fs.Length
-    $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
-    try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    try {
+        $length = $fs.Length
+        $buf = New-Object byte[] 65536
+        $n = $fs.Read($buf, 0, $buf.Length)
+        $metadata = ConvertFrom-WbSessionHeaderBytes $buf $n
+        [void]$fs.Seek(0, [System.IO.SeekOrigin]::Begin)
+        $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true, 1024, $true)
+        try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally { $fs.Dispose() }
     $writeTime = [System.IO.File]::GetLastWriteTime($full)
 
     # 末尾未换行的记录：去掉所有完整字段后若还有残余内容，说明写到一半，不参与计算
@@ -204,11 +211,7 @@ function Read-WbSession {
         }
     }
 
-    $header = [ordered]@{}
     $first = $script:WbFirstRx.Match($scan)
-    $headText = $scan
-    if ($first.Success) { $headText = $scan.Substring(0, $first.Index) }
-    foreach ($h in [regex]::Matches($headText, '(?m)^[ \t]*<(\w+)[ \t]*>[ \t]*(.*?)[ \t]*\r?$')) { $header[$h.Groups[1].Value] = $h.Groups[2].Value }
 
     $firstTime = $null; $lastTime = $null
     if ($first.Success) {
@@ -220,7 +223,6 @@ function Read-WbSession {
             try { $lastTime = ConvertTo-WbLogTime ($last.Groups[1].Value + '-' + $last.Groups[2].Value) } catch { }
         }
     }
-    $metadata = Read-WbSessionHeader $full
     return @{
         Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
         Length = $length; LastWriteTime = $writeTime
@@ -242,22 +244,45 @@ function Read-WbSessionHeader {
     try {
         $buf = New-Object byte[] 65536
         $n = $fs.Read($buf, 0, $buf.Length)
-        $off = 0
-        if ($n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $off = 3 }
-        # 机台日志多为 GBK/ANSI：严格 UTF-8 解码失败时回退系统默认编码，避免脚本名乱码
-        try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($buf, $off, $n - $off) }
-        catch { $headText = [System.Text.Encoding]::Default.GetString($buf, $off, $n - $off) }
+        $result = ConvertFrom-WbSessionHeaderBytes $buf $n
+        $result.Path = $full
+        $result.Name = [System.IO.Path]::GetFileName($full)
+        $result.Dir = [System.IO.Path]::GetDirectoryName($full)
+        return $result
     } finally { $fs.Dispose() }
+}
+
+function ConvertFrom-WbSessionHeaderBytes([byte[]]$Bytes, [int]$Count) {
+    $off = 0
+    if ($Count -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { $off = 3 }
+    # 机台日志多为 GBK/ANSI：严格 UTF-8 解码失败时回退系统默认编码，避免脚本名乱码
+    try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($Bytes, $off, $Count - $off) }
+    catch [System.Text.DecoderFallbackException] { $headText = [System.Text.Encoding]::Default.GetString($Bytes, $off, $Count - $off) }
     $first = $script:WbFirstRx.Match($headText)
     if ($first.Success) { $headText = $headText.Substring(0, $first.Index) }
     $header = [ordered]@{}
     foreach ($h in [regex]::Matches($headText, '(?m)^[ \t]*<(\w+)[ \t]*>[ \t]*(.*?)[ \t]*\r?$')) { $header[$h.Groups[1].Value] = $h.Groups[2].Value }
     return @{
-        Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
         Header = $header
         Script = $(if ($header.Contains('Script')) { [string]$header['Script'] } else { $null })
         Die = $(if ($header.Contains('Die')) { ([string]$header['Die']).Trim() } else { $null })
     }
+}
+
+function New-WbSessionSummary($Session) {
+    if ($null -eq $Session) { return $null }
+    $properties = [ordered]@{}
+    if ($Session -is [System.Collections.IDictionary]) {
+        foreach ($key in $Session.Keys) {
+            if ($key -ne 'Text') { $properties[$key] = $Session[$key] }
+        }
+    } else {
+        foreach ($property in $Session.PSObject.Properties) {
+            if ($property.Name -ne 'Text') { $properties[$property.Name] = $property.Value }
+        }
+    }
+    $properties['Text'] = $null
+    return [pscustomobject]$properties
 }
 
 function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath, [string]$PlanRoot = '') {
