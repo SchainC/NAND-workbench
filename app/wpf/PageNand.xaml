@@ -24,6 +24,7 @@
                            ToolTip="查看阶段进度与 ETA；文件读取和计时在后台并行计算"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                   <Button x:Name="NandChoose" Content="选择 session…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
+                  <Button x:Name="NandChooseFolder" Content="选择文件夹…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
                   <Button x:Name="NandResume" Content="追加续跑段…" Style="{StaticResource PageButton}" Margin="0,0,6,0"/>
                   <Button x:Name="NandRecalc" Content="计算" Style="{StaticResource Button.Primary}" MinWidth="100"/>
                 </StackPanel>
@@ -66,7 +67,7 @@
                 </Grid>
                 <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
                   <Grid>
-                    <DataGrid x:Name="NandSessionGrid" Style="{StaticResource DataGrid.Base}" RowHeight="28" ColumnHeaderHeight="30">
+                    <DataGrid x:Name="NandSessionGrid" Style="{StaticResource DataGrid.Base}" RowHeight="28" ColumnHeaderHeight="30" SelectionMode="Extended">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="#" Width="36" Binding="{Binding Index}" ElementStyle="{StaticResource DataGrid.Center}"/>
                         <DataGridTextColumn Header="文件名" Width="3*" MinWidth="160" Binding="{Binding FileName}" ElementStyle="{StaticResource DataGrid.Text}"/>

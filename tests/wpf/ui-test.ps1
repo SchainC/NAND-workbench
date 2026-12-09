@@ -145,7 +145,7 @@ try {
     Start-Sleep -Milliseconds 400
     Set-Text $win 'TodoSearch' 'UIA-新建待办'
     Start-Sleep -Milliseconds 400
-    $grid = Wait-ById $win 'TodoPersonalGrid'
+    $grid = Wait-ById $win 'TodoGrid'
     $items = $grid.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     Add-Result '待办搜索命中一条' (@($items | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::DataItem }).Count -eq 1) ("DataItem 数 $($items.Count)")
     Set-Text $win 'TodoSearch' ''
@@ -176,7 +176,7 @@ try {
     Start-Sleep -Milliseconds 300
     Set-Text $win 'TodoSearch' 'UIA-Bake-自动化样品'
     Start-Sleep -Milliseconds 400
-    $rows = (Wait-ById $win 'TodoTestGrid').FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    $rows = (Wait-ById $win 'TodoGrid').FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     $dataRows = @($rows | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::DataItem })
     if ($dataRows.Count -gt 0) {
         $dataRows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -193,7 +193,7 @@ try {
     Start-Sleep -Milliseconds 300
     Set-Text $win 'TodoSearch' 'WPF-个人待办-1'
     Start-Sleep -Milliseconds 400
-    $row = Select-DataRow $win 'TodoPersonalGrid' 'WPF-个人待办-1'
+    $row = Select-DataRow $win 'TodoGrid' 'WPF-个人待办-1'
     if ($row) {
         Start-Sleep -Milliseconds 250
         Invoke-ById $win 'TodoEdit'

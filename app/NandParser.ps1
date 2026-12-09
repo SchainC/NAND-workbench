@@ -266,17 +266,27 @@ function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath, [string]$Pl
     # 机台上的绝对路径在本机可能无效，只按日志记录的完整文件名匹配本地副本。
     $name = [System.IO.Path]::GetFileName($Session.Script)
     if (-not $name) { return $null }
-    # 优先在设置中指定的 JSON 脚本目录查找（含子目录），其次才是所选 JSON 目录和日志目录
+    # 优先在设置中指定的 JSON 脚本目录查找（含子目录），其次是日志同目录及最多两层父目录，最后回退到所选全局 JSON 目录
     if ($PlanRoot -and [System.IO.Directory]::Exists($PlanRoot)) {
         try {
             foreach ($file in [System.IO.Directory]::EnumerateFiles($PlanRoot, $name, [System.IO.SearchOption]::AllDirectories)) { return $file }
         } catch { }
     }
+    if ($Session.Dir) {
+        $candidate = Join-Path ([string]$Session.Dir) $name
+        if ([System.IO.File]::Exists($candidate)) { return $candidate }
+        $parent = [string]$Session.Dir
+        for ($depth = 0; $depth -lt 2 -and $parent; $depth++) {
+            try { $parentObj = [System.IO.Directory]::GetParent($parent); $parent = $(if ($parentObj) { $parentObj.FullName } else { '' }) } catch { $parent = '' }
+            if (-not $parent) { break }
+            $candidate = Join-Path $parent $name
+            if ([System.IO.File]::Exists($candidate)) { return $candidate }
+        }
+    }
     $selectedDir = ''
     if ($SelectedPlanPath) { try { $selectedDir = [System.IO.Path]::GetDirectoryName($SelectedPlanPath) } catch { } }
-    foreach ($dir in @($Session.Dir, $selectedDir)) {
-        if (-not $dir) { continue }
-        $candidate = Join-Path $dir $name
+    if ($selectedDir) {
+        $candidate = Join-Path $selectedDir $name
         if ([System.IO.File]::Exists($candidate)) { return $candidate }
     }
     return $null

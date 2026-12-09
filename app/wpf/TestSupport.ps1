@@ -1,6 +1,146 @@
 ﻿# TestSupport.ps1：冒烟、截图与主题回归辅助函数。
 # 仅在测试/截图路径下由 WorkbenchWpf.ps1 按需 dot-source，共用其脚本作用域（$script: 变量与已定义函数）。
 
+function Run-NandMultiFolderTest {
+    $script:NandCheckList = New-Object System.Collections.Generic.List[object]
+    $pump = { $f = New-Object System.Windows.Threading.DispatcherFrame; $tm = New-Object System.Windows.Threading.DispatcherTimer; $tm.Interval = [TimeSpan]::FromMilliseconds(40); $tm.Add_Tick({ $tm.Stop(); $f.Continue = $false }.GetNewClosure()); $tm.Start(); [System.Windows.Threading.Dispatcher]::PushFrame($f) }
+    $waitNand = {
+        $end = [datetime]::Now.AddSeconds(35)
+        while ($script:Nand.Busy -and [datetime]::Now -lt $end) { & $pump }
+        if ($script:Nand.Busy) { Stop-NandJobs; throw '后台计算超时' }
+    }
+    try {
+        $root = $env:WB_NAND_MULTI_TEST
+        $inputDir = Join-Path $root 'input'
+        $files = @(Get-NandSessionFilesFromFolder $inputDir)
+        Add-NandCheck '嵌套目录递归扫描' ($files.Count -eq 4) "files=$($files.Count)"
+
+        Show-Page 'Nand'
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+        $planA = Join-Path (Join-Path $inputDir 'Die85') 'plan-a.json'
+        $planB = Join-Path (Join-Path $inputDir 'Die12') 'plan-b.json'
+        $basePlanObj = [System.IO.File]::ReadAllText((Join-Path $inputDir 'QA PE Single.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        [System.IO.File]::WriteAllText($planA, (ConvertTo-Json -InputObject $basePlanObj -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
+        # plan-b 改动 duplication 以确保 SHA256 与 ETA 均与 plan-a 明显不同，验证不会串用。
+        $planBObj = [System.IO.File]::ReadAllText((Join-Path $inputDir 'QA PE Single.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $firstStepName = @($planBObj.root.PSObject.Properties | Select-Object -ExpandProperty Name)[0]
+        $planBObj.root.$firstStepName.duplication = ([int]$planBObj.root.$firstStepName.duplication) + 120
+        [System.IO.File]::WriteAllText($planB, (ConvertTo-Json -InputObject $planBObj -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
+
+        $sA = Join-Path $inputDir 'Die85\20261203_1000\session100000.dat'
+        $sB = Join-Path $inputDir 'Die12\20261203_1200\session120000.dat'
+        foreach ($pair in @(@($sA, 'plan-a.json'), @($sB, 'plan-b.json'))) {
+            $txt = [System.IO.File]::ReadAllText($pair[0], [System.Text.Encoding]::UTF8)
+            $txt = [regex]::Replace($txt, '(?m)^<Script>.*$', '<Script> ' + $pair[1])
+            [System.IO.File]::WriteAllText($pair[0], $txt, (New-Object System.Text.UTF8Encoding($false)))
+        }
+        $selected = @($sA, $sB)
+        Add-NandSessions $selected 'Continue' ''
+        $firstCount = $script:Nand.Segments.Count
+        $script:Ui.NandJson.Text = ''
+        Start-NandRecalc; & $waitNand
+        $resA = $script:Nand.Results | Where-Object { $_.Timing -and $_.Timing.Die -eq '85' } | Select-Object -First 1
+        $resB = $script:Nand.Results | Where-Object { $_.Timing -and $_.Timing.Die -eq '12' } | Select-Object -First 1
+        $distinctPlans = ($null -ne $resA -and $null -ne $resB -and $resA.Timing.Plan.Name -eq 'plan-a.json' -and $resB.Timing.Plan.Name -eq 'plan-b.json' -and $resA.Timing.Plan.Sha256 -ne $resB.Timing.Plan.Sha256 -and $resA.Timing.Eta -and $resB.Timing.Eta -and $resA.Timing.Eta -ne $resB.Timing.Eta)
+        Add-NandCheck '无全局 JSON 自动匹配不同脚本并算出各自 ETA' $distinctPlans "planA=$($resA.Timing.Plan.Name) planB=$($resB.Timing.Plan.Name)"
+
+        # 重复追加全部已存在项：去重且保留既有计算结果（P2-3）
+        Add-NandSessions $selected 'Continue' ''
+        $dedupPreserved = ($firstCount -eq 2 -and $script:Nand.Segments.Count -eq 2 -and $script:Nand.Results.Count -eq 2 -and $null -ne $script:Nand.Timing)
+        Add-NandCheck '重复追加自动去重并保留已有结果' $dedupPreserved "count=$($script:Nand.Segments.Count) results=$($script:Nand.Results.Count)"
+
+        # 独立链错误隔离：1 个正常 + 1 个缺 JSON + 1 个损坏（要求精确 ok=1, bad=2）
+        $missingPath = Join-Path $inputDir 'Die99\session999999.dat'
+        $badPath = Join-Path $inputDir 'Die98\sessionbad.dat'
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+        Add-NandSessions @($sA, $missingPath, $badPath) 'Continue' ''
+        $script:Ui.NandJson.Text = ''
+        Start-NandRecalc; & $waitNand
+        $okCnt = @($script:Nand.Results | Where-Object { $_.Timing -and $_.Timing.Eta -and -not $_.Error }).Count
+        $badCnt = @($script:Nand.Results | Where-Object { $_.Error -and -not $_.Timing }).Count
+        Add-NandCheck '独立坏链与缺 JSON 不连坐正常链' ($okCnt -eq 1 -and $badCnt -eq 2) "ok=$okCnt bad=$badCnt"
+
+        # 同链（相同 ChainId）包含损坏段时必须整链报错，不能返回虚假成功（P1-2）
+        $script:Nand.Segments = @(
+            (New-NandSegment $sA 'Continue' '' 'same-chain'),
+            (New-NandSegment $missingPath 'Continue' '' 'same-chain')
+        )
+        $script:Ui.NandJson.Text = ''
+        Start-NandRecalc; & $waitNand
+        $sameChainRes = $script:Nand.Results | Where-Object { $_.ChainId -eq 'same-chain' } | Select-Object -First 1
+        Add-NandCheck '同链缺 JSON 不静默丢段返回虚假成功' ($null -ne $sameChainRes -and [bool]$sameChainRes.Error -and $null -eq $sameChainRes.Timing) "err=$($sameChainRes.Error)"
+
+        # 续跑段解析出不同哈希 JSON 时自动升级为 NewSegment 并使用新计划（P1-1）
+        $sA2 = Join-Path (Join-Path $inputDir 'Die85\20261203_1000') 'session100001.dat'
+        $txtA2 = [System.IO.File]::ReadAllText($sA, [System.Text.Encoding]::UTF8)
+        $txtA2 = [regex]::Replace($txtA2, '(?m)^<Script>.*$', '<Script> plan-b.json')
+        [System.IO.File]::WriteAllText($sA2, $txtA2, (New-Object System.Text.UTF8Encoding($false)))
+        $script:Nand.Segments = @(
+            (New-NandSegment $sA 'Continue' '' 'resume-diff-plan'),
+            (New-NandSegment $sA2 'Continue' $planB 'resume-diff-plan')
+        )
+        $script:Ui.NandJson.Text = ''
+        Start-NandRecalc; & $waitNand
+        $resumeRes = $script:Nand.Results | Where-Object { $_.ChainId -eq 'resume-diff-plan' } | Select-Object -First 1
+        Add-NandCheck '续跑不同 JSON 自动切换新计划不串用旧计划' ($null -ne $resumeRes -and $null -ne $resumeRes.Timing -and $resumeRes.Timing.Plan.Name -eq 'plan-b.json') "plan=$($resumeRes.Timing.Plan.Name) err=$($resumeRes.Error)"
+
+        # 延后补齐 JSON（导入时 JSON 尚不存在、之后落盘）无全局 JSON 仍可动态定位并计算（P1-3）
+        $lateDir = Join-Path $inputDir 'Die77\20261203_1300'
+        [void][System.IO.Directory]::CreateDirectory($lateDir)
+        $lateSession = Join-Path $lateDir 'session770000.dat'
+        $txtLate = [System.IO.File]::ReadAllText($sA, [System.Text.Encoding]::UTF8)
+        $txtLate = [regex]::Replace($txtLate, '(?m)^<Script>.*$', '<Script> late-plan.json')
+        [System.IO.File]::WriteAllText($lateSession, $txtLate, (New-Object System.Text.UTF8Encoding($false)))
+        $script:Nand.Segments = @(); $script:Ui.NandJson.Text = ''
+        Add-NandSessions @($lateSession) 'Continue' ''
+        Copy-Item $planA (Join-Path (Join-Path $inputDir 'Die77') 'late-plan.json')
+        Start-NandRecalc; & $waitNand
+        $lateRes = $script:Nand.Results | Select-Object -First 1
+        Add-NandCheck '导入后补齐父目录 JSON 可直接计算' ($null -ne $lateRes -and $null -ne $lateRes.Timing -and $lateRes.Timing.Plan.Name -eq 'late-plan.json') "plan=$($lateRes.Timing.Plan.Name) err=$($lateRes.Error)"
+
+        # 手动切换全局 JSON（ManualJson）立即生效覆盖自动匹配（P1-5）
+        $script:Nand.ManualJson = $true
+        $script:Ui.NandJson.Text = $planB
+        Start-NandRecalc; & $waitNand
+        $overrideRes = $script:Nand.Results | Select-Object -First 1
+        Add-NandCheck '手动浏览更换全局 JSON 覆盖自动匹配' ($null -ne $overrideRes -and $null -ne $overrideRes.Timing -and $overrideRes.Timing.Plan.Name -eq 'plan-b.json') "plan=$($overrideRes.Timing.Plan.Name)"
+
+        # 批量移除选中项同步清理 Segments / Results / SelectedChain / ItemTexts（P1-8）
+        $script:Nand.Segments = @((New-NandSegment $sA 'Continue' '' 'chain-a'), (New-NandSegment $sB 'Continue' '' 'chain-b'))
+        $script:Nand.SelectedChain = 'chain-a'
+        Update-NandSessionRows
+        $g = $script:Ui.NandSessionGrid
+        $g.SelectedItems.Clear(); [void]$g.SelectedItems.Add($g.Items[0])
+        Remove-NandSelectedSessions
+        $afterOneRemoved = ($script:Nand.Segments.Count -eq 1 -and $script:Nand.SelectedChain -eq 'chain-b' -and $script:Nand.ItemTexts.Count -eq 1 -and $script:Nand.Results.Count -eq 0)
+        $g.SelectedItems.Clear(); [void]$g.SelectedItems.Add($g.Items[0])
+        Remove-NandSelectedSessions
+        $afterAllRemoved = ($script:Nand.Segments.Count -eq 0 -and $null -eq $script:Nand.SelectedChain -and $script:Nand.ItemTexts.Count -eq 0)
+        Add-NandCheck '批量移除与 SelectedChain/ItemTexts 全状态同步' ($afterOneRemoved -and $afterAllRemoved) "one=$afterOneRemoved all=$afterAllRemoved"
+
+        # 清空按钮同步重置 SelectedChain 与列表
+        Add-NandSessions $selected 'Continue' ''
+        $script:Nand.SelectedChain = $script:Nand.Segments[0].ChainId
+        $script:Ui.NandClear.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        Add-NandCheck '清空 session 列表并重置 SelectedChain' ($script:Nand.Segments.Count -eq 0 -and $script:Ui.NandSessionGrid.Items.Count -eq 0 -and $null -eq $script:Nand.SelectedChain)
+
+        # 总览四态折叠切换回归（P1-4）
+        Show-Page 'Overview'
+        Update-OverviewSectionCollapse 3 0
+        $s1 = ($script:Ui.OvTestRow.Height.IsAuto -and $script:Ui.OvTestCard.Visibility -eq 'Collapsed' -and $script:Ui.OvPersonalCard.Visibility -eq 'Visible' -and $script:Ui.OverviewSort.Visibility -eq 'Visible')
+        Update-OverviewSectionCollapse 0 2
+        $s2 = ($script:Ui.OvPersonalRow.Height.IsAuto -and $script:Ui.OvPersonalCard.Visibility -eq 'Collapsed' -and $script:Ui.OvTestCard.Visibility -eq 'Visible')
+        Update-OverviewSectionCollapse 2 2
+        $s3 = ($script:Ui.OvTestRow.Height.IsStar -and $script:Ui.OvPersonalRow.Height.IsStar -and $script:Ui.OvTestCard.Visibility -eq 'Visible' -and $script:Ui.OvPersonalCard.Visibility -eq 'Visible')
+        Update-OverviewSectionCollapse 0 0
+        $s4 = ($script:Ui.OvTestRow.Height.IsStar -and $script:Ui.OvPersonalRow.Height.IsStar -and $script:Ui.OvTestCard.Visibility -eq 'Visible' -and $script:Ui.OvPersonalCard.Visibility -eq 'Visible')
+        Add-NandCheck '总览四态折叠切换与排序控件可见性' ($s1 -and $s2 -and $s3 -and $s4) "s1=$s1 s2=$s2 s3=$s3 s4=$s4"
+    } catch { Add-NandCheck '专项异常' $false $_.Exception.Message }
+    $all = $script:NandCheckList.ToArray()
+    $failed = @($all | Where-Object { -not $_.Pass }).Count
+    $script:NandMultiChecks = @{ Checks = $all; Failed = $failed; Passed = ($all.Count - $failed); Total = $all.Count }
+}
+function Add-NandCheck([string]$Name,[bool]$Pass,[string]$Detail='') { if(-not $script:NandCheckList){$script:NandCheckList=New-Object System.Collections.Generic.List[object]};[void]$script:NandCheckList.Add([pscustomobject]@{Name=$Name;Pass=$Pass;Detail=$Detail}) }
 function Run-Smoke {
     try {
         $parts = $env:WB_SMOKE.Split('|')
@@ -331,13 +471,16 @@ function Get-FtRowByTitle($Grid, [string]$Title) {
     foreach ($row in @($Grid.Items)) { if ($row.Task -and [string]$row.Task.title -ceq $Title) { return $row } }
     return $null
 }
+function Get-FtOverviewGrid([string]$Title) {
+    $task = Get-FtTask $Title
+    if ($task -and (Get-TodoCategory $task) -eq 'Test') { return $script:Ui.OverviewTestGrid }
+    return $script:Ui.OverviewGrid
+}
+function Get-FtOverviewRowByTitle([string]$Title) { return (Get-FtRowByTitle (Get-FtOverviewGrid $Title) $Title) }
 function Select-FtRows([string[]]$Titles) {
-    foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
-        $g.SelectedItems.Clear()
-        foreach ($row in @($g.Items)) {
-            if ($row.Task -and ($Titles -contains [string]$row.Task.title)) { $g.SelectedItems.Add($row) }
-        }
-    }
+    $g = $script:Ui.TodoGrid
+    $g.SelectedItems.Clear()
+    foreach ($row in @($g.Items)) { if ($row.Task -and ($Titles -contains [string]$row.Task.title)) { [void]$g.SelectedItems.Add($row) } }
     Update-TodoActions
 }
 function Set-FtCombo($Combo, [string]$Tag) {
@@ -396,8 +539,8 @@ function Run-TodoFeatures {
     $script:FtResults = New-Object System.Collections.Generic.List[object]
     try {
         Show-Page 'Todo'
-        $testGrid = $script:Ui.TodoTestGrid
-        $personalGrid = $script:Ui.TodoPersonalGrid
+        $testGrid = $script:Ui.TodoGrid
+        $personalGrid = $script:Ui.TodoGrid
         $script:Ui.TodoSearch.Text = ''
         $script:ShowArchive = $false
         $script:TodoStatusFilter = 'All'
@@ -417,7 +560,7 @@ function Run-TodoFeatures {
 
         # 2. 总览行绑定 + KPI 无箭头
         Show-Page 'Overview'
-        $ovRow = Get-FtRowByTitle $script:Ui.OverviewGrid 'FT 进行中 五星'
+        $ovRow = Get-FtOverviewRowByTitle 'FT 进行中 五星'
         Add-FtCheck '总览行显示进行中药丸与标签' ($null -ne $ovRow -and [string]$ovRow.WorkStatusText -ceq '进行中' -and [string]$ovRow.Stars -ceq '★★★★★' -and [string]$ovRow.TagText -ceq '客户')
         $kpiArrow = 0
         foreach ($card in @($script:Ui.KpiTodayCard, $script:Ui.KpiWeekCard, $script:Ui.KpiOverdueCard)) {
@@ -464,17 +607,17 @@ function Run-TodoFeatures {
 
         # 6. 状态筛选
         [void](Set-FtCombo $script:Ui.TodoStatusFilter 'InProgress')
-        $visibleInProgress = @($testGrid.Items) + @($personalGrid.Items)
+        $visibleInProgress = @($testGrid.Items)
         $allInProgress = (@($visibleInProgress | Where-Object { [string]$_.Task.status -ne 'InProgress' }).Count -eq 0)
         Add-FtCheck '进度筛选仅显示进行中' ($allInProgress -and @($visibleInProgress | Where-Object { [string]$_.Task.title -ceq 'FT 进行中 五星' }).Count -eq 1) ("行数 $($visibleInProgress.Count)")
         [void](Set-FtCombo $script:Ui.TodoStatusFilter 'Done')
-        $visibleDone = @($testGrid.Items) + @($personalGrid.Items)
+        $visibleDone = @($testGrid.Items)
         Add-FtCheck '进度筛选“已完成”只含已完成' (@($visibleDone | Where-Object { [string]$_.Task.status -ne 'Done' }).Count -eq 0 -and @($visibleDone | Where-Object { [string]$_.Task.title -ceq 'FT 进行中 五星' }).Count -eq 0)
         [void](Set-FtCombo $script:Ui.TodoStatusFilter 'All')
 
         # 7. 标签筛选（大小写不敏感的精确匹配）
         [void](Set-FtCombo $script:Ui.TodoTagFilter '机台')
-        $visibleTag = @($testGrid.Items) + @($personalGrid.Items)
+        $visibleTag = @($testGrid.Items)
         $tagOk = $true
         foreach ($r in $visibleTag) { if (-not (Test-WbTaskHasTag $r.Task '机台')) { $tagOk = $false } }
         Add-FtCheck '标签筛选只保留含该标签的项' ($tagOk -and ($visibleTag.Count -ge 2)) ("行数 $($visibleTag.Count)")
@@ -506,14 +649,14 @@ function Run-TodoFeatures {
 
         Show-Page 'Overview'
         [void](Set-FtCombo $script:Ui.OverviewSort 'PriorityDesc')
-        $ovItems = @($script:Ui.OverviewGrid.Items)
-        $ovPri = @($ovItems | Where-Object { -not $_.Done } | ForEach-Object { [int]$_.Task.priority })
+        $ovItems = @($script:Ui.OverviewTestGrid.Items) + @($script:Ui.OverviewGrid.Items)
+        $ovPri = @($script:Ui.OverviewTestGrid.Items | Where-Object { -not $_.Done } | ForEach-Object { [int]$_.Task.priority })
+        $ovPersonalPri = @($script:Ui.OverviewGrid.Items | Where-Object { -not $_.Done } | ForEach-Object { [int]$_.Task.priority })
         $ovDescOk = $true
-        for ($i = 1; $i -lt $ovPri.Count; $i++) { if ($ovPri[$i] -gt $ovPri[$i - 1]) { $ovDescOk = $false } }
-        $seenDone = $false
-        foreach ($r in $ovItems) {
-            if ($r.Done) { $seenDone = $true }
-            elseif ($seenDone) { $ovDescOk = $false }
+        foreach ($priList in @($ovPri, $ovPersonalPri)) { for ($i = 1; $i -lt $priList.Count; $i++) { if ($priList[$i] -gt $priList[$i - 1]) { $ovDescOk = $false } } }
+        foreach ($g in @($script:Ui.OverviewTestGrid, $script:Ui.OverviewGrid)) {
+            $seenDone = $false
+            foreach ($r in @($g.Items)) { if ($r.Done) { $seenDone = $true } elseif ($seenDone) { $ovDescOk = $false } }
         }
         Add-FtCheck '总览按星级降序' $ovDescOk ("星级 $($ovPri -join ',')")
         [void](Set-FtCombo $script:Ui.OverviewSort 'DueAsc')
@@ -573,10 +716,12 @@ function Run-TodoFeatures {
 
 # ------------------------------ Proposal 1 UX 自动化（WB_PROP1_TEST） ------------------------------
 function Invoke-GridRowCheckBox($Grid, [string]$Title) {
+    if ($script:Window) { $script:Window.UpdateLayout() }
     $Grid.UpdateLayout(); Pump-Ui
     $row = Get-FtRowByTitle $Grid $Title
     if ($null -eq $row) { throw "找不到行：$Title" }
     $Grid.ScrollIntoView($row)
+    if ($script:Window) { $script:Window.UpdateLayout() }
     $Grid.UpdateLayout(); Pump-Ui
     $container = $Grid.ItemContainerGenerator.ContainerFromItem($row)
     if ($null -eq $container) { throw "找不到行容器：$Title" }
@@ -623,7 +768,7 @@ function Run-Prop1UxTest {
         $tToday = Get-FtTask 'P1 今日待办'
         Add-FtCheck '点击完成写入 Done 且未归档' ([string]$tToday.status -ceq 'Done' -and [bool]$tToday.done -and -not [bool]$tToday.archived)
         Add-FtCheck '点击完成后本日 KPI 减 1' ([int]$script:Ui.KpiToday.Text -eq ($initTodayKpi - 1)) ("KPI $($script:Ui.KpiToday.Text)")
-        $ovItems = @($script:Ui.OverviewGrid.Items)
+        $ovItems = @($script:Ui.OverviewTestGrid.Items) + @($script:Ui.OverviewGrid.Items)
         $ovRowDone = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
         $isBottom = ($ovItems.Count -gt 0 -and $ovItems[$ovItems.Count - 1].Task.id -eq $tToday.id)
         Add-FtCheck '已完成行沉底保留在总览末尾' ($null -ne $ovRowDone -and $isBottom -and [bool]$ovRowDone.Done)
@@ -659,16 +804,21 @@ function Run-Prop1UxTest {
         Add-FtCheck '总览已完成行再次勾选恢复 NotStarted' ([string]$tOver.status -ceq 'NotStarted' -and -not [bool]$tOver.done -and $script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
 
         # 6. 待办页筛选一致性：Today / Week / Overdue 保留未归档已完成项 + 删除线样式
-        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 今日保留完成'
-        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 本周待办'
-        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 逾期任务'
-        Invoke-GridRowCheckBox $script:Ui.OverviewGrid 'P1 测试 Bake'
+        $todayRetained = Get-FtTask 'P1 今日保留完成'
+        if ($todayRetained -and -not $todayRetained.done) { Toggle-Task $todayRetained $true; Update-Todo; Update-Overview }
+        $weekRetained = Get-FtTask 'P1 本周待办'
+        if ($weekRetained -and -not $weekRetained.done) { Toggle-Task $weekRetained $true; Update-Todo; Update-Overview }
+        $overRetained = Get-FtTask 'P1 逾期任务'
+        if ($overRetained -and -not $overRetained.done) { Toggle-Task $overRetained $true; Update-Todo; Update-Overview }
+        $bakeRetained = Get-FtTask 'P1 测试 Bake'
+        if ($bakeRetained -and -not $bakeRetained.done) { Toggle-Task $bakeRetained $true; Update-Todo; Update-Overview }
         Invoke-FtClick $script:Ui.OvUndoClose
 
         Show-Page 'Todo'
-        $testGrid = $script:Ui.TodoTestGrid
-        $personalGrid = $script:Ui.TodoPersonalGrid
+        $testGrid = $script:Ui.TodoGrid
+        $personalGrid = $script:Ui.TodoGrid
         Set-TodoFilter 'Today'
+        Update-Todo
         $rToday = Get-FtRowByTitle $personalGrid 'P1 今日保留完成'
         $rTestDone = Get-FtRowByTitle $testGrid 'P1 测试 Bake'
         Add-FtCheck '待办 Today 保留未归档已完成项且带删除线' (Test-RowStrikeAndMuted $rToday $doneBrush)

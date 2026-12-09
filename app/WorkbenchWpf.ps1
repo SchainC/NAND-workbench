@@ -53,6 +53,7 @@ $script:NandDetailState = 'Normal'
 $script:Nand = @{
     Segments = @(); Estimates = @{}; Plan = $null; Timing = $null; Results = @(); ItemTexts = @()
     UpdatingList = $false; Generation = 0; Jobs = @(); Pool = $null; Busy = $false; SelectedChain = $null
+    ManualJson = $false; ScanJob = $null; ScanGen = 0
 }
 $script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; Busy = $false }
 $script:Ui = @{}
@@ -524,16 +525,15 @@ function Get-SelectedTask($Grid) {
 }
 function Get-TodoRowCount {
     if (-not $script:PagesLoaded['Todo']) { return 0 }
-    return (($script:Ui.TodoTestGrid.Items.Count) + ($script:Ui.TodoPersonalGrid.Items.Count))
+    return $script:Ui.TodoGrid.Items.Count
 }
 function Get-SelectedTodos {
     if (-not $script:PagesLoaded['Todo']) { return @() }
     $list = New-Object System.Collections.Generic.List[object]
-    foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
-        if ($g -and $g.SelectedItems) {
-            foreach ($row in @($g.SelectedItems)) {
-                if ($row -and $row.PSObject.Properties['Task'] -and $row.Task) { [void]$list.Add($row.Task) }
-            }
+    $g = $script:Ui.TodoGrid
+    if ($g -and $g.SelectedItems) {
+        foreach ($row in @($g.SelectedItems)) {
+            if ($row -and $row.PSObject.Properties['Task'] -and $row.Task) { [void]$list.Add($row.Task) }
         }
     }
     return $list.ToArray()
@@ -653,61 +653,34 @@ function Get-TaskDueVisual($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
         default { return @{ DueState = $dueStr; StateBrush = (Get-Brush 'Brush.Text'); DueWeight = 'Normal' } }
     }
 }
-function Update-OverviewSectionCollapse([int]$PriorityCount, [int]$TestCount) {
+function Update-OverviewSectionCollapse([int]$PersonalCount, [int]$TestCount) {
     $u = $script:Ui
-    if (-not $u.OvPriorityRow -or -not $u.OvSplitterRow -or -not $u.OvTestRow) { return }
-    if ($TestCount -eq 0 -and $PriorityCount -gt 0) {
-        $u.OvTestRow.MinHeight = 30
-        $u.OvTestRow.Height = [System.Windows.GridLength]::new(30)
-        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(0)
-        $u.OvPriorityRow.MinHeight = 120
-        $u.OvPriorityRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        if ($u.OvTestCard) { $u.OvTestCard.Visibility = 'Collapsed' }
-        if ($u.OvTestTitle) { $u.OvTestTitle.Text = '测试提醒 (0) · 暂无' }
-    } else {
-        $u.OvTestRow.MinHeight = 100
-        $u.OvTestRow.Height = [System.Windows.GridLength]::new(45, [System.Windows.GridUnitType]::Star)
-        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(6)
-        $u.OvPriorityRow.MinHeight = 120
-        $u.OvPriorityRow.Height = [System.Windows.GridLength]::new(55, [System.Windows.GridUnitType]::Star)
-        if ($u.OvTestCard) { $u.OvTestCard.Visibility = 'Visible' }
-        if ($u.OvTestTitle) { $u.OvTestTitle.Text = $(if ($TestCount -gt 0) { "测试提醒 ($TestCount)" } else { '测试提醒' }) }
-    }
-}
-function Update-TodoSectionCollapse([int]$TestCount, [int]$PersonalCount) {
-    $u = $script:Ui
-    if (-not $u.TodoTestRow -or -not $u.TodoSplitterRow -or -not $u.TodoPersonalRow) { return }
+    if (-not $u.OvPersonalRow -or -not $u.OvSplitterRow -or -not $u.OvTestRow) { return }
     if ($TestCount -eq 0 -and $PersonalCount -gt 0) {
-        $u.TodoTestRow.MinHeight = 30
-        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(30)
-        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(0)
-        $u.TodoPersonalRow.MinHeight = 130
-        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Collapsed' }
-        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Visible' }
-        $u.TodoTestTitle.Text = '测试项目 (0) · 暂无'
-        $u.TodoPersonalTitle.Text = "个人待办 ($PersonalCount)"
+        $u.OvTestRow.Height = [System.Windows.GridLength]::Auto
+        $u.OvTestRow.MinHeight = 28
+        $u.OvTestCard.Visibility = 'Collapsed'
+        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(0)
+        $u.OvPersonalRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $u.OvPersonalRow.MinHeight = 100
+        $u.OvPersonalCard.Visibility = 'Visible'
     } elseif ($PersonalCount -eq 0 -and $TestCount -gt 0) {
-        $u.TodoPersonalRow.MinHeight = 30
-        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(30)
-        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(0)
-        $u.TodoTestRow.MinHeight = 130
-        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Collapsed' }
-        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Visible' }
-        $u.TodoTestTitle.Text = "测试项目 ($TestCount)"
-        $u.TodoPersonalTitle.Text = '个人待办 (0) · 暂无'
+        $u.OvTestRow.Height = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $u.OvTestRow.MinHeight = 100
+        $u.OvTestCard.Visibility = 'Visible'
+        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(0)
+        $u.OvPersonalRow.Height = [System.Windows.GridLength]::Auto
+        $u.OvPersonalRow.MinHeight = 26
+        $u.OvPersonalCard.Visibility = 'Collapsed'
     } else {
-        $u.TodoTestRow.MinHeight = 130
-        $u.TodoTestRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
-        $u.TodoSplitterRow.Height = [System.Windows.GridLength]::new(6)
-        $u.TodoPersonalRow.MinHeight = 130
-        $u.TodoPersonalRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
-        if ($u.TodoTestCard) { $u.TodoTestCard.Visibility = 'Visible' }
-        if ($u.TodoPersonalCard) { $u.TodoPersonalCard.Visibility = 'Visible' }
-        $u.TodoTestTitle.Text = "测试项目 ($TestCount)"
-        $u.TodoPersonalTitle.Text = "个人待办 ($PersonalCount)"
+        $u.OvTestRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
+        $u.OvPersonalRow.Height = [System.Windows.GridLength]::new(50, [System.Windows.GridUnitType]::Star)
+        $u.OvTestRow.MinHeight = 100; $u.OvPersonalRow.MinHeight = 100
+        $u.OvSplitterRow.Height = [System.Windows.GridLength]::new(6)
+        $u.OvTestCard.Visibility = 'Visible'; $u.OvPersonalCard.Visibility = 'Visible'
     }
+    $u.OvTestTitle.Text = "测试项目 ($TestCount)"
+    $u.OvPersonalTitle.Text = "个人待办 ($PersonalCount)"
 }
 
 # ------------------------------ 总览 ------------------------------
@@ -894,12 +867,33 @@ function New-OverviewRow($Task, [datetimeoffset]$Now) {
     $kind = $(if ($Task.kind -eq 'Bake') { 'Bake' } elseif ($Task.kind -eq 'NandEta') { 'NAND' } else { '个人' })
     $sv = Get-TaskStatusVisual $Task
     $starV = Get-TaskStarVisual $Task
+    $syncText = '手动'
+    $syncWarn = $false
+    if ($Task.kind -eq 'NandEta' -and $Task.binding) {
+        $b = $Task.binding
+        $pending = ''
+        if ($b.pendingSession) { $pending = '发现新 session，待确认' }
+        elseif ($b.pending -eq 'planChanged') { $pending = 'JSON 已变更，待确认' }
+        elseif ($b.pending -eq 'needsConfirm') { $pending = '新 session 未通过校验，待确认' }
+        elseif ($b.pending -eq 'likelyDone') { $pending = '疑似已完成，待确认' }
+        elseif ($b.pending -eq 'incomplete') { $pending = $(if ([string]$b.etaKind -eq 'provisional') { '待数据补齐' } else { '新进度暂不能完整估算' }) }
+        elseif ($b.pending -eq 'missing') { $pending = '日志文件不存在' }
+        elseif ($b.pending) { $pending = '待确认' }
+        elseif ([string]$b.etaKind -eq 'provisional') { $pending = '待数据补齐' }
+        $baseSync = $(if ($Task.autoSync) { '自动同步' } else { '手动' })
+        $syncText = (($baseSync, $pending | Where-Object { $_ }) -join ' · ')
+        $syncWarn = [bool]$pending
+    } elseif ($Task.kind -eq 'Bake') {
+        $syncText = $(if ($Task.source) { [string]$Task.source } else { '烘烤取样' })
+    }
     return (New-Row @{
         Done = $isDone; Kind = $kind; Title = [string]$Task.title
         TitleDecorations = $rowStyle.TitleDecorations; TitleBrush = $rowStyle.RowBrush; RowTextBrush = $rowStyle.RowBrush
         WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
         Stars = $starV.Stars; StarBrush = $starV.Brush
         TagText = (Get-TaskTagText $Task)
+        Sync = $syncText; SyncToolTip = $syncText
+        SyncBrush = $(if ($syncWarn) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
         Due = $st; DueBrush = $brush; DueWeight = $weight; Task = $Task
     })
 }
@@ -918,46 +912,17 @@ function Update-Overview {
     $todayDate = $now.LocalDateTime.Date
     $doneToday = @($script:State.tasks | Where-Object { $null -ne $_ -and -not $_.archived -and $_.done -and (Test-TaskCompletedToday $_ $todayDate) } |
             Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-DueSortKey $_ } })
-    $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($t in @($activeSorted)) {
-        if ($null -eq $t) { continue }
-        $rows.Add((New-OverviewRow $t $now))
-    }
-    foreach ($t in $doneToday) {
-        if ($null -eq $t) { continue }
-        $rows.Add((New-OverviewRow $t $now))
-    }
-    Set-GridItems $script:Ui.OverviewGrid $rows
-    $priorityCount = $rows.Count
-    $script:Ui.OverviewEmpty.Visibility = $(if ($priorityCount -gt 0) { 'Collapsed' } else { 'Visible' })
-
-    $rows = New-Object System.Collections.Generic.List[object]
-    $tests = @($script:State.tasks | Where-Object { -not $_.done -and -not $_.archived -and (Get-TodoCategory $_) -eq 'Test' } | Sort-Object { Get-DueSortKey $_ })
-    foreach ($t in $tests) {
-        if ($t.kind -eq 'Bake' -or -not $t.binding) {
-            $condition = $(if ($t.bake) { "$($t.bake.tempC)°C · $($t.bake.condition) · $($t.bake.label)" } else { [string]$t.source })
-            $sync = [string]$t.source; $brush = Get-Brush 'Brush.TextMuted'
-            $rows.Add((New-Row @{ Kind = 'Bake'; Title = [string]$t.title; Due = (Get-DueTextOrPending $t); Condition = $condition; Sync = $sync; SyncBrush = $brush; Task = $t }))
-            continue
-        }
-        $b = $t.binding
-        $pending = ''
-        if ($b.pendingSession) { $pending = '发现新 session，待确认' }
-        elseif ($b.pending -eq 'planChanged') { $pending = 'JSON 已变更，待确认' }
-        elseif ($b.pending -eq 'needsConfirm') { $pending = '新 session 未通过校验，待确认' }
-        elseif ($b.pending -eq 'incomplete') { $pending = $(if ([string]$b.etaKind -eq 'provisional') { '临时 ETA · 缺少未知阶段' } else { '新进度暂不能完整估算' }) }
-        elseif ($b.pending -eq 'missing') { $pending = '日志文件不存在' }
-        $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' })
-        $lastText = '—'
-        if ($b.lastEventTime) { try { $lastText = Format-WbTimeShort ([datetime]::Parse([string]$b.lastEventTime)) } catch { } }
-        $sync = (($syncText, $pending | Where-Object { $_ }) -join ' · ')
-        $brush = $(if ($pending) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
-        $rows.Add((New-Row @{ Kind = "NAND / $($b.die)"; Title = [string]$t.title; Due = (Get-DueTextOrPending $t); Condition = $lastText; Sync = $sync; SyncBrush = $brush; Task = $t }))
-    }
-    Set-GridItems $script:Ui.OverviewTestGrid $rows
-    $testCount = $rows.Count
-    $script:Ui.OverviewTestEmpty.Visibility = $(if ($testCount -gt 0) { 'Collapsed' } else { 'Visible' })
-    Update-OverviewSectionCollapse $priorityCount $testCount
+    $allRows = New-Object System.Collections.Generic.List[object]
+    foreach ($t in @($activeSorted)) { if ($null -ne $t) { $allRows.Add((New-OverviewRow $t $now)) } }
+    foreach ($t in $doneToday) { if ($null -ne $t) { $allRows.Add((New-OverviewRow $t $now)) } }
+    $personalRows = New-Object System.Collections.Generic.List[object]
+    $testRows = New-Object System.Collections.Generic.List[object]
+    foreach ($row in $allRows) { if ((Get-TodoCategory $row.Task) -eq 'Test') { [void]$testRows.Add($row) } else { [void]$personalRows.Add($row) } }
+    Set-GridItems $script:Ui.OverviewGrid $personalRows
+    Set-GridItems $script:Ui.OverviewTestGrid $testRows
+    $script:Ui.OverviewEmpty.Visibility = $(if ($personalRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    $script:Ui.OverviewTestEmpty.Visibility = $(if ($testRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    Update-OverviewSectionCollapse $personalRows.Count $testRows.Count
     Update-NavBadge $v
     Update-StatusBar
 }
@@ -972,8 +937,7 @@ function Set-TodoFilter([string]$F) {
 function Select-TodoRow($Task) {
     if ($null -eq $Task) { return }
     Ensure-PageLoaded 'Todo'
-    $g = $script:Ui.TodoTestGrid
-    if ((Get-TodoCategory $Task) -eq 'Personal') { $g = $script:Ui.TodoPersonalGrid }
+    $g = $script:Ui.TodoGrid
     foreach ($row in @($g.Items)) {
         if ($row.Task -and $row.Task.id -eq $Task.id) {
             $g.SelectedItem = $row
@@ -1078,7 +1042,7 @@ function Update-Todo {
     if (-not $script:ShowArchive -or $sortMode -ne 'DueAsc') {
         $list = Sort-WbTasks $list $sortMode
     }
-    $rows = @{ Test = (New-Object System.Collections.Generic.List[object]); Personal = (New-Object System.Collections.Generic.List[object]) }
+    $rows = New-Object System.Collections.Generic.List[object]
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
         $rowStyle = Get-TaskRowStyle $t
@@ -1091,6 +1055,8 @@ function Update-Todo {
         if ($t.kind -eq 'NandEta') { $syncText = $(if ($t.autoSync) { '自动同步' } else { '手动' }) }
         $category = Get-TodoCategory $t
         $values = @{
+            Kind = $(if ($t.kind -eq 'NandEta') { 'NAND' } elseif ($t.kind -eq 'Bake') { 'Bake' } else { '个人' })
+            SourceSync = $(if ($t.kind -eq 'NandEta') { if ($t.binding -and $t.binding.die) { 'Die ' + $t.binding.die + ' · ' + $syncText } else { $syncText } } elseif ($t.kind -eq 'Bake') { '烘烤提醒' } else { '手动' })
             Done = $rowStyle.IsDone; Title = [string]$t.title
             TitleDecorations = $rowStyle.TitleDecorations; TitleBrush = $rowStyle.RowBrush; RowTextBrush = $rowStyle.RowBrush
             WorkStatusText = $sv.Text; WorkStatusBg = $sv.Bg; WorkStatusFg = $sv.Fg
@@ -1100,19 +1066,13 @@ function Update-Todo {
             NotesGlyph = $noteV.Glyph; NotesToolTip = $noteV.ToolTip; HasNotes = $noteV.HasNotes
             Task = $t
         }
-        if ($category -eq 'Test') {
-            $values.Source = [string]$t.source
-            $values.Sync = $syncText
-        }
-        $rows[$category].Add((New-Row $values))
+        if ($category -eq 'Test') { $values.Source = [string]$t.source; $values.Sync = $syncText }
+        $rows.Add((New-Row $values))
     }
     $script:UpdatingGrid = $true
-    try {
-        Set-GridItems $script:Ui.TodoTestGrid $rows.Test
-        Set-GridItems $script:Ui.TodoPersonalGrid $rows.Personal
-    } finally { $script:UpdatingGrid = $false }
-    $script:Ui.TodoTestEmpty.Visibility = $(if ($rows.Test.Count -gt 0) { 'Collapsed' } else { 'Visible' })
-    $script:Ui.TodoPersonalEmpty.Visibility = $(if ($rows.Personal.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    try { Set-GridItems $script:Ui.TodoGrid $rows } finally { $script:UpdatingGrid = $false }
+    $script:Ui.TodoEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
+    $script:Ui.TodoListTitle.Text = $(if ($script:ShowArchive) { "已归档待办 ($($rows.Count))" } else { "全部待办 ($($rows.Count))" })
     if ($selected) { Select-TodoRow $selected }
     $script:Ui.TodoArchiveToggle.Content = $(if ($script:ShowArchive) { '返回待办' } else { "查看归档 ($($archived.Count))" })
     $counts = @{ All = @($script:State.tasks | Where-Object { -not $_.archived }).Count; Today = $v.Counts.Today; Week = $v.Counts.Week; Overdue = $v.Counts.Overdue }
@@ -1127,7 +1087,6 @@ function Update-Todo {
         $button.FontWeight = $(if ($active) { 'Medium' } else { 'Normal' })
     }
     $script:Ui.TodoArchiveBanner.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
-    Update-TodoSectionCollapse $rows.Test.Count $rows.Personal.Count
     Update-TodoActions
     Update-NavBadge
     Update-StatusBar
@@ -1815,7 +1774,7 @@ function Initialize-Bake {
 
 # ------------------------------ NAND 计时 ------------------------------
 $script:NandChainCode = @'
-param($AppDir, $ChainId, $Segments, $MainJson, $Estimates, $ExternalWait, $NowIso, $PlanRoot)
+param($AppDir, $ChainId, $Segments, $MainJson, $Estimates, $ExternalWait, $NowIso, $PlanRoot, $ManualJson = $false)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $AppDir 'NandParser.ps1')
 . (Join-Path $AppDir 'NandTiming.ps1')
@@ -1827,35 +1786,63 @@ $getPlan = {
     if (-not $plans.ContainsKey($full)) { $plans[$full] = New-WbPlan $full }
     return $plans[$full]
 }
-$mainPlan = & $getPlan ([string]$MainJson)
+$mainPlan = $null
+if ($MainJson -and [System.IO.File]::Exists([string]$MainJson)) {
+    try { $mainPlan = & $getPlan ([string]$MainJson) } catch { }
+}
 $built = New-Object System.Collections.ArrayList
 $prev = $null
 foreach ($s in @($Segments)) {
-    $session = Read-WbSession ([string]$s['SessionPath'])
-    $relation = [string]$s['Relation']; $explicitPlan = $null; $planError = $null
-    if ($s['Json']) { $explicitPlan = & $getPlan ([string]$s['Json']) }
-    $resolved = $explicitPlan
-    if (-not $resolved) {
-        $searchFrom = $(if ($prev) { $prev.BasePlan.Path } else { $mainPlan.Path })
-        $localPath = Find-WbSessionPlanPath $session $searchFrom $PlanRoot
-        if (-not $localPath -and $searchFrom -ne $mainPlan.Path) { $localPath = Find-WbSessionPlanPath $session $mainPlan.Path $PlanRoot }
-        if ($localPath) { $resolved = & $getPlan $localPath }
+    $session = $null
+    try {
+        $session = Read-WbSession ([string]$s['SessionPath'])
+        $relation = [string]$s['Relation']
+        $resolved = $null
+        $planError = $null
+        if ($s['Json'] -and [System.IO.File]::Exists([string]$s['Json'])) {
+            $resolved = & $getPlan ([string]$s['Json'])
+        }
+        if (-not $resolved -and [bool]$ManualJson -and $mainPlan) {
+            $resolved = $mainPlan
+        }
+        if (-not $resolved) {
+            $searchFrom = $(if ($mainPlan) { $mainPlan.Path } else { '' })
+            $localPath = Find-WbSessionPlanPath $session $searchFrom $PlanRoot
+            if ($localPath) { $resolved = & $getPlan $localPath }
+        }
+        if (-not $resolved -and $session.Script) {
+            $scriptName = [System.IO.Path]::GetFileName([string]$session.Script)
+            if ($mainPlan -and $scriptName -eq $mainPlan.Name) { $resolved = $mainPlan }
+            else { $planError = "$($session.Name) 缺少对应脚本 JSON：$scriptName" }
+        }
+        if (-not $resolved -and -not $planError -and $mainPlan) { $resolved = $mainPlan }
+        if ($relation -eq 'NewSegment' -and -not $resolved) { $planError = "$($session.Name) 缺少本段 JSON，请指定后重新计算。" }
+        if (-not $resolved) { throw $(if ($planError) { $planError } else { "$($session.Name) 未找到对应测试 JSON。" }) }
+        # 续跑段解析出不同哈希的新计划时，自动升级为 NewSegment，避免用旧计划错算新脚本日志。
+        if ($prev -and $prev.BasePlan -and $resolved.Sha256 -ne $prev.BasePlan.Sha256 -and $relation -eq 'Continue') {
+            $relation = 'NewSegment'
+        }
+        $item = @{
+            Session = $session; Relation = $relation
+            Plan = $(if ($relation -eq 'NewSegment') { $resolved } else { $null })
+            BasePlan = $resolved; PlanError = $null; Error = $null
+        }
+        $prev = $item
+        [void]$built.Add($item)
+    } catch {
+        $errMsg = [string]$_.Exception.Message
+        $fallbackSession = $(if ($session) { $session } else { @{ Path = [string]$s['SessionPath']; Name = [System.IO.Path]::GetFileName([string]$s['SessionPath']); Script = $null } })
+        [void]$built.Add(@{ Session = $fallbackSession; Relation = [string]$s['Relation']; Plan = $null; BasePlan = $null; PlanError = $errMsg; Error = $errMsg })
     }
-    if ($prev -and -not $resolved -and $session.Script -and $session.Script -ne $prev.Session.Script -and
-        [System.IO.Path]::GetFileName($session.Script) -ne $prev.BasePlan.Name) {
-        $planError = "$($session.Name) 使用的 JSON 找不到：$([System.IO.Path]::GetFileName($session.Script))。请将它放到设置中的 JSON 脚本目录或所选 JSON 的目录，或以「新脚本段」追加并指定本段 JSON。"
-    }
-    if ($relation -eq 'NewSegment' -and -not $resolved) { $planError = "$($session.Name) 缺少本段 JSON，请指定后重新计算。" }
-    if ($prev -and $resolved -and $resolved.Sha256 -ne $prev.BasePlan.Sha256) { $relation = 'NewSegment' }
-    $basePlan = $(if ($resolved) { $resolved } elseif ($prev) { $prev.BasePlan } else { $mainPlan })
-    $segmentPlan = $(if ($relation -eq 'NewSegment') { $resolved } else { $explicitPlan })
-    $item = @{ Session = $session; Relation = $relation; Plan = $segmentPlan; BasePlan = $basePlan; PlanError = $planError }
-    [void]$built.Add($item)
-    $prev = $item
+}
+$failed = @($built | Where-Object { $_.Error -or -not $_.BasePlan })
+if ($failed.Count -gt 0) {
+    $msg = (($failed | ForEach-Object { $_.Error } | Where-Object { $_ }) -join '；')
+    return @{ ChainId = $ChainId; Timing = $null; Error = $msg; MainPlan = $mainPlan }
 }
 try {
     $timing = Get-WbTiming -Plan $built[0].BasePlan -Segments @($built) -Now $now -Estimates $Estimates -ExternalWaitMinutes $ExternalWait
-    return @{ ChainId = $ChainId; Timing = $timing; Error = $null; MainPlan = $mainPlan }
+    return @{ ChainId = $ChainId; Timing = $timing; Error = $null; MainPlan = $built[0].BasePlan }
 } catch {
     return @{ ChainId = $ChainId; Timing = $null; Error = $_.Exception.Message; MainPlan = $mainPlan }
 }
@@ -1924,6 +1911,7 @@ function Update-NandSessionRows {
     $u = $script:Ui
     $was = $script:Nand.UpdatingList; $script:Nand.UpdatingList = $true
     try {
+        $script:Nand.ItemTexts = @()
         $rows = @(); $etaCount = 0
         for ($i = 0; $i -lt $script:Nand.Segments.Count; $i++) {
             $seg = $script:Nand.Segments[$i]
@@ -2121,7 +2109,6 @@ function Stop-NandJobs {
 }
 function Get-NandInputSnapshot {
     $json = $script:Ui.NandJson.Text.Trim()
-    if (-not $json) { throw '请选择测试 JSON。' }
     if ($script:Nand.Segments.Count -eq 0) { throw '请先选择 session 日志。' }
     $ext = 0.0
     $extText = $script:Ui.NandWait.Text.Trim()
@@ -2135,7 +2122,7 @@ function Get-NandInputSnapshot {
         if (-not $groups.Contains($id)) { $groups[$id] = New-Object System.Collections.ArrayList }
         [void]$groups[$id].Add(@{ SessionPath = [string]$s.SessionPath; Relation = [string]$s.Relation; Json = [string]$s.Json; ChainId = $id })
     }
-    return @{ Json = $json; External = $ext; Groups = $groups; PlanRoot = [string]$script:State.settings.planRoot }
+    return @{ Json = $json; External = $ext; Groups = $groups; PlanRoot = [string]$script:State.settings.planRoot; ManualJson = [bool]$script:Nand.ManualJson }
 }
 function Start-NandRecalc {
     Ensure-PageLoaded 'Nand'
@@ -2168,7 +2155,7 @@ function Start-NandRecalc {
             $segs = @($snap.Groups[$chainId])
             $ps = [powershell]::Create()
             $ps.RunspacePool = $n.Pool
-            [void]$ps.AddScript($script:NandChainCode).AddArgument($script:AppDir).AddArgument($chainId).AddArgument($segs).AddArgument($snap.Json).AddArgument($n.Estimates).AddArgument($snap.External).AddArgument($nowIso).AddArgument($snap.PlanRoot)
+            [void]$ps.AddScript($script:NandChainCode).AddArgument($script:AppDir).AddArgument($chainId).AddArgument($segs).AddArgument($snap.Json).AddArgument($n.Estimates).AddArgument($snap.External).AddArgument($nowIso).AddArgument($snap.PlanRoot).AddArgument($snap.ManualJson)
             $n.Jobs += @{ ChainId = $chainId; Ps = $ps; Async = $ps.BeginInvoke() }
         }
         $n.Generation = $gen
@@ -2222,7 +2209,7 @@ function Invoke-NandRecalcSync {
     foreach ($chainId in @($snap.Groups.Keys)) {
         $segs = @($snap.Groups[$chainId])
         try {
-            $r = & $block $script:AppDir $chainId $segs $snap.Json $script:Nand.Estimates $snap.External $nowIso $snap.PlanRoot
+            $r = & $block $script:AppDir $chainId $segs $snap.Json $script:Nand.Estimates $snap.External $nowIso $snap.PlanRoot $snap.ManualJson
             $results += $r
         } catch { $results += @{ ChainId = $chainId; Timing = $null; Error = $_.Exception.Message; MainPlan = $null } }
     }
@@ -2376,30 +2363,168 @@ function New-NandSegment([string]$Path, [string]$Relation, [string]$Json, [strin
     } catch { $seg.HeaderError = [string]$_.Exception.Message }
     return $seg
 }
+function Find-NandSessionFilesInFolder([string]$FolderPath) {
+    $files = New-Object System.Collections.Generic.List[string]
+    $skippedDirs = New-Object System.Collections.Generic.List[string]
+    if (-not $FolderPath -or -not [System.IO.Directory]::Exists($FolderPath)) {
+        return @{ Files = @(); SkippedDirs = @() }
+    }
+    $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $rootFull = [System.IO.Path]::GetFullPath($FolderPath)
+    [void]$visited.Add($rootFull)
+    $pending.Push($rootFull)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        try {
+            foreach ($file in [System.IO.Directory]::GetFiles($dir, 'session*.dat')) {
+                [void]$files.Add([System.IO.Path]::GetFullPath($file))
+            }
+        } catch { [void]$skippedDirs.Add($dir) }
+        try {
+            foreach ($child in [System.IO.Directory]::GetDirectories($dir)) {
+                try {
+                    $attrs = [System.IO.File]::GetAttributes($child)
+                    if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $childFull = [System.IO.Path]::GetFullPath($child)
+                    if ($visited.Add($childFull)) { $pending.Push($childFull) }
+                } catch { [void]$skippedDirs.Add($child) }
+            }
+        } catch { [void]$skippedDirs.Add($dir) }
+    }
+    return @{
+        Files = @($files | Sort-Object { $_.ToLowerInvariant() })
+        SkippedDirs = @($skippedDirs | Select-Object -Unique)
+    }
+}
+function Get-NandSessionFilesFromFolder([string]$FolderPath) {
+    return @((Find-NandSessionFilesInFolder $FolderPath).Files)
+}
+function Stop-NandFolderScan {
+    $job = $script:Nand.ScanJob
+    $script:Nand.ScanJob = $null
+    if ($job) {
+        if ($job.Timer) { try { $job.Timer.Stop() } catch { } }
+        if ($job.Ps) { try { $job.Ps.Stop() } catch { }; try { $job.Ps.Dispose() } catch { } }
+    }
+    if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $true }
+}
+function Start-NandFolderScan([string]$FolderPath) {
+    Stop-NandFolderScan
+    $script:Nand.ScanGen++
+    $gen = $script:Nand.ScanGen
+    if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $false }
+    Set-NandDetailState 'Loading'
+    $script:Ui.NandDetail.Text = "正在扫描文件夹及其子目录中的 session*.dat：$FolderPath"
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+            param([string]$Root)
+            $files = New-Object System.Collections.Generic.List[string]
+            $skipped = New-Object System.Collections.Generic.List[string]
+            if ($Root -and [System.IO.Directory]::Exists($Root)) {
+                $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                $stack = New-Object System.Collections.Generic.Stack[string]
+                $rootFull = [System.IO.Path]::GetFullPath($Root)
+                [void]$visited.Add($rootFull)
+                $stack.Push($rootFull)
+                while ($stack.Count -gt 0) {
+                    $d = $stack.Pop()
+                    try { foreach ($f in [System.IO.Directory]::GetFiles($d, 'session*.dat')) { [void]$files.Add([System.IO.Path]::GetFullPath($f)) } } catch { [void]$skipped.Add($d) }
+                    try {
+                        foreach ($c in [System.IO.Directory]::GetDirectories($d)) {
+                            try {
+                                $a = [System.IO.File]::GetAttributes($c)
+                                if (($a -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                                $cf = [System.IO.Path]::GetFullPath($c)
+                                if ($visited.Add($cf)) { $stack.Push($cf) }
+                            } catch { [void]$skipped.Add($c) }
+                        }
+                    } catch { [void]$skipped.Add($d) }
+                }
+            }
+            return @{ Files = @($files | Sort-Object { $_.ToLowerInvariant() }); SkippedDirs = @($skipped | Select-Object -Unique) }
+        }).AddArgument($FolderPath)
+    $async = $ps.BeginInvoke()
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(80)
+    $timer.Add_Tick({
+            $job = $script:Nand.ScanJob
+            if (-not $job -or -not $job.Async.IsCompleted) { return }
+            $timer.Stop()
+            $script:Nand.ScanJob = $null
+            if ($script:Ui.NandChooseFolder) { $script:Ui.NandChooseFolder.IsEnabled = $true }
+            $res = $null
+            try {
+                $out = $job.Ps.EndInvoke($job.Async)
+                if (@($out).Count -gt 0) { $res = @($out)[0] }
+            } catch {
+                Set-NandDetailState 'Error'
+                $script:Ui.NandDetail.Text = '扫描文件夹失败：' + $_.Exception.Message
+                return
+            } finally {
+                try { $job.Ps.Dispose() } catch { }
+            }
+            if ($job.Gen -ne $script:Nand.ScanGen) { return }
+            $files = $(if ($res -and $res.Files) { @($res.Files) } else { @() })
+            $skippedDirs = $(if ($res -and $res.SkippedDirs) { @($res.SkippedDirs) } else { @() })
+            if ($files.Count -eq 0) {
+                Set-NandDetailState 'Warning'
+                $warn = $(if ($skippedDirs.Count -gt 0) { "（另有 $($skippedDirs.Count) 个子目录不可访问已跳过）" } else { '' })
+                $script:Ui.NandDetail.Text = "所选文件夹及子目录中没有找到 session*.dat。$warn"
+            } else {
+                Add-NandSessions $files 'Continue' ''
+                if ($skippedDirs.Count -gt 0) {
+                    Set-NandDetailState 'Warning'
+                    $script:Ui.NandDetail.Text += " 警告：有 $($skippedDirs.Count) 个子目录无权限或路径过长已跳过。"
+                }
+            }
+        })
+    $script:Nand.ScanJob = @{ Ps = $ps; Async = $async; Timer = $timer; Gen = $gen }
+    $timer.Start()
+}
+
 function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [string]$ChainId = '', [switch]$RefreshJson) {
     Ensure-PageLoaded 'Nand'
-    if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
-    foreach ($p in $Paths) {
+    $known = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($old in @($script:Nand.Segments)) { try { [void]$known.Add([System.IO.Path]::GetFullPath([string]$old.SessionPath)) } catch { } }
+    $explicitJson = $(if ($Json -and [System.IO.File]::Exists($Json)) { $Json } else { '' })
+    $added = 0; $skipped = 0; $firstJson = ''
+    $newSegs = New-Object System.Collections.Generic.List[object]
+    foreach ($p in @($Paths)) {
+        if (-not $p) { continue }
+        try { $full = [System.IO.Path]::GetFullPath($p) } catch { $full = $p }
+        if (-not $known.Add($full)) { $skipped++; continue }
         $id = $(if ($ChainId) { $ChainId } else { [guid]::NewGuid().ToString('N') })
-        $script:Nand.Segments = @($script:Nand.Segments) + @(New-NandSegment $p $Relation $Json $id)
+        if (-not $firstJson) {
+            if ($explicitJson) { $firstJson = $explicitJson }
+            else {
+                try {
+                    $found = Find-WbSessionPlanPath (Read-WbSessionHeader $full) ([string]$script:Ui.NandJson.Text) ([string]$script:State.settings.planRoot)
+                    if ($found) { $firstJson = $found }
+                } catch { }
+            }
+        }
+        [void]$newSegs.Add((New-NandSegment $full $Relation $explicitJson $id))
+        $added++
     }
+    if ($added -eq 0) {
+        if ($skipped -gt 0) {
+            $msg = "所选 $skipped 个 session 已在列表中，已跳过重复项（保留当前计算结果）。"
+            $script:Ui.StatusText.Text = $msg
+            if (-not $script:Nand.Timing) { Set-NandDetailState 'Normal'; $script:Ui.NandDetail.Text = $msg }
+        }
+        return
+    }
+    if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
+    $script:Nand.ManualJson = $false
+    $script:Nand.Segments = @($script:Nand.Segments) + @($newSegs.ToArray())
+    if ($firstJson -and ($RefreshJson -or -not $script:Ui.NandJson.Text.Trim())) { $script:Ui.NandJson.Text = $firstJson }
+    elseif ($RefreshJson -and -not $firstJson) { $script:Ui.NandJson.Text = '' }
     $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.ItemTexts = @()
     Update-NandSessionRows; Update-NandResultSummary
     Clear-NandResultView
     Set-NandDetailState 'Normal'
-    $script:Ui.NandDetail.Text = "已选择 $($script:Nand.Segments.Count) 个 session，点击「计算」生成全部结果。"
-    # JSON 跟随 session：未选择时自动填入；整批更换（RefreshJson）时按新批次头脚本刷新，解析不到则清空旧批次 JSON
-    if ($Paths.Count -gt 0 -and ($RefreshJson -or -not $script:Ui.NandJson.Text.Trim())) {
-        $planRoot = [string]$script:State.settings.planRoot
-        $found = $false
-        foreach ($p in $Paths) {
-            try {
-                $resolved = Find-WbSessionPlanPath (Read-WbSessionHeader $p) '' $planRoot
-                if ($resolved) { $script:Ui.NandJson.Text = $resolved; $found = $true; break }
-            } catch { }
-        }
-        if ($RefreshJson -and -not $found) { $script:Ui.NandJson.Text = '' }
-    }
+    $script:Ui.NandDetail.Text = "本次新增 $added 个 session，跳过重复 $skipped 个；当前共 $($script:Nand.Segments.Count) 个。"
 }
 
 # ------------------------------ 设置与同步 ------------------------------
@@ -3042,13 +3167,14 @@ $script:UiNamesShell = @(
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
     'KpiTodayCard', 'KpiWeekCard', 'KpiOverdueCard', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar',
     'OverviewSort', 'OvUndoBar', 'OvUndoText', 'OvUndoBtn', 'OvQuickArchiveBtn', 'OvUndoClose',
-    'OvPriorityRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard',
+    'OvPersonalRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard', 'OvPersonalTitle', 'OvPersonalCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
     'PageNand', 'PageBake', 'PageTodo', 'PageSettings',
     'StatusText', 'StatusRight'
 )
 $script:UiNamesByPage = @{
     Nand = @(
+        'NandChooseFolder',
         'NandChoose', 'NandResume', 'NandRecalc', 'NandJson', 'NandBrowse', 'NandWait',
         'NandSessionTitle', 'NandRemove', 'NandClear', 'NandSessionGrid', 'NandSessionEmpty',
         'NandEta', 'NandEtaSub', 'NandDie', 'NandFlow', 'NandObserved', 'NandObservedSub', 'NandTotal', 'NandTotalSub', 'NandLast', 'NandLastSub',
@@ -3068,9 +3194,7 @@ $script:UiNamesByPage = @{
         'TodoUndoBar', 'TodoUndoText', 'TodoUndoBtn', 'TodoQuickArchiveBtn', 'TodoUndoClose',
         'TodoArchiveToggle', 'TodoNew', 'TodoBakeNew', 'TodoEdit', 'TodoNand', 'TodoArchive', 'TodoUnarchive',
         'TodoDelete', 'TodoArchiveBanner', 'TodoArchiveBannerText',
-        'TodoTestRow', 'TodoSplitterRow', 'TodoPersonalRow', 'TodoTestCard', 'TodoPersonalCard',
-        'TodoTestTitle', 'TodoTestGrid', 'TodoTestEmpty',
-        'TodoPersonalTitle', 'TodoPersonalGrid', 'TodoPersonalEmpty'
+        'TodoListTitle', 'TodoListCard', 'TodoGrid', 'TodoEmpty'
     )
     Settings = @(
         'SettingsRootGrid', 'SettingsRootAdd', 'SettingsRootRemove', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
@@ -3191,8 +3315,34 @@ function Initialize-ShellAndOverview {
         })
 }
 
+function Remove-NandSelectedSessions {
+    $grid = $script:Ui.NandSessionGrid
+    $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in @($grid.SelectedItems)) { if ($row -and $row.Segment) { [void]$paths.Add([System.IO.Path]::GetFullPath([string]$row.Segment.SessionPath)) } }
+    if ($paths.Count -eq 0 -and $grid.SelectedItem -and $grid.SelectedItem.Segment) { [void]$paths.Add([System.IO.Path]::GetFullPath([string]$grid.SelectedItem.Segment.SessionPath)) }
+    if ($paths.Count -gt 0) {
+        $script:Nand.Segments = @($script:Nand.Segments | Where-Object { -not $paths.Contains([System.IO.Path]::GetFullPath([string]$_.SessionPath)) })
+        Stop-NandJobs; $script:Nand.Generation++; $script:Nand.Results = @(); $script:Nand.Timing = $null
+        $remainingChains = @($script:Nand.Segments | ForEach-Object { [string]$_.ChainId })
+        if ($remainingChains.Count -eq 0) { $script:Nand.SelectedChain = $null }
+        elseif (-not ($remainingChains -contains [string]$script:Nand.SelectedChain)) { $script:Nand.SelectedChain = $remainingChains[0] }
+        Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
+        if ($script:Nand.Segments.Count -gt 0) { Set-NandSelection 0 }
+    }
+}
 function Initialize-Nand {
     $u = $script:Ui
+    $u.NandChooseFolder.Add_Click({
+            Add-Type -AssemblyName System.Windows.Forms
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = '选择包含 session*.dat 的文件夹'
+            $last = [string]$script:State.settings.lastSessionDir
+            if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.SelectedPath = $last }
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                $script:State.settings.lastSessionDir = $dlg.SelectedPath; Save-State
+                Start-NandFolderScan $dlg.SelectedPath
+            }
+        })
     $u.NandChoose.Add_Click({
             $dlg = New-Object Microsoft.Win32.OpenFileDialog
             try {
@@ -3203,8 +3353,7 @@ function Initialize-Nand {
                 elseif ([System.IO.Directory]::Exists([string]$script:State.settings.logRoot)) { $dlg.InitialDirectory = [string]$script:State.settings.logRoot }
                 if ($dlg.ShowDialog($script:Window)) {
                     $script:State.settings.lastSessionDir = [System.IO.Path]::GetDirectoryName($dlg.FileNames[0]); Save-State
-                    Stop-NandJobs; $script:Nand.Generation++
-                    $script:Nand.Segments = @(); Add-NandSessions $dlg.FileNames 'Continue' '' -RefreshJson
+                    Add-NandSessions $dlg.FileNames 'Continue' ''
                 }
             } finally { }
         })
@@ -3214,23 +3363,18 @@ function Initialize-Nand {
             $last = [string]$script:State.settings.lastJsonDir
             if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
             if ($dlg.ShowDialog($script:Window)) {
+                $script:Nand.ManualJson = $true
                 $script:Ui.NandJson.Text = $dlg.FileName
                 $script:State.settings.lastJsonDir = [System.IO.Path]::GetDirectoryName($dlg.FileName); Save-State
             }
         })
     $u.NandRecalc.Add_Click({ Start-NandRecalc })
-    $u.NandRemove.Add_Click({
-            $idx = Get-NandSelection
-            if ($idx -ge 0) {
-                $keep = @()
-                for ($k = 0; $k -lt $script:Nand.Segments.Count; $k++) { if ($k -ne $idx) { $keep += $script:Nand.Segments[$k] } }
-                $script:Nand.Segments = $keep; Stop-NandJobs; $script:Nand.Generation++; $script:Nand.Results = @(); $script:Nand.Timing = $null
-                Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
-            }
-        })
+    $u.NandRemove.Add_Click({ Remove-NandSelectedSessions })
     $u.NandClear.Add_Click({
+            Stop-NandFolderScan
             Stop-NandJobs; $script:Nand.Generation++
             $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.Estimates = @{}
+            $script:Nand.SelectedChain = $null; $script:Nand.ManualJson = $false
             $script:Ui.NandJson.Text = ''; $script:Ui.NandWait.Text = '0'
             Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
             $script:Ui.NandDetail.Text = '请选择 session 日志和测试 JSON。'
@@ -3343,11 +3487,10 @@ function Initialize-Nand {
 
 function Initialize-Todo {
     $u = $script:Ui
-    foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
-        $g.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] { param($s, $e) Invoke-GridCheck $s $e }, $true)
-        Add-GridDoubleClick $g
-        Add-GridContextMenu $g
-    }
+    $g = $u.TodoGrid
+    $g.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] { param($s, $e) Invoke-GridCheck $s $e }, $true)
+    Add-GridDoubleClick $g
+    Add-GridContextMenu $g
     $u.TodoSearch.Add_TextChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } })
     foreach ($cb in @($u.TodoStatusFilter, $u.TodoTagFilter, $u.TodoSort)) {
         if ($cb) { $cb.Add_SelectionChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } }) }
@@ -3386,12 +3529,9 @@ function Initialize-Todo {
         $u.TodoSelectAllDone.Add_Click({
                 $script:UpdatingGrid = $true
                 try {
-                    foreach ($g in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
-                        $g.UnselectAll()
-                        foreach ($row in @($g.Items)) {
-                            if ($row -and $row.Done) { [void]$g.SelectedItems.Add($row) }
-                        }
-                    }
+                    $g = $script:Ui.TodoGrid
+                    $g.UnselectAll()
+                    foreach ($row in @($g.Items)) { if ($row -and $row.Done) { [void]$g.SelectedItems.Add($row) } }
                 } finally { $script:UpdatingGrid = $false }
                 Update-TodoActions
             })
@@ -3414,21 +3554,7 @@ function Initialize-Todo {
     $u.TodoDelete.Add_Click({
             [void](Remove-TasksWithConfirm (Get-SelectedTodos))
         })
-    foreach ($g in @($u.TodoTestGrid, $u.TodoPersonalGrid)) {
-        $g.Add_SelectionChanged({
-                param($s, $e)
-                if ($script:UpdatingGrid) { return }
-                if ($s.SelectedItems.Count -gt 0) {
-                    $script:UpdatingGrid = $true
-                    try {
-                        foreach ($other in @($script:Ui.TodoTestGrid, $script:Ui.TodoPersonalGrid)) {
-                            if ($other -ne $s) { $other.UnselectAll() }
-                        }
-                    } finally { $script:UpdatingGrid = $false }
-                }
-                Update-TodoActions
-            })
-    }
+    $u.TodoGrid.Add_SelectionChanged({ Update-TodoActions })
 }
 
 function Write-Marker {
@@ -3443,22 +3569,23 @@ function Write-Marker {
             NandStatus = $script:Ui.NandDetail.Text; NandRows = $script:Ui.NandStageGrid.Items.Count; NandDetail = $script:Ui.NandDetail.Text
             NandSessionRows = $script:Ui.NandSessionGrid.Items.Count
             NandJsonText = [string]$script:Ui.NandJson.Text; NandJsonAfterSwitch = [string]$script:Nand.JsonAfterSwitch
-            TodoRows = (Get-TodoRowCount); OvRows = $script:Ui.OverviewGrid.Items.Count; OvBindRows = $script:Ui.OverviewTestGrid.Items.Count
-            OvActiveRows = @($script:Ui.OverviewGrid.Items | Where-Object { -not $_.Done }).Count
-            OvDoneRows = @($script:Ui.OverviewGrid.Items | Where-Object { $_.Done }).Count
+            TodoRows = (Get-TodoRowCount); OvRows = ($script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count); OvBindRows = $script:Ui.OverviewTestGrid.Items.Count
+            OvActiveRows = @(@($script:Ui.OverviewGrid.Items) + @($script:Ui.OverviewTestGrid.Items) | Where-Object { -not $_.Done }).Count
+            OvDoneRows = @(@($script:Ui.OverviewGrid.Items) + @($script:Ui.OverviewTestGrid.Items) | Where-Object { $_.Done }).Count
             OvUndoVisible = ($script:Ui.OvUndoBar -and $script:Ui.OvUndoBar.Visibility -eq 'Visible')
-            OvClickedRowRetained = $(if ($script:State.tasks.Count -gt 0) { @($script:Ui.OverviewGrid.Items | Where-Object { $_.Task -and $_.Task.id -eq $script:State.tasks[0].id -and $_.Done }).Count -eq 1 } else { $false })
+            OvClickedRowRetained = $(if ($script:State.tasks.Count -gt 0) { @(@($script:Ui.OverviewGrid.Items) + @($script:Ui.OverviewTestGrid.Items) | Where-Object { $_.Task -and $_.Task.id -eq $script:State.tasks[0].id -and $_.Done }).Count -eq 1 } else { $false })
             KpiToday = [int]$script:Ui.KpiToday.Text; KpiWeek = [int]$script:Ui.KpiWeek.Text; KpiOverdue = [int]$script:Ui.KpiOverdue.Text
             Form = "$([int]$script:Window.Width)x$([int]$script:Window.Height)"
             ActualForm = "$([int]$script:Window.ActualWidth)x$([int]$script:Window.ActualHeight)"
             ClickDone = $(if ($script:State.tasks.Count -gt 0) { [bool]$script:State.tasks[0].done } else { $null })
-            ClickCell = $(if ($script:Ui.OverviewGrid.Items.Count -gt 0) { [bool]$script:Ui.OverviewGrid.Items[0].Done } else { $null })
+            ClickCell = $(if ($script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count -gt 0) { [bool](@($script:Ui.OverviewGrid.Items + $script:Ui.OverviewTestGrid.Items)[0].Done) } else { $null })
             NandCalcMs = $script:SmokeCalcMs; NandResultCount = @($script:Nand.Results).Count
             NandItems = @($script:Nand.ItemTexts)
             NandResultDies = @($script:Nand.Results | Where-Object { $_.Timing } | ForEach-Object { $_.Timing.Die })
             NandSelectionDies = @($script:SmokeSelectionDies); ArchiveTest = $script:SmokeArchive
             EstimateTest = $script:SmokeEstimate
             RemoteSourceTest = $script:SmokeRemote
+            NandMultiChecks = $script:NandMultiChecks
             Theme = $script:Theme
             ErrorLog = $(if ([System.IO.File]::Exists($errPath)) { [System.IO.File]::ReadAllText($errPath) } else { '' })
         }
@@ -3476,7 +3603,7 @@ try {
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
     Write-Diag 'boot'
-    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
+    if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST -or $env:WB_NAND_MULTI_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
     Initialize-AppShellIdentity
     Initialize-AppIcon
     # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
@@ -3608,6 +3735,7 @@ try {
             Write-Diag 'Closed'
             foreach ($timer in @($script:UiTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
             if ($script:Sync.Busy -and $script:Sync.Ps) { try { $script:Sync.Ps.Stop() } catch { }; try { $script:Sync.Rs.Dispose() } catch { } }
+            try { Stop-NandFolderScan } catch { }
             try { Stop-NandJobs } catch { }
             if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { try { Dispose-WbNotifications } catch { } }
             try { Write-Marker } catch { }
@@ -3642,6 +3770,7 @@ try {
             if ($env:WB_SMOKE) { Write-Diag 'Run-Smoke start'; Run-Smoke; Write-Diag 'Run-Smoke done' }
             if ($env:WB_TODO_TEST) { Write-Diag 'Run-TodoFeatures start'; Run-TodoFeatures; Write-Diag 'Run-TodoFeatures done' }
             if ($env:WB_PROP1_TEST) { Write-Diag 'Run-Prop1UxTest start'; Run-Prop1UxTest; Write-Diag 'Run-Prop1UxTest done' }
+            if ($env:WB_NAND_MULTI_TEST) { Write-Diag 'Run-NandMultiFolderTest start'; Run-NandMultiFolderTest; Write-Diag 'Run-NandMultiFolderTest done' }
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     Initialize-Notifications
