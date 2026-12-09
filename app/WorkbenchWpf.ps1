@@ -1488,7 +1488,7 @@ function Show-ResumeDialog {
         }.GetNewClosure())
     $browseSess.Add_Click({
             $dlg = New-Object Microsoft.Win32.OpenFileDialog
-            $dlg.Filter = 'session 日志|session*.dat|所有文件|*.*'
+            $dlg.Filter = 'session 日志|session*.dat'
             $last = [string]$settings.lastSessionDir
             if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
             if ($dlg.ShowDialog($win)) {
@@ -3357,7 +3357,7 @@ function Initialize-Nand {
                         'Files' {
                             $dlg = New-Object Microsoft.Win32.OpenFileDialog
                             try {
-                                $dlg.Filter = 'session 日志|session*.dat|所有文件|*.*'
+                                $dlg.Filter = 'session 日志|session*.dat'
                                 $dlg.Multiselect = $true
                                 $last = [string]$script:State.settings.lastSessionDir
                                 if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
