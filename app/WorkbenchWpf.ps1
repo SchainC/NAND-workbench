@@ -3637,6 +3637,8 @@ try {
     # PresentationFramework 会传递加载 PresentationCore、WindowsBase、System.Xaml；
     # 启动期不再加载 System.Windows.Forms / System.Drawing（改在设置页浏览目录时按需加载）。
     Add-Type -AssemblyName PresentationFramework
+    # 在创建窗口前固定本进程的渲染方式，避免默认渲染路径已创建窗口却未显示内容。
+    [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
     $script:AppDir = Split-Path -Parent $PSCommandPath
     if (-not $script:AppDir) { $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $script:WpfDir = Join-Path $script:AppDir 'wpf'
