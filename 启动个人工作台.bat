@@ -9,31 +9,33 @@ for /r "%WB_APP%app" %%F in (*.ps1) do (
     (< "%%~fF:Zone.Identifier" ver >nul) 2>nul && goto :blocked
 )
 
-rem 显式 -Legacy 参数直接进入旧版 WinForms，不经过 WPF。
-if /I not "%~1"=="-Legacy" goto :wpf
-set "WB_LEGACY_ARGS=%*"
-set "WB_LEGACY_ARGS=%WB_LEGACY_ARGS:*-Legacy=%"
-goto :legacy
+rem -Legacy 已停止支持；防止旧快捷方式静默启动失败。
+if /I "%~1"=="-Legacy" goto :legacy_removed
 
-:wpf
-rem 默认入口为 WPF（单次 -File 启动，原生透传参数）。只有初始化阶段失败（退出码 4）才自动回退一次旧版。
+rem WPF 是唯一界面入口。退出码 4 表示初始化失败，直接提示诊断步骤，不再回退到已移除的 WinForms。
 "%WB_PSEXE%" -NoProfile -STA -WindowStyle Hidden -File "%WB_APP%app\WorkbenchWpf.ps1" %*
 set "WB_RC=%ERRORLEVEL%"
 if "%WB_RC%"=="0" exit /b 0
 if "%WB_RC%"=="5" exit /b 0
-if "%WB_RC%"=="4" goto :fallback
+if "%WB_RC%"=="4" goto :wpf_init_failed
 goto :check_policy
 
-:legacy
-"%WB_PSEXE%" -NoProfile -STA -WindowStyle Hidden -File "%WB_APP%app\Workbench.ps1" %WB_LEGACY_ARGS%
-if errorlevel 1 goto :check_policy
-exit /b 0
+:legacy_removed
+chcp 65001 >nul
+echo.
+echo   -Legacy 旧版 WinForms 界面已移除。请直接运行“启动个人工作台.bat”使用 WPF 界面。
+echo.
+exit /b 6
 
-:fallback
-rem WPF 初始化失败时只尝试一次旧版；旧版仍失败则进入统一错误提示。
-"%WB_PSEXE%" -NoProfile -STA -WindowStyle Hidden -File "%WB_APP%app\Workbench.ps1" %*
-if errorlevel 1 goto :check_policy
-exit /b 0
+:wpf_init_failed
+chcp 65001 >nul
+echo.
+echo   个人工作台 WPF 初始化失败，未能打开界面。
+echo   请检查 app\wpf 下的 XAML 文件和 Windows PowerShell 5.1，并查看 data\error.log 获取详细信息。
+echo   如果工作台文件来自网络或邮件，请参照《docs\使用说明.md》的“解除锁定”一节。
+echo.
+pause
+exit /b 4
 
 :check_policy
 rem 仅在异常退出时查询执行策略，区分 Restricted（退出码 2）与一般异常（退出码 1）。
@@ -64,7 +66,7 @@ exit /b 3
 chcp 65001 >nul
 echo.
 echo   个人工作台异常退出。如果上方提示无法加载脚本，请参照《docs\使用说明.md》的“解除锁定”一节处理。
-echo   提示：如需临时使用旧版界面，可在命令行运行“启动个人工作台.bat -Legacy”。
+echo   如果问题持续，请检查 data\error.log 并确认 Windows PowerShell 5.1 可用。
 echo.
 pause
 exit /b 1

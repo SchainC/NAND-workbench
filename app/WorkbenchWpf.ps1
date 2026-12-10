@@ -13,7 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# 初始化阶段失败时使用专用退出码，BAT 只对这个退出码回退 WinForms。
+# 初始化阶段失败时使用专用退出码，供 BAT 显示启动诊断提示。
 $script:InitExitCode = 4
 $script:DuplicateExitCode = 5
 $script:InitPhase = 'assembly'
@@ -3970,7 +3970,7 @@ try {
     $msg = $_.Exception.Message
     try { Write-AppLog ("初始化失败（$($script:InitPhase)）：" + $_.Exception.ToString() + "`r`n" + $_.InvocationInfo.PositionMessage) } catch { }
     if (-not $env:WB_WPF_DIAG) {
-        try { [void][System.Windows.MessageBox]::Show("个人工作台初始化失败：`r`n$msg`r`n`r`n启动器会尝试一次旧版界面。", '个人工作台', 'OK', 'Error') } catch { }
+        try { [void][System.Windows.MessageBox]::Show("个人工作台初始化失败：`r`n$msg`r`n`r`n请查看日志获取详细信息：$script:StateDir\error.log", '个人工作台', 'OK', 'Error') } catch { }
     }
     exit $script:InitExitCode
 }

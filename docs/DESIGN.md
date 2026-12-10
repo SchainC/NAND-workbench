@@ -1,6 +1,6 @@
 ﻿# 个人工作台 WPF 设计规范
 
-本规范对应五页 WPF 重写。实现位于 `app/wpf/`，入口为 `app/WorkbenchWpf.ps1`，运行环境为 Windows PowerShell 5.1 + 系统 .NET Framework 的 WPF。旧 WinForms 入口 `app/Workbench.ps1` 只作为显式回退，不参与新界面渲染。
+本规范对应五页 WPF 工作台。实现位于 `app/wpf/`，唯一入口为 `app/WorkbenchWpf.ps1`，运行环境为 Windows PowerShell 5.1 + 系统 .NET Framework 的 WPF。旧版 WinForms 界面已移除；WPF 初始化失败时启动器显示诊断提示并退出。
 
 ## 1. 设计原则
 

@@ -17,7 +17,7 @@ function New-RepoCopy([string]$Destination) {
     foreach ($item in $items) { Copy-Item -LiteralPath $item.FullName -Destination $Destination -Recurse -Force }
     return $Destination
 }
-function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$ExpectedPage, [bool]$ExpectInitFallback = $false) {
+function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$ExpectedPage) {
     $dir = Join-Path $run $Name
     [void][IO.Directory]::CreateDirectory($dir)
     $state = Join-Path $dir 'state'
@@ -39,12 +39,8 @@ function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$
     if ($m) {
         if ([string]$m.Page -ne $ExpectedPage) { $fail.Add("Page=$($m.Page) != $ExpectedPage") }
         if ($m.Pages -ne 5) { $fail.Add("Pages=$($m.Pages)") }
-        if (-not $ExpectInitFallback) {
-            if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空') }
-            if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
-        } elseif ([string]$m.ErrorLog -cne '' -and [string]$m.ErrorLog -notmatch '初始化失败') {
-            $fail.Add('回退场景 ErrorLog 不是初始化失败')
-        }
+        if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空') }
+        if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
     }
     $script:rows += [pscustomobject]@{ Case = $Name; ExitCode = $exit; Passed = ($fail.Count -eq 0); Failures = @($fail.ToArray()); Form = $(if ($m) { $m.Form } else { '' }); Directory = $dir }
 }
@@ -54,19 +50,30 @@ try {
     $mainCopy = New-RepoCopy (Join-Path $run 'repo-main')
     Invoke-Case 'default' $mainCopy @() 'Overview'
 
-    # 2. 显式 -Legacy 启动旧版
-    Invoke-Case 'legacy' $mainCopy @('-Legacy') 'Overview'
+    # 2. 旧版入口参数明确返回已移除提示
+    $legacyOutput = Join-Path $run 'legacy-removed.log'
+    & cmd.exe /d /c ('"' + (Join-Path $mainCopy '启动个人工作台.bat') + '" -Legacy') *> $legacyOutput
+    $legacyExit = $LASTEXITCODE
+    $legacyText = [IO.File]::ReadAllText($legacyOutput, [Text.Encoding]::Default)
+    $legacyPass = ($legacyExit -eq 6 -and $legacyText -match 'WinForms.*已移除')
+    $script:rows += [pscustomobject]@{ Case = 'legacy-removed'; ExitCode = $legacyExit; Passed = $legacyPass; Failures = $(if ($legacyPass) { @() } else { @('未返回已移除提示或退出码错误') }); Form = ''; Directory = $run }
 
     # 3. 含中文和空格的路径
     $spaceCopy = New-RepoCopy (Join-Path $run '工作 台 路径')
     Invoke-Case 'space-path' $spaceCopy @() 'Overview'
 
-    # 4. WPF 初始化失败时只回退一次 WinForms
+    # 4. WPF 初始化失败不再尝试不存在的 WinForms 入口
     $brokenCopy = New-RepoCopy (Join-Path $run 'repo-broken')
     $xaml = Join-Path $brokenCopy 'app\wpf\MainWindow.xaml'
     $text = [IO.File]::ReadAllText($xaml, [Text.Encoding]::UTF8)
     [IO.File]::WriteAllText($xaml, ($text -replace '</Window>', '<Broken>'), (New-Object Text.UTF8Encoding($false)))
-    Invoke-Case 'fallback' $brokenCopy @() 'Overview' $true
+    $brokenBat = Join-Path $brokenCopy '启动个人工作台.bat'
+    $brokenOutput = Join-Path $run 'wpf-init-failed.log'
+    & cmd.exe /d /c ('"' + $brokenBat + '" -AutoCloseSeconds 2') *> $brokenOutput
+    $brokenExit = $LASTEXITCODE
+    $brokenText = [IO.File]::ReadAllText($brokenOutput, [Text.Encoding]::Default)
+    $brokenPass = ($brokenExit -eq 4 -and $brokenText -match 'WPF 初始化失败' -and $brokenText -notmatch 'Workbench\.ps1')
+    $script:rows += [pscustomobject]@{ Case = 'wpf-init-failure'; ExitCode = $brokenExit; Passed = $brokenPass; Failures = $(if ($brokenPass) { @() } else { @('初始化失败未返回明确 WPF 错误提示') }); Form = ''; Directory = $run }
 } finally {
     $resultPath = Join-Path $run 'bat-results.json'
     [IO.File]::WriteAllText($resultPath, (ConvertTo-Json -InputObject $rows -Depth 4), (New-Object Text.UTF8Encoding($false)))

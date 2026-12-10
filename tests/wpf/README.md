@@ -14,7 +14,7 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-smoke.ps1') -Rep
 # 实际 WPF 窗口的 UIAutomation 交互：新建/编辑、搜索、Bake 保存与回填、主题持久化、勾选、快捷键、NAND 转待办、续跑和 ETA 确认
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\ui-test.ps1') -Repo $repo -TempRoot $temp
 
-# BAT 默认 WPF、-Legacy、中文含空格路径、WPF 初始化失败自动回退
+# BAT 默认 WPF、WinForms 参数弃用提示、中文含空格路径、WPF 初始化失败提示
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-bat.ps1') -Repo $repo -TempRoot $temp
 
 # 诊断文字主题回归：有诊断内容时浅→深→浅，两种尺寸，像素计数与结果保留断言
