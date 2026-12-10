@@ -272,9 +272,11 @@ try {
     Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $multiRoot1 'session100001.dat') -Force
     Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $multiRoot2 'session100002.dat') -Force
     $multiRootState = New-WbState
+    $fixtureHeader = Read-WbSessionHeader $fixtureSession
+    $multiRootState.tasks = @((New-WbTask -Title '多目录扫描' -Kind 'NandEta' -Binding @{ die = $fixtureHeader.Die; script = $fixtureHeader.Script; segments = @() }))
     [void](Set-WbLogRoots -State $multiRootState -Roots @($multiRoot1, $multiRoot2, $multiRoot1))
     Assert-True (@(Get-WbLogRoots $multiRootState).Count -eq 2) 'logRoots 应去重并保留多个目录'
-    Assert-True ([string]$multiRootState.settings.logRoot -eq $multiRoot1) '第一个日志目录应作为主日志目录'
+    Assert-True ([string]$multiRootState.settings.logRoot -eq (Convert-WbLogRootPath $multiRoot1)) '第一个日志目录应作为主日志目录'
     $multiScan = Invoke-WbSyncScan -Roots @($multiRoot1, $multiRoot2) -State $multiRootState -Now $now -Cache @{}
     Assert-True ($multiScan.Ok -and $multiScan.Scanned -eq 2) '同步扫描应覆盖多个日志目录'
 
@@ -315,6 +317,7 @@ try {
 
     $liveCache = @{}
     $liveState = New-WbState
+    $liveState.tasks = @((New-WbTask -Title '活动句柄扫描' -Kind 'NandEta' -Binding @{ die = $fixtureHeader.Die; script = $fixtureHeader.Script; segments = @() }))
     $scan1 = Invoke-WbSyncScan -Root $liveDir -State $liveState -Now $now -Cache $liveCache
     Assert-True ($scan1.Changed -eq 1) 'SessionSync 首次扫描应计入 1 个变化文件'
 

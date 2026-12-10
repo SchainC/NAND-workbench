@@ -424,8 +424,33 @@ function Get-WbDueReminders($State, [datetimeoffset]$Now) {
     return @($due | Sort-Object { Get-WbTaskDue $_ })
 }
 
+function Prune-WbShown($State, [datetimeoffset]$Now, $Tasks = $null) {
+    if (-not $State.ContainsKey('shown') -or -not $State['shown'] -or $State['shown'].Count -eq 0) { return }
+    if ($null -eq $Tasks) { $Tasks = $State['tasks'] }
+    $tasksById = @{}
+    foreach ($task in @($Tasks)) {
+        if ($null -ne $task) { $tasksById[[string]$task.id] = $task }
+    }
+    foreach ($key in @($State['shown'].Keys)) {
+        $idx = $key.LastIndexOf('|')
+        $taskId = if ($idx -ge 0) { $key.Substring(0, $idx) } else { '' }
+        if (-not $tasksById.ContainsKey($taskId)) {
+            $State['shown'].Remove($key)
+            continue
+        }
+        $task = $tasksById[$taskId]
+        if ([bool]$task.archived) {
+            $recorded = [datetimeoffset]::MinValue
+            if (-not [datetimeoffset]::TryParse([string]$State['shown'][$key], [ref]$recorded) -or ($Now - $recorded).TotalDays -gt 90) {
+                $State['shown'].Remove($key)
+            }
+        }
+    }
+}
+
 function Register-WbShown($State, $Tasks, [datetimeoffset]$Now) {
     foreach ($t in @($Tasks)) { $State['shown'][[string]$t['id'] + '|' + [string]$t['due']] = $Now.ToString('o') }
+    Prune-WbShown $State $Now
 }
 
 # 仅由确认删除路径传入已永久删除的任务 ID。已完成/归档或改过 due 的现存任务

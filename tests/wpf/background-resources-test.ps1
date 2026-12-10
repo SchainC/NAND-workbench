@@ -113,7 +113,7 @@ Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pending
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WindowReadyForRefresh','Request-BackgroundUiRefresh','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WindowReadyForRefresh','Request-BackgroundUiRefresh','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
 foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
 $syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
 . ([scriptblock]::Create($syncAssignment.Extent.Text))
@@ -197,14 +197,14 @@ $script:ReminderTimer = New-TestTimer; $script:ReminderRetryAt = $null; $script:
 $originalGetWbLogRoots = ${function:Get-WbLogRoots}
 function Initialize-Notifications { }
 function Get-WbLogRoots($State) { @() }
-$startupReminder = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -gt 4000 -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
+$startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -gt 4000 -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
 if (-not $startupReminder) { throw 'startup reminder callback not found' }
 $startupText = $startupReminder.Extent.Text
 & ([scriptblock]::Create($startupText.Substring(1, $startupText.Length - 2)))
 Set-Item Function:\Get-WbLogRoots $originalGetWbLogRoots
 $reminderKey = [string]$dueTask.id + '|' + [string]$dueTask.due
 Assert-True (-not $state.shown.ContainsKey($reminderKey) -and $script:notifications.Count -eq $notificationCount -and $script:ReminderTimer.Enabled -and $script:ReminderTimer.Interval.TotalSeconds -ge 1.8 -and $script:ReminderRetryAt -gt [datetimeoffset]::Now) 'startup reminder save failure must roll back, suppress dispatch, and retain its two-second retry'
-$reminderTick = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -lt 3970 -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
+$reminderTick = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -lt 4030 -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
 if (-not $reminderTick) { throw 'dispatcher reminder tick callback not found' }
 $tickText = $reminderTick.Extent.Text
 $tickCallback = [scriptblock]::Create($tickText.Substring(1, $tickText.Length - 2))

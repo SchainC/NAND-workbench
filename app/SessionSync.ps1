@@ -68,8 +68,34 @@ function Get-WbSyncPlanEntry([string]$Path, [hashtable]$PlanCache, [switch]$Pars
     return $entry
 }
 
+function Get-WbSyncSession([string]$Path, [hashtable]$Parsed) {
+    $key = Get-WbPathKey $Path
+    if (-not $Parsed.ContainsKey($key)) { $Parsed[$key] = Read-WbSession $Path }
+    return $Parsed[$key]
+}
+
+function Remove-WbSyncTimingText($Timing) {
+    foreach ($segment in (@($Timing.Chain) + @($Timing.PreviousSegments))) {
+        if ($null -eq $segment -or $null -eq $segment.Session) { continue }
+        if (Get-Command New-WbSessionSummary -ErrorAction SilentlyContinue) {
+            $segment.Session = New-WbSessionSummary $segment.Session
+        }
+        else {
+            $summary = @{}
+            if ($segment.Session -is [System.Collections.IDictionary]) {
+                foreach ($name in $segment.Session.Keys) { $summary[$name] = $segment.Session[$name] }
+            }
+            else {
+                foreach ($property in $segment.Session.PSObject.Properties) { $summary[$property.Name] = $property.Value }
+            }
+            $summary['Text'] = $null
+            $segment.Session = $summary
+        }
+    }
+}
+
 function Test-WbContinuationCandidate {
-    param($Task, $Session, [datetimeoffset]$Now, [hashtable]$PlanCache = @{})
+    param($Task, $Session, [datetimeoffset]$Now, [hashtable]$PlanCache = @{}, [hashtable]$Parsed = @{})
 
     $result = @{ Ok = $false; Reason = ''; Plan = $null; Timing = $null }
     if ($null -eq $Task -or $null -eq $Task['binding'] -or $Task['done']) { $result.Reason = '待办已完成或缺少绑定'; return $result }
@@ -104,13 +130,15 @@ function Test-WbContinuationCandidate {
     try {
         $trialSegments = @()
         foreach ($seg in @($binding['segments'])) {
-            $previousSession = Read-WbSession ([string]$seg['sessionPath'])
+            $previousSession = Get-WbSyncSession ([string]$seg['sessionPath']) $Parsed
             $segmentPlan = $null
             if ($seg['json']) { $segmentPlan = (Get-WbSyncPlanEntry ([string]$seg['json']) $PlanCache -Parse).Plan }
             $trialSegments += @{ Session = $previousSession; Relation = [string]$seg['relation']; Plan = $segmentPlan }
         }
         $trialSegments += @{ Session = $Session; Relation = 'Continue'; Plan = $candidatePlan }
         $timing = Get-WbTiming -Plan $candidatePlan -Segments $trialSegments -Now $Now.LocalDateTime -ExternalWaitMinutes (Get-WbBindingExternalWaitMinutes $binding)
+        Remove-WbSyncTimingText $timing
+        Remove-WbSyncTimingText $timing
     }
     catch { $result.Reason = '候选 session 试算失败：' + $_.Exception.Message; return $result }
 
@@ -136,6 +164,7 @@ function Invoke-WbSyncScan {
     $res = @{
         Ok = $true; Message = $null; CheckedAt = $Now.ToString('o')
         Scanned = 0; Changed = 0; Updated = @(); Notes = @(); Candidates = @(); Completed = @(); AutoMerged = @()
+        UpdatedCache = $Cache
     }
     $scanRoots = @()
     if ($Roots) { $scanRoots = @($Roots) } elseif ($Root) { $scanRoots = @($Root) }
@@ -166,11 +195,6 @@ function Invoke-WbSyncScan {
         if (-not $bindingsByDie[$die].ContainsKey($leaf)) { $bindingsByDie[$die][$leaf] = New-Object 'System.Collections.Generic.List[string]' }
         $bindingsByDie[$die][$leaf].Add([string]$task['id'])
     }
-    # 镜像由调用方独立拉取；没有待检查的绑定时不遍历统一目录。
-    if ($activeTasks.Count -eq 0) {
-        [void]$Cache.Remove('analyzed'); [void]$Cache.Remove('bindingDomain')
-    }
-
     $rootsDomain = ConvertTo-Json -InputObject @($scanRoots) -Compress
     $bindingDomain = Get-WbSyncInputFingerprint -State $State -Roots $scanRoots
     $headers = @{}; $analyzed = @{}
@@ -187,15 +211,41 @@ function Invoke-WbSyncScan {
             $res.Notes += "无法访问日志目录：$scanRoot（已保留上次 ETA）"
             continue
         }
-        $accessible++
-        if ($SkipIdleLocalScan -and $activeTasks.Count -eq 0) { continue }
         try {
-            foreach ($f in [System.IO.Directory]::EnumerateFiles($scanRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
-                $key = Get-WbPathKey $f
-                if (-not $fileKeys.ContainsKey($key)) { $fileKeys[$key] = $true; $files.Add($f) }
+            $probe = [System.IO.Directory]::EnumerateFileSystemEntries($scanRoot).GetEnumerator()
+            try { [void]$probe.MoveNext() } finally { if ($probe -is [System.IDisposable]) { $probe.Dispose() } }
+            $accessible++
+        } catch {
+            $enumerationComplete = $false; $res.Ok = $false
+            $res.Notes += "无法访问日志目录：$scanRoot（已保留上次 ETA）"
+            continue
+        }
+        if ($activeTasks.Count -eq 0) { continue }
+        $stack = New-Object 'System.Collections.Generic.Stack[string]'
+        $stack.Push($scanRoot)
+        while ($stack.Count -gt 0) {
+            $dir = $stack.Pop()
+            try {
+                foreach ($f in [System.IO.Directory]::EnumerateFiles($dir, 'session*.dat', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                    $key = Get-WbPathKey $f
+                    if (-not $fileKeys.ContainsKey($key)) { $fileKeys[$key] = $true; $files.Add($f) }
+                }
+            } catch {
+                $enumerationComplete = $false; $res.Notes += '部分子目录无法访问：' + $_.Exception.Message
+            }
+            try {
+                foreach ($sub in [System.IO.Directory]::EnumerateDirectories($dir)) {
+                    try {
+                        if (([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                        $stack.Push($sub)
+                    } catch {
+                        $enumerationComplete = $false; $res.Notes += '部分子目录无法访问：' + $_.Exception.Message
+                    }
+                }
+            } catch {
+                $enumerationComplete = $false; $res.Notes += '部分子目录无法访问：' + $_.Exception.Message
             }
         }
-        catch { $enumerationComplete = $false; $res.Notes += '部分子目录无法访问：' + $_.Exception.Message }
     }
     if ($accessible -eq 0) {
         $res.Ok = $false
@@ -203,21 +253,8 @@ function Invoke-WbSyncScan {
         return $res
     }
     if (-not $res.Ok -and -not $res.Message) { $res.Message = '部分日志目录无法访问；已扫描可访问目录' }
+    if ($activeTasks.Count -eq 0) { return $res }
     $res.Scanned = $files.Count
-    if ($activeTasks.Count -eq 0) {
-        if (-not $SkipIdleLocalScan) {
-            # 独立/旧版检查仍返回变动统计，但不读取任何日志正文。
-            $signatures = @{}
-            foreach ($f in $files) {
-                try { $sig = Get-WbFileSignature -Path $f -ProbeOpenHandle } catch { continue }
-                $key = Get-WbPathKey $f
-                if ($Cache['idleRoots'] -cne $rootsDomain -or $null -eq $Cache['idleSignatures'] -or $Cache['idleSignatures'][$key] -ne $sig) { $res.Changed++ }
-                $signatures[$key] = $sig
-            }
-            $Cache['idleRoots'] = $rootsDomain; $Cache['idleSignatures'] = $signatures
-        }
-        return $res
-    }
 
     $taskCandidates = @{}; $pathTasks = @{}
     function Add-WbCandidate([string]$TaskId, [string]$Path, [string]$Key) {
@@ -233,7 +270,7 @@ function Invoke-WbSyncScan {
         Add-WbCandidate ([string]$task['id']) $pendingPath $key
     }
 
-    $changed = @{}; $retry = @{}; $planCache = @{}; $candidateCoverageComplete = $enumerationComplete
+    $changed = @{}; $retry = @{}; $planCache = @{}; $parsed = @{}; $candidateCoverageComplete = $enumerationComplete
     foreach ($f in $files) {
         $key = Get-WbPathKey $f
         if ($boundPaths.ContainsKey($key)) {
@@ -347,8 +384,8 @@ function Invoke-WbSyncScan {
                 continue
             }
             try {
-                $session = Read-WbSession $candidatePath
-                $candidate = Test-WbContinuationCandidate -Task $task -Session $session -Now $Now -PlanCache $planCache
+                $session = Get-WbSyncSession $candidatePath $parsed
+                $candidate = Test-WbContinuationCandidate -Task $task -Session $session -Now $Now -PlanCache $planCache -Parsed $parsed
             } catch { $candidate = @{ Ok = $false; Reason = '待确认 session 无法读取：' + $_.Exception.Message } }
             finally { $session = $null }
             if (-not $candidate.Ok) {
@@ -377,12 +414,13 @@ function Invoke-WbSyncScan {
                 if ($plan.Sha256 -ne $b['planHash']) { throw '测试 JSON 在扫描期间已变化' }
                 $timingSegments = @()
                 foreach ($seg in @($segments)) {
-                    $s = Read-WbSession ([string]$seg['sessionPath'])
+                    $s = Get-WbSyncSession ([string]$seg['sessionPath']) $parsed
                     $segPlan = $null
                     if ($seg['json']) { $segPlan = (Get-WbSyncPlanEntry ([string]$seg['json']) $PlanCache -Parse).Plan }
                     $timingSegments += @{ Session = $s; Relation = [string]$seg['relation']; Plan = $segPlan }
                 }
                 $timing = Get-WbTiming -Plan $plan -Segments $timingSegments -Now $Now.LocalDateTime -ExternalWaitMinutes (Get-WbBindingExternalWaitMinutes $b)
+                Remove-WbSyncTimingText $timing
             }
             catch {
                 $res.Notes += "《$title》：重新计算失败，已保留原 ETA（$($_.Exception.Message)）"
@@ -455,6 +493,7 @@ function Invoke-WbSyncScan {
         $b['externalWaitSeconds'] = [double]$timing.ExternalWaitSeconds
         if (@($res.Updated) -notcontains $taskId) { $res.Updated += $taskId }
     }
+    $parsed.Clear()
     foreach ($key in $changed.Keys) {
         if ($retry[$key] -eq 0) { $analyzed[$key] = $changed[$key] }
         else { [void]$analyzed.Remove($key) }

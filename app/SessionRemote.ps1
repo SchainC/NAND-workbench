@@ -199,7 +199,7 @@ function Copy-WbRemoteFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$DestinationPath,
-        [byte[]]$Buffer
+        [byte[]]$Buffer = $null
     )
     $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
     $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
@@ -244,7 +244,7 @@ function Copy-WbRemoteFileWithRetry {
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$DestinationPath,
         [int]$Retries = 2,
-        [byte[]]$Buffer
+        [byte[]]$Buffer = $null
     )
     if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = [byte[]]::new(1048576) }
     $lastError = $null
@@ -285,8 +285,9 @@ function Invoke-WbRemoteMirror {
     if ($null -eq $State.settings.syncSourceStatus -or $State.settings.syncSourceStatus -isnot [hashtable]) {
         $State.settings.syncSourceStatus = @{}
     }
+    $copyBuffer = New-Object byte[] 1048576
     $usedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $jsonByDirectory = @{}; $copyBuffer = $null
+    $jsonByDirectory = @{}
     foreach ($source in $sources) {
         $sourceId = [string]$source.id
         $sourceName = [string]$source.name
@@ -304,8 +305,34 @@ function Invoke-WbRemoteMirror {
             $sourceMirror = Join-Path (Join-Path $mirrorRoot $mirrorFolder) ''
             Move-WbLegacyMirrorFolder -MirrorRoot $mirrorRoot -SourceId $sourceId -TargetFolder $mirrorFolder
             $files = New-Object System.Collections.ArrayList
-            foreach ($file in [System.IO.Directory]::EnumerateFiles($sourceRoot, 'session*.dat', [System.IO.SearchOption]::AllDirectories)) {
-                [void]$files.Add($file)
+            $stack = New-Object 'System.Collections.Generic.Stack[string]'
+            $stack.Push($sourceRoot)
+            while ($stack.Count -gt 0) {
+                $dir = $stack.Pop()
+                try {
+                    foreach ($file in [System.IO.Directory]::EnumerateFiles($dir, 'session*.dat', [System.IO.SearchOption]::TopDirectoryOnly)) {
+                        [void]$files.Add($file)
+                    }
+                    foreach ($sub in [System.IO.Directory]::EnumerateDirectories($dir)) {
+                        try {
+                            if (([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                            $stack.Push($sub)
+                        }
+                        catch {
+                            $info = Get-WbRemoteErrorInfo $_.Exception
+                            $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                            $sourceResult.Message = "部分子目录无法访问：$sub（$($info.Message)）"
+                            $result.Notes += "$sourceName：$($sourceResult.Message)"
+                        }
+                    }
+                }
+                catch {
+                    if ($dir -eq $sourceRoot) { throw }
+                    $info = Get-WbRemoteErrorInfo $_.Exception
+                    $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                    $sourceResult.Message = "部分子目录无法访问：$dir（$($info.Message)）"
+                    $result.Notes += "$sourceName：$($sourceResult.Message)"
+                }
             }
             $jsonCandidates = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
             if ($source.sameDirJson) {
@@ -315,11 +342,19 @@ function Invoke-WbRemoteMirror {
                     $dirKey = [System.IO.Path]::GetFullPath($dir).TrimEnd('\', '/')
                     if ($seenDirectories.ContainsKey($dirKey)) { continue }
                     $seenDirectories[$dirKey] = $true
-                    if (-not $jsonByDirectory.ContainsKey($dirKey)) {
-                        # 必须评估到枚举结束；异常不缓存为成功空目录。
-                        $jsonByDirectory[$dirKey] = @(Get-WbMirrorJsonNames $dir)
+                    try {
+                        if (-not $jsonByDirectory.ContainsKey($dirKey)) {
+                            # Do not cache partial directory enumeration as a successful result.
+                            $jsonByDirectory[$dirKey] = @(Get-WbMirrorJsonNames $dir)
+                        }
+                        foreach ($name in $jsonByDirectory[$dirKey]) { [void]$jsonCandidates.Add([System.IO.Path]::Combine($dir, $name)) }
                     }
-                    foreach ($name in $jsonByDirectory[$dirKey]) { [void]$jsonCandidates.Add([System.IO.Path]::Combine($dir, $name)) }
+                    catch {
+                        $info = Get-WbRemoteErrorInfo $_.Exception
+                        $sourceResult.ErrorCategory = $info.Category; $sourceResult.ErrorCode = $info.Code
+                        $sourceResult.Message = "部分子目录无法访问：$dir（$($info.Message)）"
+                        $result.Notes += "$sourceName：$($sourceResult.Message)"
+                    }
                 }
             }
             foreach ($json in $jsonCandidates) { [void]$files.Add($json) }

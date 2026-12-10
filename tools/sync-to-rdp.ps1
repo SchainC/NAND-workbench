@@ -76,7 +76,7 @@ function Copy-SyncFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$DestinationPath,
-        [Parameter(Mandatory)][byte[]]$Buffer
+        [byte[]]$Buffer = $null
     )
     $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
     $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
@@ -90,6 +90,7 @@ function Copy-SyncFileAtomic {
         $sourceLength = $source.Length
         $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
         $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = New-Object byte[] 1048576 }
         $remaining = $sourceLength
         while ($remaining -gt 0) {
             $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
@@ -158,13 +159,14 @@ function Invoke-SyncPass {
     $summary = @{ Available = $false; Copied = 0; Skipped = 0; Errors = 0 }
     if (-not (Test-SyncTargetAvailable $TargetRoot)) { return $summary }
     $summary.Available = $true
+    $copyBuffer = New-Object byte[] 1048576
     $targetFull = [System.IO.Path]::GetFullPath($TargetRoot).TrimEnd('\', '/')
     $multi = ($SourceRoots.Count -gt 1)
     $cutoffUtc = $null
     if ($RecentDays -gt 0) {
         $cutoffUtc = [datetime]::UtcNow.AddDays(-$RecentDays)
     }
-    $jsonByDirectory = @{}; $copyBuffer = $null
+    $jsonByDirectory = @{}
     for ($idx = 0; $idx -lt $SourceRoots.Count; $idx++) {
         $rawRoot = $SourceRoots[$idx]
         if ([string]::IsNullOrWhiteSpace($rawRoot)) { continue }

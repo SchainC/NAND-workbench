@@ -300,6 +300,22 @@ function ConvertFrom-WbSessionHeader([string]$Path, [byte[]]$Buffer, [int]$Count
     }
 }
 
+function New-WbSessionSummary($Session) {
+    if ($null -eq $Session) { return $null }
+    $properties = [ordered]@{}
+    if ($Session -is [System.Collections.IDictionary]) {
+        foreach ($key in $Session.Keys) {
+            if ($key -ne 'Text') { $properties[$key] = $Session[$key] }
+        }
+    } else {
+        foreach ($property in $Session.PSObject.Properties) {
+            if ($property.Name -ne 'Text') { $properties[$property.Name] = $property.Value }
+        }
+    }
+    $properties['Text'] = $null
+    return [pscustomobject]$properties
+}
+
 function Find-WbSessionPlanPath($Session, [string]$SelectedPlanPath, [string]$PlanRoot = '') {
     if (-not $Session.Script) { return $null }
     if ([System.IO.File]::Exists($Session.Script)) { return $Session.Script }
