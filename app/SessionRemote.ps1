@@ -198,7 +198,8 @@ function Get-WbSessionTestComputer {
 function Copy-WbRemoteFileAtomic {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
-        [Parameter(Mandatory)][string]$DestinationPath
+        [Parameter(Mandatory)][string]$DestinationPath,
+        [byte[]]$Buffer
     )
     $destinationFull = [System.IO.Path]::GetFullPath($DestinationPath)
     $destinationDir = [System.IO.Path]::GetDirectoryName($destinationFull)
@@ -212,7 +213,7 @@ function Copy-WbRemoteFileAtomic {
         $sourceLength = $source.Length
         $sourceWriteUtc = [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
         $target = [System.IO.FileStream]::new($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        $buffer = New-Object byte[] 1048576
+        if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = [byte[]]::new(1048576) }
         $remaining = $sourceLength
         while ($remaining -gt 0) {
             $read = $source.Read($buffer, 0, [int][math]::Min($buffer.Length, $remaining))
@@ -242,17 +243,25 @@ function Copy-WbRemoteFileWithRetry {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$DestinationPath,
-        [int]$Retries = 2
+        [int]$Retries = 2,
+        [byte[]]$Buffer
     )
+    if ($null -eq $Buffer -or $Buffer.Length -eq 0) { $Buffer = [byte[]]::new(1048576) }
     $lastError = $null
     for ($attempt = 0; $attempt -le $Retries; $attempt++) {
-        try { return Copy-WbRemoteFileAtomic -SourcePath $SourcePath -DestinationPath $DestinationPath }
+        try { return Copy-WbRemoteFileAtomic -SourcePath $SourcePath -DestinationPath $DestinationPath -Buffer $Buffer }
         catch {
             $lastError = $_
             if ($attempt -lt $Retries) { Start-Sleep -Milliseconds (150 * ($attempt + 1)) }
         }
     }
     throw $lastError
+}
+
+function Get-WbMirrorJsonNames([string]$Directory) {
+    foreach ($path in [System.IO.Directory]::EnumerateFiles($Directory, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
+        [System.IO.Path]::GetFileName($path)
+    }
 }
 
 function Invoke-WbRemoteMirror {
@@ -277,6 +286,7 @@ function Invoke-WbRemoteMirror {
         $State.settings.syncSourceStatus = @{}
     }
     $usedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $jsonByDirectory = @{}; $copyBuffer = $null
     foreach ($source in $sources) {
         $sourceId = [string]$source.id
         $sourceName = [string]$source.name
@@ -299,11 +309,17 @@ function Invoke-WbRemoteMirror {
             }
             $jsonCandidates = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
             if ($source.sameDirJson) {
+                $seenDirectories = @{}
                 foreach ($file in $files) {
                     $dir = [System.IO.Path]::GetDirectoryName($file)
-                    foreach ($json in [System.IO.Directory]::EnumerateFiles($dir, '*.json', [System.IO.SearchOption]::TopDirectoryOnly)) {
-                        [void]$jsonCandidates.Add($json)
+                    $dirKey = [System.IO.Path]::GetFullPath($dir).TrimEnd('\', '/')
+                    if ($seenDirectories.ContainsKey($dirKey)) { continue }
+                    $seenDirectories[$dirKey] = $true
+                    if (-not $jsonByDirectory.ContainsKey($dirKey)) {
+                        # 必须评估到枚举结束；异常不缓存为成功空目录。
+                        $jsonByDirectory[$dirKey] = @(Get-WbMirrorJsonNames $dir)
                     }
+                    foreach ($name in $jsonByDirectory[$dirKey]) { [void]$jsonCandidates.Add([System.IO.Path]::Combine($dir, $name)) }
                 }
             }
             foreach ($json in $jsonCandidates) { [void]$files.Add($json) }
@@ -317,7 +333,8 @@ function Invoke-WbRemoteMirror {
                 }
                 if ($destinationSignature -eq $signature) { $sourceResult.Skipped++; continue }
                 try {
-                    [void](Copy-WbRemoteFileWithRetry -SourcePath $file -DestinationPath $destination -Retries 2)
+                    if ($null -eq $copyBuffer) { $copyBuffer = [byte[]]::new(1048576) }
+                    [void](Copy-WbRemoteFileWithRetry -SourcePath $file -DestinationPath $destination -Retries 2 -Buffer $copyBuffer)
                     $sourceResult.Copied++
                 } catch {
                     $info = Get-WbRemoteErrorInfo $_.Exception

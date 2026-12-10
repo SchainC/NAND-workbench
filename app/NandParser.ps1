@@ -41,22 +41,26 @@ function Read-WbJsonNode {
 }
 
 function Import-WbJsonFile {
-    param([Parameter(Mandatory)][string]$Path)
-    if (-not [System.IO.File]::Exists($Path)) { throw "文件不存在：$Path" }
+    param([Parameter(Mandatory)][string]$Path, [byte[]]$Bytes)
+    if ($null -eq $Bytes) {
+        if (-not [System.IO.File]::Exists($Path)) { throw "文件不存在：$Path" }
+        $Bytes = [System.IO.File]::ReadAllBytes($Path)
+    }
     if (-not $script:WbSerializationLoaded) {
         Add-Type -AssemblyName System.Runtime.Serialization
         $script:WbSerializationLoaded = $true
     }
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $bytes = $bytes[3..($bytes.Length - 1)] }
-    $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($bytes, [System.Xml.XmlDictionaryReaderQuotas]::Max)
+    $offset = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $offset = 3 }
+    $reader = $null
     try {
+        $reader = [System.Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($bytes, $offset, ($bytes.Length - $offset), [System.Xml.XmlDictionaryReaderQuotas]::Max)
         if (-not $reader.Read()) { throw "内容为空" }
         $node = Read-WbJsonNode $reader
     } catch {
         throw "JSON 无法解析：$Path（$($_.Exception.Message)）"
     } finally {
-        $reader.Close()
+        if ($reader) { $reader.Close() }
     }
     return $node
 }
@@ -78,10 +82,18 @@ function Get-WbPlanSha([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+function Get-WbBytesSha([byte[]]$Bytes) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [System.BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
 function New-WbPlan {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [byte[]]$Bytes, [string]$Sha256)
     $full = [System.IO.Path]::GetFullPath($Path)
-    $doc = Import-WbJsonFile $full
+    if ($null -eq $Bytes) { $Bytes = [System.IO.File]::ReadAllBytes($full) }
+    if (-not $Sha256) { $Sha256 = Get-WbBytesSha $Bytes }
+    $doc = Import-WbJsonFile -Path $full -Bytes $Bytes
     if (-not ($doc -is [System.Collections.Specialized.OrderedDictionary])) { throw "JSON 顶层不是对象：$full" }
     $root = $doc
     if ($doc.Contains('root') -and $doc['root'] -is [System.Collections.Specialized.OrderedDictionary]) { $root = $doc['root'] }
@@ -162,7 +174,7 @@ function New-WbPlan {
     if ($doc.Contains('parameter_') -and $doc['parameter_'] -is [System.Collections.Specialized.OrderedDictionary] -and $doc['parameter_'].Contains('TaskID')) { $title = [string]$doc['parameter_']['TaskID'] }
     return @{
         Path = $full; Name = [System.IO.Path]::GetFileName($full); Title = $title
-        Sha256 = (Get-WbPlanSha $full); Steps = $steps; StepCount = $steps.Count
+        Sha256 = $Sha256; Steps = $steps; StepCount = $steps.Count
         Diagnostics = $diag
     }
 }
@@ -185,9 +197,18 @@ function Read-WbSession {
     if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
     # 以共享读写方式打开，不妨碍测试程序继续写日志
     $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
-    $length = $fs.Length
-    $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
-    try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    $sr = $null
+    try {
+        $length = $fs.Length
+        $head = [byte[]]::new(65536)
+        $n = Read-WbSessionPrefix $fs $head
+        $metadata = ConvertFrom-WbSessionHeader $full $head $n ($n -lt $fs.Length)
+        # 重放已读的头字节，StreamReader 继续从当前句柄读正文，保持原有 UTF-8/BOM 行为。
+        $sr = [System.IO.StreamReader]::new([WbSessionPrefixStream]::new($fs, $head, $n), [System.Text.Encoding]::UTF8, $true)
+        $text = $sr.ReadToEnd()
+    } finally {
+        try { if ($sr) { $sr.Dispose() } } finally { $fs.Dispose() }
+    }
     $writeTime = [System.IO.File]::GetLastWriteTime($full)
 
     # 末尾未换行的记录：去掉所有完整字段后若还有残余内容，说明写到一半，不参与计算
@@ -204,11 +225,7 @@ function Read-WbSession {
         }
     }
 
-    $header = [ordered]@{}
     $first = $script:WbFirstRx.Match($scan)
-    $headText = $scan
-    if ($first.Success) { $headText = $scan.Substring(0, $first.Index) }
-    foreach ($h in [regex]::Matches($headText, '(?m)^[ \t]*<(\w+)[ \t]*>[ \t]*(.*?)[ \t]*\r?$')) { $header[$h.Groups[1].Value] = $h.Groups[2].Value }
 
     $firstTime = $null; $lastTime = $null
     if ($first.Success) {
@@ -220,7 +237,6 @@ function Read-WbSession {
             try { $lastTime = ConvertTo-WbLogTime ($last.Groups[1].Value + '-' + $last.Groups[2].Value) } catch { }
         }
     }
-    $metadata = Read-WbSessionHeader $full
     return @{
         Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
         Length = $length; LastWriteTime = $writeTime
@@ -240,21 +256,45 @@ function Read-WbSessionHeader {
     if (-not [System.IO.File]::Exists($full)) { throw "session 文件不存在：$full" }
     $fs = [System.IO.FileStream]::new($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
     try {
-        $buf = New-Object byte[] 65536
-        $n = $fs.Read($buf, 0, $buf.Length)
-        $off = 0
-        if ($n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $off = 3 }
-        # 机台日志多为 GBK/ANSI：严格 UTF-8 解码失败时回退系统默认编码，避免脚本名乱码
-        try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($buf, $off, $n - $off) }
-        catch { $headText = [System.Text.Encoding]::Default.GetString($buf, $off, $n - $off) }
+        $head = [byte[]]::new(65536)
+        $n = Read-WbSessionPrefix $fs $head
+        return (ConvertFrom-WbSessionHeader $full $head $n ($n -lt $fs.Length))
     } finally { $fs.Dispose() }
-    $first = $script:WbFirstRx.Match($headText)
-    if ($first.Success) { $headText = $headText.Substring(0, $first.Index) }
+}
+
+function Read-WbSessionPrefix([System.IO.Stream]$Stream, [byte[]]$Buffer) {
+    $n = 0
+    while ($n -lt $Buffer.Length) {
+        $read = $Stream.Read($Buffer, $n, ($Buffer.Length - $n))
+        if ($read -le 0) { break }
+        $n += $read
+    }
+    return $n
+}
+
+function ConvertFrom-WbSessionHeader([string]$Path, [byte[]]$Buffer, [int]$Count, [bool]$Truncated) {
+    $off = 0
+    if ($Count -ge 3 -and $Buffer[0] -eq 0xEF -and $Buffer[1] -eq 0xBB -and $Buffer[2] -eq 0xBF) { $off = 3 }
+    # 字节上先找到首事件边界；正文中的 ANSI 字节不能把有效 UTF-8 头误判成 ANSI。
+    $asciiHead = [System.Text.Encoding]::ASCII.GetString($Buffer, $off, $Count - $off)
+    $firstAscii = $script:WbFirstRx.Match($asciiHead)
+    $headCount = $Count - $off
+    if ($firstAscii.Success) { $headCount = $firstAscii.Index }
+    elseif ($Truncated) { $headCount = $asciiHead.LastIndexOf("`n") + 1 }
+    try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($Buffer, $off, $headCount) }
+    catch { $headText = [System.Text.Encoding]::Default.GetString($Buffer, $off, $headCount) }
+    $firstTime = $null
+    if ($firstAscii.Success) {
+        # 未换行末条可能是不完整的时间记录，不能用它把候选永久筛除。
+        if ($asciiHead.IndexOf("`n", $firstAscii.Index) -ge 0) {
+            try { $firstTime = ConvertTo-WbLogTime ($firstAscii.Groups[1].Value + '-' + $firstAscii.Groups[2].Value) } catch { }
+        }
+    }
     $header = [ordered]@{}
     foreach ($h in [regex]::Matches($headText, '(?m)^[ \t]*<(\w+)[ \t]*>[ \t]*(.*?)[ \t]*\r?$')) { $header[$h.Groups[1].Value] = $h.Groups[2].Value }
     return @{
-        Path = $full; Name = [System.IO.Path]::GetFileName($full); Dir = [System.IO.Path]::GetDirectoryName($full)
-        Header = $header
+        Path = $Path; Name = [System.IO.Path]::GetFileName($Path); Dir = [System.IO.Path]::GetDirectoryName($Path)
+        Header = $header; FirstEventTime = $firstTime
         Script = $(if ($header.Contains('Script')) { [string]$header['Script'] } else { $null })
         Die = $(if ($header.Contains('Die')) { ([string]$header['Die']).Trim() } else { $null })
     }
@@ -348,7 +388,40 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text.RegularExpressions;
+
+// Non-owning read-only view, replaying the header in front of the open file stream.
+public sealed class WbSessionPrefixStream : Stream
+{
+    private readonly Stream stream;
+    private readonly byte[] prefix;
+    private readonly int length;
+    private int offset;
+    public WbSessionPrefixStream(Stream stream, byte[] prefix, int length)
+    {
+        this.stream = stream; this.prefix = prefix; this.length = length;
+    }
+    public override bool CanRead { get { return true; } }
+    public override bool CanSeek { get { return false; } }
+    public override bool CanWrite { get { return false; } }
+    public override long Length { get { throw new NotSupportedException(); } }
+    public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+    public override int Read(byte[] buffer, int index, int count)
+    {
+        int copied = Math.Min(count, length - offset);
+        if (copied > 0)
+        {
+            Buffer.BlockCopy(prefix, offset, buffer, index, copied);
+            offset += copied;
+        }
+        return copied == count ? copied : copied + stream.Read(buffer, index + copied, count - copied);
+    }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+    public override void SetLength(long value) { throw new NotSupportedException(); }
+    public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+}
 
 public static class WbFastSessionParser
 {

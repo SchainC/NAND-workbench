@@ -96,6 +96,25 @@ function Find-WbFallbackStage($Stages, [int]$Index, $Step, [string]$Kind, [strin
     return $firstDone
 }
 
+# 结果会跨运行空间并随页面驻留；不能把输入 segment、plan 或正则匹配对象放进结果。
+function ConvertTo-WbTimingPlanSnapshot($Plan) {
+    if ($null -eq $Plan) { return $null }
+    return @{ Path = [string]$Plan.Path; Name = [string]$Plan.Name; Title = [string]$Plan.Title; Sha256 = [string]$Plan.Sha256; StepCount = [int]$Plan.StepCount }
+}
+
+function ConvertTo-WbTimingSegmentSnapshot($Segment) {
+    $session = $Segment.Session
+    return @{
+        Session = @{
+            Path = [string]$session.Path; Script = [string]$session.Script; Name = [string]$session.Name; Die = [string]$session.Die
+            FirstEventTime = $session.FirstEventTime; LastEventTime = $session.LastEventTime; PartialLines = [int]$session.PartialLines
+        }
+        Relation = [string]$Segment.Relation
+        Plan = ConvertTo-WbTimingPlanSnapshot $Segment.Plan
+        BasePlan = ConvertTo-WbTimingPlanSnapshot $Segment.BasePlan
+    }
+}
+
 function Get-WbTiming {
     param(
         [Parameter(Mandatory)]$Plan,
@@ -411,7 +430,7 @@ function Get-WbTiming {
     foreach ($seg in $chain) {
         if ($seg.Session.PartialLines -gt 0) { [void]$diag.Add("$($seg.Session.Name)：末尾有 1 条记录不完整，已忽略") }
     }
-    foreach ($d in @($activePlan.Diagnostics)) { [void]$diag.Add($d) }
+    foreach ($d in @($activePlan.Diagnostics)) { [void]$diag.Add([string]$d) }
 
     $status = 'Unknown'; $eta = $null; $complete = $false; $evidence = $null
     # 疑似完成：全部步骤均已执行、循环阶段均达标，只差最后一步的完成标记
@@ -454,7 +473,9 @@ function Get-WbTiming {
     return @{
         Flow = $flow; FlowName = $script:WbFlowNames[$flow]
         CycleEstimateAllowed = [bool](@($activePlan.Steps | Where-Object { Test-WbCycleStepAllowed $_ }).Count -gt 0)
-        Die = $die; Plan = $activePlan; Chain = $chain; PreviousSegments = $previous
+        Die = [string]$die; Plan = ConvertTo-WbTimingPlanSnapshot $activePlan
+        Chain = @(foreach ($seg in $chain) { ConvertTo-WbTimingSegmentSnapshot $seg })
+        PreviousSegments = @(foreach ($seg in $previous) { ConvertTo-WbTimingSegmentSnapshot $seg })
         Stages = @($stageList); Status = $status; Complete = $complete; Eta = $eta; Evidence = $evidence
         ProvisionalEta = $provisionalEta; ProvisionalSeconds = $provisionalSeconds; ProvisionalUnknown = $unknownKeys
         KnownSeconds = $known; RemainingSeconds = $(if ($complete -or $known -gt 0) { $known } else { $null })

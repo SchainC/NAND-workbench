@@ -1,0 +1,240 @@
+﻿# 不加载 WPF 窗口；仅在独立临时目录运行真实 worker，并为 UI 边界使用桩。
+$ErrorActionPreference = 'Stop'
+$app = (Resolve-Path (Join-Path $PSScriptRoot '..\..\app')).ProviderPath
+foreach ($name in 'TaskStore', 'NandParser', 'NandTiming', 'SessionSync') { . (Join-Path $app ($name + '.ps1')) }
+$run = Join-Path ([IO.Path]::GetTempPath()) ('wb-background-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($run)
+$script:checks = 0
+function Assert-True($Condition, [string]$Message) { if (-not $Condition) { throw $Message }; $script:checks++ }
+function Write-Fixture([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($true)) }
+$root = Join-Path $run 'logs'; [void][IO.Directory]::CreateDirectory($root)
+$planPath = Join-Path $root 'example.json'
+$base = Join-Path $root 'session001.dat'; $history = Join-Path $root 'session002.dat'; $next = Join-Path $root 'session003.dat'; $second = Join-Path $root 'session004.dat'; $unrelated = Join-Path $root 'session999.dat'
+$now = [datetimeoffset]([datetime]'2026-12-03 11:00:00')
+$planText = '{"root":{"program_01":{"folder":"program","specifiedblock":["100"],"duplication":100},"delay_01":{"folder":"delay","interval(s)":60}}}'
+Write-Fixture $planPath $planText
+Write-Fixture $base "<Script> $planPath`n<Die> 85`n[20261203-100000]program_01 <block> 100 <cycle> 0`n[20261203-100100]program_01 <block> 100 <cycle> 50`n"
+Write-Fixture $history "<Script> $planPath`n<Die> 85`n[20261203-090000]program_01 <block> 100 <cycle> 0`n"
+Write-Fixture $next "<Script> $planPath`n<Die> 85`n[20261203-100200]program_01 <block> 100 <cycle> 100`n"
+Write-Fixture $second "<Script> $planPath`n<Die> 85`n[20261203-100300]delay_01 <state> running`n"
+Write-Fixture $unrelated ("<Script> unrelated.json`n<Die> 72`n" + ('x' * 280000))
+$plan = New-WbPlan $planPath
+$session = Read-WbSession $base
+$bomHeader = Read-WbSessionHeader $base
+Assert-True ($bomHeader.Script -eq $planPath -and $bomHeader.Die -eq '85' -and $bomHeader.FirstEventTime -eq $session.FirstEventTime) 'UTF-8 BOM header screening must agree with full parsing'
+$ansiPath = Join-Path $root 'session-ansi.dat'
+$ansiText = "<Script> $planPath`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n"
+[IO.File]::WriteAllBytes($ansiPath, [Text.Encoding]::Default.GetBytes($ansiText))
+$ansiHeader = Read-WbSessionHeader $ansiPath; $ansiFull = Read-WbSession $ansiPath
+Assert-True ($ansiHeader.Script -eq $ansiFull.Script -and $ansiHeader.Die -eq $ansiFull.Die -and $ansiHeader.FirstEventTime -eq $ansiFull.FirstEventTime) 'ANSI header screening must agree with full parsing'
+$longHeadPath = Join-Path $root 'session-long-head.dat'
+$longHeadText = "<Script> $planPath`r`n<Die> 85`r`n" + ('x' * 66000) + "`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n"
+[IO.File]::WriteAllText($longHeadPath, $longHeadText, [Text.Encoding]::ASCII)
+$longHead = Read-WbSessionHeader $longHeadPath; $longFull = Read-WbSession $longHeadPath
+Assert-True ($longHead.Script -eq $longFull.Script -and $longHead.Die -eq $longFull.Die -and $null -eq $longHead.FirstEventTime -and $null -ne $longFull.FirstEventTime) 'events beyond the 64 KiB screening window must remain unknown to the header filter and available to full validation'
+$inputSegment = @{ Session = $session; Relation = 'NewSegment'; Plan = $plan; BasePlan = $plan; Anything = $session }
+$plan.Extra = $session
+$t = Get-WbTiming -Plan $plan -Segments @($inputSegment, $inputSegment) -Now $now.LocalDateTime
+Assert-True ($session.Text -and $plan.Extra -and -not $t.Chain[0].Session.ContainsKey('Text') -and -not $t.Plan.ContainsKey('Extra') -and -not $t.Chain[0].ContainsKey('Anything')) 'timing must snapshot, not mutate or retain the input'
+Assert-True ($t.PreviousSegments[0].Session.Path -eq $base -and $t.Chain[0].Session.Script -eq $planPath -and $t.Chain[0].Plan.Path -eq $planPath -and $t.Chain[0].BasePlan.Path -eq $planPath -and $t.Chain[0].Relation -eq 'NewSegment') 'timing snapshot lost binding metadata'
+$state = New-WbState
+[void](Set-WbLogRoots $state @($root))
+$script:headReads = @{}; $script:fullReads = @{}
+$readHead = ${function:Read-WbSessionHeader}; $readFull = ${function:Read-WbSession}
+function Read-WbSessionHeader($Path) {
+    $script:headReads[$Path] = 1 + [int]$script:headReads[$Path]
+    if ($script:failHeaderPath -eq $Path) { throw 'synthetic transient header read failure' }
+    & $readHead $Path
+}
+function Read-WbSession($Path) { $script:fullReads[$Path] = 1 + [int]$script:fullReads[$Path]; & $readFull $Path }
+$idle = Invoke-WbSyncScan -Roots @($root, (Join-Path $run 'missing-root')) -State $state -Now $now -Cache @{} -SkipIdleLocalScan
+Assert-True ($idle.Scanned -eq 0 -and -not $idle.Ok -and $headReads.Count -eq 0 -and $fullReads.Count -eq 0) 'idle local scan enumerated data or hid root failure'
+$task = New-WbTask -Title 'fixture' -Kind 'NandEta' -AutoSync $true -Binding @{
+    die='85'; script=$planPath; planPath=$planPath; planHash=$plan.Sha256; etaKind='provisional'; unknownStages=@()
+    segments=@(@{sessionPath=$base;relation='NewSegment';json=$planPath}); lastEventTime=$session.LastEventTime.ToString('o')
+}
+$state.tasks = @($task)
+$cache = @{}
+$a = Invoke-WbSyncScan -Root $root -State $state -Now $now -Cache $cache
+$b = Invoke-WbSyncScan -Root $root -State $state -Now $now -Cache $cache
+Assert-True ($a.Candidates.Count -eq 1 -and $b.Candidates.Count -eq 1 -and $a.AutoMerged.Count -eq 0 -and $b.AutoMerged.Count -eq 0 -and $fullReads.Count -eq 0) 'ambiguous continuations changed with identical signatures or read full logs'
+Assert-True ($headReads[$unrelated] -eq 1 -and -not $headReads.ContainsKey($base)) 'unrelated cached header or bound path handling is incorrect'
+$task.binding.pendingSession = $null
+# 已完成任务的历史路径也仍占用，不能分配给另一项正在进行的任务。
+$done = New-WbTask -Title 'done' -Kind 'NandEta' -Binding @{ segments = @(@{sessionPath=$second;relation='NewSegment';json=$planPath}) }
+Set-WbTaskStatus $done 'Done'; $state.tasks = @($task,$done)
+$guard = [IO.File]::Open($planPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $c = Invoke-WbSyncScan -Root $root -State $state -Now $now -Cache $cache
+    Assert-True ($task.binding.pending -eq 'planChanged' -and $c.AutoMerged.Count -eq 0) 'locked plan was not reported'
+} finally { $guard.Dispose() }
+# No prior ambiguity: a partial scan can still accept a validated candidate from its accessible root.
+$partialRoot = Join-Path $run 'partial-logs'; [void][IO.Directory]::CreateDirectory($partialRoot)
+$partialPlan = Join-Path $partialRoot 'example.json'; $partialBase = Join-Path $partialRoot 'session001.dat'
+Write-Fixture $partialPlan $planText
+Write-Fixture $partialBase "<Script> $partialPlan`n<Die> 85`n[20261203-100000]program_01 <block> 100 <cycle> 0`n[20261203-100100]program_01 <block> 100 <cycle> 50`n"
+Write-Fixture (Join-Path $partialRoot 'session002.dat') "<Script> $partialPlan`n<Die> 85`n[20261203-090000]program_01 <block> 100 <cycle> 0`n"
+Write-Fixture (Join-Path $partialRoot 'session003.dat') "<Script> $partialPlan`n<Die> 85`n[20261203-100200]program_01 <block> 100 <cycle> 100`n"
+$partialSession = Read-WbSession $partialBase; $partialPlanDoc = New-WbPlan $partialPlan
+$partialTask = New-WbTask -Title 'partial' -Kind 'NandEta' -AutoSync $true -Binding @{
+    die='85'; script=$partialPlan; planPath=$partialPlan; planHash=$partialPlanDoc.Sha256; etaKind='provisional'; unknownStages=@()
+    segments=@(@{sessionPath=$partialBase;relation='NewSegment';json=$partialPlan}); lastEventTime=$partialSession.LastEventTime.ToString('o')
+}
+$partialState = New-WbState; $partialState.tasks = @($partialTask); [void](Set-WbLogRoots $partialState @($partialRoot, (Join-Path $run 'missing-root')))
+$partialWriter = [IO.File]::AppendText($partialBase); $partialWriter.WriteLine('[20261203-100130]program_01 <block> 100 <cycle> 75'); $partialWriter.Dispose()
+$partialCache = @{}
+$d = Invoke-WbSyncScan -Roots @(Get-WbLogRoots $partialState) -State $partialState -Now $now -Cache $partialCache
+Assert-True (-not $d.Ok -and $d.AutoMerged.Count -eq 0 -and $partialTask.binding.segments.Count -eq 1 -and @($d.Notes | Where-Object { $_ -like '*候选覆盖不完整*' }).Count -eq 1 -and $d.Updated -contains $partialTask.id) ('partial binding update failed: ' + (ConvertTo-Json $d -Depth 5 -Compress))
+$fullRetry = Invoke-WbSyncScan -Root $partialRoot -State $partialState -Now $now -Cache $partialCache
+Assert-True ($fullRetry.Ok -and $fullRetry.AutoMerged.Count -eq 1 -and $partialTask.binding.segments.Count -eq 2) 'a complete retry must auto-merge the unique valid candidate'
+
+# Two real candidates establish durable ambiguity; a missing root, a transient head read failure,
+# and an empty cache after restart must not reduce it to a single candidate.
+$collision = Join-Path $root 'session005.dat'
+Write-Fixture $collision "<Script> $planPath`n<Die> 85`n[20261203-100400]program_01 <block> 100 <cycle> 100`n"
+$ambiguous = New-WbTask -Title 'ambiguous' -Kind 'NandEta' -AutoSync $true -Binding @{
+    die='85'; script=$planPath; planPath=$planPath; planHash=$plan.Sha256; etaKind='provisional'; unknownStages=@()
+    segments=@(@{sessionPath=$base;relation='NewSegment';json=$planPath}); lastEventTime=$session.LastEventTime.ToString('o')
+}
+$ambiguousState = New-WbState; $ambiguousState.tasks = @($ambiguous); [void](Set-WbLogRoots $ambiguousState @($root))
+$ambiguousCache = @{}
+$firstAmbiguous = Invoke-WbSyncScan -Root $root -State $ambiguousState -Now $now -Cache $ambiguousCache
+Assert-True ($firstAmbiguous.Candidates.Count -eq 1 -and $ambiguous.binding.pendingConflict) 'two matching continuations must establish a pending conflict'
+$partialAmbiguous = Invoke-WbSyncScan -Roots @($root, (Join-Path $run 'missing-root')) -State $ambiguousState -Now $now -Cache $ambiguousCache
+Assert-True (-not $partialAmbiguous.Ok -and $partialAmbiguous.AutoMerged.Count -eq 0 -and $ambiguous.binding.pendingConflict) 'a missing root must preserve known ambiguity'
+$script:failHeaderPath = $collision
+$headerFailure = Invoke-WbSyncScan -Root $root -State $ambiguousState -Now $now -Cache @{}
+Assert-True ($headerFailure.AutoMerged.Count -eq 0 -and $ambiguous.binding.pendingConflict) 'a transient header read failure must preserve known ambiguity'
+$script:failHeaderPath = $null
+$coldRestart = Invoke-WbSyncScan -Root $root -State $ambiguousState -Now $now -Cache @{}
+Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pendingConflict -and $ambiguous.binding.pending -eq 'needsConfirm') 'a cold cache must not auto-merge a previously ambiguous continuation'
+
+# 仅提取定义；用真实运行空间 + 伪状态写入/计时器检查 WPF 事务，不启动图形窗口。
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
+if ($errors) { throw $errors[0] }
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WindowReadyForRefresh','Request-BackgroundUiRefresh','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
+$syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
+. ([scriptblock]::Create($syncAssignment.Extent.Text))
+$script:AppDir = $app; $script:StateDir = Join-Path $run 'state'; $script:State = $state
+$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{ PageOverview = @{Visibility='Visible'}; PageSettings = @{Visibility='Visible'} }; $script:PagesLoaded = @{Todo=$true}
+$script:Window = @{ IsVisible=$false; WindowState='Minimized' }; $script:ContentRendered = $true
+$script:redraws = 0; $script:failSave = $true; $script:saves = 0; $script:notifications = @()
+function Ensure-ModuleLoaded($Names) { }
+function Update-StatusBar { }
+function Update-Overview { $script:redraws++ }
+function Update-Todo { $script:redraws++ }
+function Update-Settings { $script:redraws++ }
+function Write-AppLog($Text) { }
+function Save-CurrentState {
+    $script:saves++
+    if($script:failSave){ throw 'synthetic save fault' }
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
+    [IO.File]::WriteAllText((Join-Path $script:StateDir 'state.json'), (ConvertTo-Json $script:State -Depth 10 -Compress), [Text.UTF8Encoding]::new($false))
+    $script:StateNeedsSave = $false
+    Request-ReminderSchedule
+}
+function Save-State { Save-CurrentState }
+function Send-WbNotification { param($Title,$TaskTitle,$Detail,$TaskId,$Status) $script:notifications += @{TaskId=$TaskId;Status=$Status} }
+function New-TestTimer {
+    $timer = [pscustomobject]@{ Enabled=$false; Interval=[TimeSpan]::Zero }
+    $timer | Add-Member ScriptMethod Start { $this.Enabled = $true }
+    $timer | Add-Member ScriptMethod Stop { $this.Enabled = $false }
+    return $timer
+}
+$script:SyncCompletionTimer = New-TestTimer; $script:UiTimer = New-TestTimer
+$script:StateNeedsSave = $true
+function Finish-TestScan {
+    Assert-True ($script:Sync.Busy -and $script:SyncCompletionTimer.Enabled) 'active job did not enable its timer'
+    if (-not $script:Sync.Async.AsyncWaitHandle.WaitOne(15000)) { Stop-SyncScan; throw 'worker timed out' }
+    Complete-SyncScan
+    Assert-True (-not $script:Sync.Busy -and -not $script:SyncCompletionTimer.Enabled -and -not $script:Sync.Ps -and -not $script:Sync.Rs -and -not $script:Sync.Async) 'finished worker leaked resources or polling'
+}
+Start-SyncScan $false; Finish-TestScan
+Assert-True ($script:saves -eq 1 -and $script:Sync.Cache.Count -eq 0 -and $script:Sync.SaveFailed) 'failed save published a worker signature'
+$script:failSave = $false
+$task = Find-WbTask $state $task.id
+Start-SyncScan $false
+$before = $script:saves
+Set-WbTaskStatus $task 'Done'; Finish-TestScan
+Assert-True ($script:saves -eq $before -and $script:Sync.Cache.Count -eq 0) 'task completion did not discard in-flight result'
+Set-WbTaskStatus $task 'InProgress'
+Start-SyncScan $false; Finish-TestScan
+Assert-True ($script:Sync.Cache.Count -gt 0 -and -not $script:Sync.SaveFailed) 'accepted replay did not publish signatures'
+$afterFirstAcceptedSave = $script:saves
+Start-SyncScan $false; Finish-TestScan
+Assert-True ($script:saves -eq $afterFirstAcceptedSave) 'an unchanged scan rewrote state.json'
+Assert-True ($script:redraws -eq 0 -and $script:BackgroundUiDirty) 'hidden/minimized sync redrew pages'
+$script:Window.IsVisible=$true; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
+Assert-True ($script:redraws -eq 3 -and -not $script:BackgroundUiDirty -and $script:UiTimer.Enabled) 'window restore did not flush dirty pages'
+$script:Window.WindowState='Minimized'; Update-VisibleUiTimer
+Assert-True (-not $script:UiTimer.Enabled -and $script:BackgroundUiDirty) 'minimize left the UI timer running'
+
+# Completion dispatch is transactional: failed saves do not notify or retain the dedupe key;
+# a successful retry writes it before dispatch, and restoring that file suppresses duplicates.
+$notifyTask = New-WbTask -Title 'notify' -Kind 'NandEta' -Binding @{ completionDetectedAt=$null }
+$state.tasks = @($notifyTask); $state.shown = @{}
+$script:StateNeedsSave = $false; $script:failSave = $true
+$key = Set-NandCompletionSeen $notifyTask.id 'Done' '2026-12-03T10:10:00+08:00'
+Assert-True ($key -and $notifyTask.binding.completionDetectedAt -and $state.shown.ContainsKey($key)) 'completion marker was not staged'
+try { Save-CurrentState } catch { [void]$state.shown.Remove($key); $notifyTask.binding.completionDetectedAt = $null }
+Assert-True ($script:notifications.Count -eq 0 -and -not $state.shown.ContainsKey($key)) 'failed completion save must not publish or keep its dedupe key'
+$script:failSave = $false
+$key = Set-NandCompletionSeen $notifyTask.id 'LikelyDone' '2026-12-03T10:10:00+08:00'
+Save-CurrentState
+Publish-NandCompletionNotification $notifyTask.id $notifyTask.title 'LikelyDone' '2026-12-03T10:10:00+08:00'
+$savedState = Get-Content -LiteralPath (Join-Path $script:StateDir 'state.json') -Raw | ConvertFrom-Json
+Assert-True ($script:notifications.Count -eq 1 -and $savedState.shown.PSObject.Properties.Name -contains $key) 'completion notification was not persisted before publish'
+$state.shown[$key] = $savedState.shown.$key
+$duplicate = Set-NandCompletionSeen $notifyTask.id 'LikelyDone' '2026-12-03T10:10:00+08:00'
+Assert-True (-not $duplicate -and $script:notifications.Count -eq 1) 'restored completion state did not suppress a duplicate notification'
+
+$dueTask = New-WbTask -Title 'due' -Due ([datetimeoffset]::Now.AddMinutes(-1)) -Kind 'Personal'
+$state.tasks = @($dueTask); $state.shown = @{}
+$script:Ui.StripText = @{Text=''}; $script:Ui.StripPanel = @{Visibility='Collapsed'}
+$script:ReminderTimer = New-TestTimer; $script:ReminderRetryAt = $null; $script:failSave = $true; $notificationCount = $script:notifications.Count
+$originalGetWbLogRoots = ${function:Get-WbLogRoots}
+function Initialize-Notifications { }
+function Get-WbLogRoots($State) { @() }
+$startupReminder = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -gt 4000 -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
+if (-not $startupReminder) { throw 'startup reminder callback not found' }
+$startupText = $startupReminder.Extent.Text
+& ([scriptblock]::Create($startupText.Substring(1, $startupText.Length - 2)))
+Set-Item Function:\Get-WbLogRoots $originalGetWbLogRoots
+$reminderKey = [string]$dueTask.id + '|' + [string]$dueTask.due
+Assert-True (-not $state.shown.ContainsKey($reminderKey) -and $script:notifications.Count -eq $notificationCount -and $script:ReminderTimer.Enabled -and $script:ReminderTimer.Interval.TotalSeconds -ge 1.8 -and $script:ReminderRetryAt -gt [datetimeoffset]::Now) 'startup reminder save failure must roll back, suppress dispatch, and retain its two-second retry'
+$reminderTick = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -lt 3970 -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
+if (-not $reminderTick) { throw 'dispatcher reminder tick callback not found' }
+$tickText = $reminderTick.Extent.Text
+$tickCallback = [scriptblock]::Create($tickText.Substring(1, $tickText.Length - 2))
+$script:ReminderRetryAt = [datetimeoffset]::Now.AddMilliseconds(-1)
+& $tickCallback
+Assert-True ($script:saves -ge 2 -and -not $state.shown.ContainsKey($reminderKey) -and $script:ReminderTimer.Enabled -and $script:ReminderTimer.Interval.TotalSeconds -ge 1.8 -and $script:ReminderRetryAt -gt [datetimeoffset]::Now -and $script:NextReminderDue -le [datetimeoffset]::Now) 'a failed actual dispatcher tick must arm another retry and keep its due work eligible'
+$script:failSave = $false
+Save-CurrentState
+Assert-True ($script:ReminderTimer.Enabled -and $script:ReminderTimer.Interval.TotalSeconds -ge 1.9) 'an unrelated save must not cancel the reminder retry backoff'
+$script:ReminderRetryAt = [datetimeoffset]::Now.AddMilliseconds(-1)
+& $tickCallback
+Assert-True ($state.shown.ContainsKey($reminderKey) -and $script:notifications.Count -eq ($notificationCount + 1) -and $null -eq $script:ReminderRetryAt) 'dispatcher retry must persist the due key before dispatching once'
+
+$manualA = New-WbTask -Title 'manual A' -Kind 'NandEta' -Binding @{ completionDetectedAt=$null }
+$manualB = New-WbTask -Title 'manual B' -Kind 'NandEta' -Binding @{ completionDetectedAt=$null }
+$state.tasks = @($manualA,$manualB); $state.shown = @{}
+function Get-NandKey($Timing) { return [string]$Timing.TaskId }
+function Find-BoundTask([string]$Key) { return @($script:State.tasks | Where-Object { $_.id -eq $Key })[0] }
+$manualResults = @(
+    @{ Timing=@{ TaskId=$manualA.id; Status='Done'; LastEventTime=[datetimeoffset]::Now } },
+    @{ Timing=@{ TaskId=$manualB.id; Status='LikelyDone'; LastEventTime=[datetimeoffset]::Now.AddSeconds(-1) } }
+)
+$state.shown = @{ 'existing-key' = 'existing-value' }
+$manualA.binding.completionDetectedAt = 'prior-a'
+$saveBeforeBatch = $script:saves; $notifyBeforeBatch = $script:notifications.Count
+$script:failSave = $true
+Send-NandResultNotifications $manualResults
+Assert-True ($script:saves -eq ($saveBeforeBatch + 1) -and $script:notifications.Count -eq $notifyBeforeBatch -and $state.shown.Count -eq 1 -and $state.shown['existing-key'] -eq 'existing-value' -and $manualA.binding.completionDetectedAt -eq 'prior-a' -and $null -eq $manualB.binding.completionDetectedAt) 'failed batch save must atomically restore new keys and completion timestamps while preserving prior state'
+$script:failSave = $false
+$saveBeforeReplay = $script:saves
+Send-NandResultNotifications $manualResults
+Assert-True ($script:saves -eq ($saveBeforeReplay + 1) -and $script:notifications.Count -eq ($notifyBeforeBatch + 2) -and $state.shown.Count -eq 3 -and $state.shown['existing-key'] -eq 'existing-value') 'manual completion replay must persist once and publish each notification once'
+Write-Output "PASS: $script:checks isolated checks ($run)"

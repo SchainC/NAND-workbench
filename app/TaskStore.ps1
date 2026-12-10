@@ -428,6 +428,19 @@ function Register-WbShown($State, $Tasks, [datetimeoffset]$Now) {
     foreach ($t in @($Tasks)) { $State['shown'][[string]$t['id'] + '|' + [string]$t['due']] = $Now.ToString('o') }
 }
 
+# 仅由确认删除路径传入已永久删除的任务 ID。已完成/归档或改过 due 的现存任务
+# 仍可能恢复旧时间，同一个提醒键应继续去重；不按时间、状态或当前 due 批量清理。
+function Remove-WbShownForDeletedTasks($State, [string[]]$DeletedIds) {
+    if (-not $DeletedIds -or $null -eq $State['shown']) { return }
+    $deleted = @{}
+    foreach ($id in $DeletedIds) { if ($id) { $deleted[$id] = $true } }
+    foreach ($task in @($State['tasks'])) { if ($task.id) { [void]$deleted.Remove([string]$task.id) } }
+    foreach ($key in @($State['shown'].Keys)) {
+        $text = [string]$key; $boundary = $text.IndexOf('|')
+        if ($boundary -gt 0 -and $deleted.ContainsKey($text.Substring(0, $boundary))) { [void]$State['shown'].Remove($key) }
+    }
+}
+
 # 生成用于增量比对的文件签名（长度|UTC 写入 ticks）。
 # 开启 ProbeOpenHandle 时会以只读共享打开句柄并读取末尾字节，避免写入方未关句柄时 NTFS 目录元数据滞后导致误判未变化。
 function Get-WbFileSignature {

@@ -34,6 +34,7 @@ $script:NotifyMutexSuffix = ''
 $script:IsAutomatedRun = [bool]($AutoCloseSeconds -gt 0 -or $ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST -or $env:WB_WPF_DIAG -or $env:WB_DISABLE_TRAY)
 $script:Closed = $false
 $script:ContentRendered = $false
+$script:ReminderRetryAt = $null
 $script:SmokeError = ''
 $script:Theme = 'Light'
 $script:SidebarCollapsed = $false
@@ -45,6 +46,7 @@ $script:UpdatingFilters = $false
 $script:UpdatingSettings = $false
 $script:Navigating = $false
 $script:LastRefresh = [datetime]::MinValue
+$script:BackgroundUiDirty = $false
 $script:UndoState = $null
 $script:UndoTimer = $null
 $script:SessionCompletedIds = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -55,7 +57,7 @@ $script:Nand = @{
     UpdatingList = $false; Generation = 0; Jobs = @(); Pool = $null; Busy = $false; SelectedChain = $null
     ManualJson = $false; ScanJob = $null; ScanGen = 0
 }
-$script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; Busy = $false }
+$script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; Generation = 0; Round = $null; Busy = $false }
 $script:Ui = @{}
 
 function Write-AppLog([string]$Text) {
@@ -80,8 +82,14 @@ function Format-WbTimeShort([datetime]$T) {
     return $T.ToString('MM-dd HH:mm')
 }
 
+function Save-CurrentState {
+    $script:StateNeedsSave = $true
+    Save-WbState $script:StateDir $script:State
+    $script:StateNeedsSave = $false
+    try { Request-ReminderSchedule } catch { Write-AppLog ('安排下次提醒失败：' + $_.Exception.Message) }
+}
 function Save-State {
-    try { Save-WbState $script:StateDir $script:State }
+    try { Save-CurrentState }
     catch {
         Write-AppLog ('状态保存失败：' + $_.Exception.Message)
         if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $_.Exception.Message }
@@ -112,7 +120,7 @@ function Request-WorkbenchExit {
 }
 function Request-WorkbenchRestart {
     # 保存失败时留在当前窗口，避免丢失尚未持久化的修改。
-    Save-WbState $script:StateDir $script:State
+    Save-CurrentState
     $script:RestartRequested = $true
     Request-WorkbenchExit
 }
@@ -121,19 +129,20 @@ function Confirm-NandCompletion([string]$TaskId) {
     if (-not $task -or $task.kind -ne 'NandEta' -or $task.done -or $task.archived) { return }
     Set-WbTaskStatus $task 'Done'
     Save-State
-    Update-Overview
-    if ($script:PagesLoaded['Todo']) { Update-Todo }
+    Request-BackgroundUiRefresh
 }
-function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [string]$Status, [string]$LastEventTime) {
-    if (-not $TaskId -or -not $LastEventTime) { return $false }
+function Set-NandCompletionSeen([string]$TaskId, [string]$Status, [string]$LastEventTime) {
+    if (-not $TaskId -or -not $LastEventTime) { return $null }
     if ($Status -eq 'Done') {
-        foreach ($task in @($script:State.tasks)) {
-            if ($task.id -eq $TaskId -and -not $task.done) { $task.binding['completionDetectedAt'] = $LastEventTime }
-        }
+        $task = Find-WbTask $script:State $TaskId
+        if ($task -and -not $task.done) { $task.binding['completionDetectedAt'] = $LastEventTime }
     }
     $key = "$TaskId|nand-done|$LastEventTime"
-    if ($script:State.shown.ContainsKey($key)) { return $false }
+    if ($script:State.shown.ContainsKey($key)) { return $null }
     $script:State.shown[$key] = [datetimeoffset]::Now.ToString('o')
+    return $key
+}
+function Publish-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [string]$Status, [string]$LastEventTime) {
     if (Get-Command Send-WbNotification -ErrorAction SilentlyContinue) {
         $title = $(if ($Status -eq 'LikelyDone') { '疑似已完成' } else { '测试已完成' })
         $time = $LastEventTime
@@ -141,18 +150,54 @@ function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [s
         $detail = $(if ($Status -eq 'LikelyDone') { "全部步骤已执行且循环达标，仅最后一步缺完成标记`n最后记录：$time" } else { "最后记录：$time" })
         Send-WbNotification -Title $title -TaskTitle $TaskTitle -Detail $detail -TaskId $TaskId -Status $Status
     }
-    return $true
+}
+function Send-NandCompletionNotification([string]$TaskId, [string]$TaskTitle, [string]$Status, [string]$LastEventTime) {
+    $task = Find-WbTask $script:State $TaskId
+    $previous = $task.binding.completionDetectedAt
+    $key = Set-NandCompletionSeen $TaskId $Status $LastEventTime
+    if (-not $key -and $task.binding.completionDetectedAt -ceq $previous) { return $false }
+    $neededBefore = $script:StateNeedsSave
+    try { Save-CurrentState }
+    catch {
+        if ($task -and $task.binding) { $task.binding.completionDetectedAt = $previous }
+        if ($key) { [void]$script:State.shown.Remove($key) }
+        $script:StateNeedsSave = $neededBefore
+        Write-AppLog ('测试完成通知保存失败：' + $_.Exception.Message)
+        return $false
+    }
+    if ($key) { Publish-NandCompletionNotification $TaskId $TaskTitle $Status $LastEventTime }
+    return [bool]$key
 }
 function Send-NandResultNotifications($Results) {
-    $changed = $false
+    $dispatch = New-Object 'System.Collections.Generic.List[object]'
+    $backups = @{}
+    $metadataChanged = $false
     foreach ($result in @($Results)) {
         $timing = $result.Timing
         if ($null -eq $timing -or $timing.Status -notin @('Done', 'LikelyDone')) { continue }
         $task = Find-BoundTask (Get-NandKey $timing)
         if ($null -eq $task -or $task.done -or $task.archived) { continue }
-        if (Send-NandCompletionNotification ([string]$task.id) ([string]$task.title) ([string]$timing.Status) ($timing.LastEventTime.ToString('o'))) { $changed = $true }
+        $id = [string]$task.id
+        if (-not $backups.ContainsKey($id)) { $backups[$id] = $task.binding.completionDetectedAt }
+        $lastEvent = $timing.LastEventTime.ToString('o')
+        $key = Set-NandCompletionSeen $id ([string]$timing.Status) $lastEvent
+        if ($key) { $dispatch.Add(@{ TaskId=$id; Title=[string]$task.title; Status=[string]$timing.Status; LastEventTime=$lastEvent; Key=$key }) }
+        if ($task.binding.completionDetectedAt -cne $backups[$id]) { $metadataChanged = $true }
     }
-    if ($changed) { Save-State }
+    if ($dispatch.Count -eq 0 -and -not $metadataChanged) { return }
+    $neededBefore = $script:StateNeedsSave
+    try { Save-CurrentState }
+    catch {
+        foreach ($item in $dispatch) { [void]$script:State.shown.Remove($item.Key) }
+        foreach ($id in @($backups.Keys)) {
+            $task = Find-WbTask $script:State $id
+            if ($task -and $task.binding) { $task.binding.completionDetectedAt = $backups[$id] }
+        }
+        $script:StateNeedsSave = $neededBefore
+        Write-AppLog ('测试完成通知保存失败：' + $_.Exception.Message)
+        return
+    }
+    foreach ($item in $dispatch) { Publish-NandCompletionNotification $item.TaskId $item.Title $item.Status $item.LastEventTime }
 }
 
 function Initialize-AppShellIdentity {
@@ -719,6 +764,7 @@ function Remove-TasksWithConfirm($Tasks) {
     $ids = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($t in $list) { [void]$ids.Add([string]$t.id) }
     $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
+    Remove-WbShownForDeletedTasks $script:State @($ids)
     Save-State; Update-Todo; Update-Overview
     return $true
 }
@@ -1726,7 +1772,7 @@ function Save-BakeReminder($Task, $Bake, [datetimeoffset]$Due) {
         $original = @{ title = $Task.title; bake = $Task.bake; due = $Task.due }
         $Task.title = '取样：' + $Bake.sample; $Task.bake = $Bake; $Task.due = $Due.ToString('o')
     }
-    try { Save-WbState $script:StateDir $script:State }
+    try { Save-CurrentState }
     catch {
         if ($isNew) { $script:State.tasks = $before }
         else { foreach ($key in $original.Keys) { $Task[$key] = $original[$key] } }
@@ -2257,7 +2303,7 @@ function New-EtaTaskFromTiming($t, [string]$Title, [bool]$AutoSync, [string]$Not
 function Save-NewEtaTasks($Tasks) {
     $previousTasks = $script:State.tasks
     $script:State.tasks = @($previousTasks) + @($Tasks)
-    try { Save-WbState $script:StateDir $script:State }
+    try { Save-CurrentState }
     catch {
         $script:State.tasks = $previousTasks
         [void][System.Windows.MessageBox]::Show($script:Window, ('待办保存失败：' + $_.Exception.Message), '个人工作台')
@@ -2290,7 +2336,7 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
             try {
                 $updated = Update-EtaTaskFromTiming $existing $t
                 $script:State.tasks = @($previousTasks | ForEach-Object { if ($_.id -eq $existing.id) { $updated } else { $_ } })
-                Save-WbState $script:StateDir $script:State
+                Save-CurrentState
             }
             catch {
                 $script:State.tasks = $previousTasks
@@ -2328,7 +2374,7 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
             }
             $saved += $task
         }
-        Save-WbState $script:StateDir $script:State
+        Save-CurrentState
     } catch {
         $script:State.tasks = $previousTasks
         [void][System.Windows.MessageBox]::Show($script:Window, ('待办保存失败：' + $_.Exception.Message), '个人工作台')
@@ -2607,7 +2653,7 @@ function Save-SettingsSource([switch]$CheckNow) {
     $source.sameDirJson = [bool]$script:Ui.SettingsSourceJson.IsChecked
     $source.user = $script:Ui.SettingsSourceUser.Text.Trim()
     $script:Ui.SettingsSourcePassword.Password = ''
-    $script:Sync.Cache = @{}
+    Reset-SyncCache
     Save-State
     Update-Settings
     if ($CheckNow) { Start-SyncScan $true }
@@ -2660,7 +2706,7 @@ function Remove-SettingsSource {
     if ([System.Windows.MessageBox]::Show($script:Window, "删除测试机来源「$($selected.Name)」？本地镜像会保留。", '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
     $script:State.settings.sessionSources = @($script:State.settings.sessionSources | Where-Object { $_.id -ne $selected.Id })
     if ($script:State.settings.syncSourceStatus -and $script:State.settings.syncSourceStatus.ContainsKey([string]$selected.Id)) { $script:State.settings.syncSourceStatus.Remove([string]$selected.Id) }
-    $script:Sync.Cache = @{}
+    Reset-SyncCache
     Save-State
     Clear-SettingsSourceEditor
     Update-Settings
@@ -2769,7 +2815,7 @@ function Add-SettingsRoot([string]$Path) {
         return
     }
     Set-WbLogRoots -State $script:State -Roots (@($roots) + @($path))
-    $script:Sync.Cache = @{}
+    Reset-SyncCache
     Save-State
     Update-Settings
     Start-SyncScan $true
@@ -2780,7 +2826,7 @@ function Remove-SettingsRoot {
     if ([System.Windows.MessageBox]::Show($script:Window, "移除日志目录「$($selected.Path)」？不会删除磁盘上的文件。", '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
     $roots = @(Get-WbLogRoots $script:State | Where-Object { [string]$_ -ine [string]$selected.Path })
     Set-WbLogRoots -State $script:State -Roots $roots
-    $script:Sync.Cache = @{}
+    Reset-SyncCache
     Save-State
     Update-Settings
     if ($roots.Count -gt 0) { Start-SyncScan $true }
@@ -2956,17 +3002,16 @@ function Initialize-Settings {
 }
 
 $script:SyncCode = @'
-param($roots, $statePath, $cache, $appDir, $nowIso, $sourceFingerprint)
+param($roots, $stateDir, $stateJson, $cache, $appDir, $nowIso, $sourceFingerprint, $skipIdle)
 $ErrorActionPreference = 'Stop'
 foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'SessionSync', 'SessionRemote') { . (Join-Path $appDir ($m + '.ps1')) }
-$loaded = Load-WbState (Split-Path -Parent $statePath)
+$state = ConvertTo-WbHashtable (ConvertFrom-Json -InputObject $stateJson)
 $now = [datetimeoffset]::Parse($nowIso)
 $roots = @($roots | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
 $root = $(if ($roots.Count -gt 0) { [string]$roots[0] } else { '' })
-$remote = Invoke-WbRemoteMirror -Root $root -State $loaded.State -Now $now
-$res = Invoke-WbSyncScan -Roots $roots -State $loaded.State -Now $now -Cache $cache
+$remote = Invoke-WbRemoteMirror -Root $root -State $state -Now $now
+$res = Invoke-WbSyncScan -Roots $roots -State $state -Now $now -Cache $cache -SkipIdleLocalScan:$skipIdle
 $res.SourceResults = @($remote.SourceResults)
-$res.SourceStatus = $loaded.State.settings.syncSourceStatus
 $res.SourceFingerprint = $sourceFingerprint
 $res.Notes = @($remote.Notes) + @($res.Notes)
 if (-not $remote.Ok) {
@@ -2976,40 +3021,53 @@ if (-not $remote.Ok) {
 $updates = @{}
 $pending = @{}
 $autoMergedIds = @($res.AutoMerged | ForEach-Object { [string]$_.TaskId })
-foreach ($t in @($loaded.State.tasks)) {
+foreach ($t in @($state.tasks)) {
     if ($t.kind -ne 'NandEta' -or $null -eq $t.binding) { continue }
     if (@($res.Updated) -contains $t.id) {
         $updates[$t.id] = @{
             due = $t.due; lastEventTime = $t.binding.lastEventTime; eta = $t.binding.eta; lastAutoUpdate = $t.lastAutoUpdate
             etaKind = $t.binding.etaKind; provisionalEta = $t.binding.provisionalEta
             unknownStages = @($t.binding.unknownStages); knownSeconds = $t.binding.knownSeconds; externalWaitSeconds = $t.binding.externalWaitSeconds
-            segments = $(if ($autoMergedIds -contains [string]$t.id) { @($t.binding.segments) } else { $null })
         }
     }
-    $pending[$t.id] = @{ pending = $t.binding.pending; pendingSession = $t.binding.pendingSession }
+    $pending[$t.id] = @{
+        pending = $t.binding.pending; pendingSession = $t.binding.pendingSession; pendingConflict = [bool]$t.binding.pendingConflict
+        segments = $(if ($autoMergedIds -contains [string]$t.id) { @($t.binding.segments) } else { $null })
+    }
 }
 $res.TaskUpdates = $updates
 $res.Pending = $pending
 $res.Root = $root
 $res.Roots = @($roots)
-$res.StateDir = (Split-Path -Parent $statePath)
+$res.StateDir = $stateDir
+$res.SignatureCache = $cache
 $res
 '@
 function Get-WbSyncFingerprint {
-    $nandTasks = @()
-    foreach ($task in @($script:State.tasks)) {
-        if ($task.kind -ne 'NandEta' -or $null -eq $task.binding) { continue }
-        $nandTasks += @{ id = [string]$task.id; due = [string]$task.due; autoSync = [bool]$task.autoSync; binding = $task.binding }
+    Get-WbSyncInputFingerprint -State $script:State -Roots @(Get-WbLogRoots $script:State) -StateDir $script:StateDir
+}
+function Reset-SyncCache {
+    $script:Sync.Cache = @{}
+    $script:Sync.CacheScope = $null
+    $script:Sync.Generation++
+}
+function Remove-SyncResources($Ps, $Rs, $Async, [switch]$Cancel) {
+    if ($Ps) {
+        if ($Cancel -and $Async) {
+            try { if (-not $Async.IsCompleted) { $Ps.Stop() } } catch { }
+            try { [void]$Ps.EndInvoke($Async) } catch { }
+        }
+        try { $Ps.Dispose() } catch { Write-AppLog ('释放检查 PowerShell 失败：' + $_.Exception.Message) }
     }
-    $payload = @{
-        roots   = @(Get-WbLogRoots $script:State)
-        sources = @($script:State.settings.sessionSources)
-        nandTasks = $nandTasks
-    }
-    $json = ConvertTo-Json -InputObject $payload -Depth 12 -Compress
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try { return [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($json))).Replace('-', '') }
-    finally { $sha.Dispose() }
+    if ($Rs) { try { $Rs.Dispose() } catch { Write-AppLog ('释放检查 Runspace 失败：' + $_.Exception.Message) } }
+}
+function Stop-SyncScan {
+    try { Remove-SyncResources $script:Sync.Ps $script:Sync.Rs $script:Sync.Async -Cancel }
+    finally { Clear-SyncJob }
+}
+function Clear-SyncJob {
+    if ($script:SyncCompletionTimer) { $script:SyncCompletionTimer.Stop() }
+    $script:Sync.Busy = $false; $script:Sync.Async = $null; $script:Sync.Ps = $null; $script:Sync.Rs = $null; $script:Sync.Round = $null
 }
 function Update-SyncTimerInterval {
     if (-not $script:SyncTimer) { return }
@@ -3019,45 +3077,76 @@ function Update-SyncTimerInterval {
     if ($minutes -gt 1440) { $minutes = 1440 }
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes($minutes)
 }
-function Start-SyncScan([bool]$Manual, [switch]$SkipSave) {
+function Start-SyncScan([bool]$Manual) {
     $roots = @(Get-WbLogRoots $script:State)
     if ($roots.Count -eq 0) {
         if ($Manual) { [void][System.Windows.MessageBox]::Show('请先在「设置」中至少选择一个日志目录。', '个人工作台') }
         return
     }
     if ($script:Sync.Busy) { if ($Manual) { $script:Ui.StatusText.Text = '正在检查，请稍候…' }; return }
+    $rs = $null; $ps = $null; $async = $null
     try {
-        if (-not $SkipSave) { Save-State }
+        Ensure-ModuleLoaded @('SessionSync')
+        $fingerprint = Get-WbSyncFingerprint
+        $scope = ConvertTo-Json -InputObject @((Get-WbPathKey $script:StateDir), $roots) -Depth 3 -Compress
+        if ($script:Sync.CacheScope -cne $scope) { Reset-SyncCache; $script:Sync.CacheScope = $scope }
+        # 本轮只分析冻结状态，不读取可能不同步的磁盘状态；签名表同样隔离。
+        $cache = $script:Sync.Cache.Clone()
+        foreach ($name in @('analyzed', 'headers')) { if ($cache[$name] -is [hashtable]) { $cache[$name] = $cache[$name].Clone() } }
+        $stateJson = ConvertTo-Json -InputObject $script:State -Depth 10 -Compress
         $rs = [runspacefactory]::CreateRunspace()
         $rs.Open()
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
-        [void]$ps.AddScript($script:SyncCode).AddArgument([string[]]$roots).AddArgument((Join-Path $script:StateDir 'state.json')).AddArgument($script:Sync.Cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument((Get-WbSyncFingerprint))
-        $script:Sync.Async = $ps.BeginInvoke(); $script:Sync.Ps = $ps; $script:Sync.Rs = $rs; $script:Sync.Busy = $true
+        [void]$ps.AddScript($script:SyncCode).AddArgument([string[]]$roots).AddArgument($script:StateDir).AddArgument($stateJson).AddArgument($cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument($fingerprint).AddArgument((-not $Manual))
+        $async = $ps.BeginInvoke()
+        $script:Sync.Async = $async; $script:Sync.Ps = $ps; $script:Sync.Rs = $rs; $script:Sync.Busy = $true
+        $script:Sync.Round = @{ Fingerprint = $fingerprint; Generation = $script:Sync.Generation }
+        $script:SyncCompletionTimer.Start()
         Update-StatusBar
     } catch {
-        $script:Sync.Busy = $false
-        if ($script:Sync.Rs) { $script:Sync.Rs.Dispose(); $script:Sync.Rs = $null }
-        $script:State.syncMessages = @('无法启动检查：' + $_.Exception.Message)
+        Remove-SyncResources $ps $rs $async -Cancel
+        Clear-SyncJob
+        Write-AppLog ('无法启动检查：' + $_.Exception.Message)
+        Set-SyncFailure ('无法启动检查：' + $_.Exception.Message)
+        Request-BackgroundUiRefresh
         Update-StatusBar
     }
+}
+function Set-SyncFailure([string]$Message) {
+    $changed = ($script:State.lastSyncOk -ne $false -or @($script:State.syncMessages).Count -ne 1 -or $script:State.syncMessages[0] -cne $Message)
+    $script:State.lastSync = [datetimeoffset]::Now.ToString('o'); $script:State.lastSyncOk = $false
+    $script:State.syncMessages = @($Message); $script:State.lastUpdated = 0
+    if ($changed -or $script:StateNeedsSave) { Save-State }
+}
+function Test-SyncSourceStatusChanged($Previous, $Current) {
+    if ($null -eq $Previous) { return $true }
+    foreach ($name in @('SourceId', 'Name', 'Ok', 'Copied', 'Skipped', 'ErrorCategory', 'ErrorCode', 'Message')) {
+        if ($Previous[$name] -cne $Current[$name]) { return $true }
+    }
+    return $false
 }
 function Complete-SyncScan {
     $ps = $script:Sync.Ps
     if ($null -eq $ps) { return }
+    $round = $script:Sync.Round
     $res = $null; $err = ''
-    try { $out = $ps.EndInvoke($script:Sync.Async); if (@($out).Count -gt 0) { $res = @($out)[0] } } catch { $err = $_.Exception.Message }
-    foreach ($e in $ps.Streams.Error) { $err = ($err + ' ' + $e.ToString()).Trim() }
-    $ps.Dispose(); $script:Sync.Rs.Dispose()
-    $script:Sync.Busy = $false; $script:Sync.Async = $null; $script:Sync.Ps = $null; $script:Sync.Rs = $null
-    if ($null -eq $res) {
-        $script:State.lastSync = [datetimeoffset]::Now.ToString('o'); $script:State.lastSyncOk = $false
-        $script:State.syncMessages = @("检查失败：$err"); $script:State.lastUpdated = 0
-        Save-State
+    try {
+        $out = $ps.EndInvoke($script:Sync.Async)
+        if ($out.Count -eq 1) { $res = $out[0] } else { $err = '后台返回结果数不正确' }
+        foreach ($e in $ps.Streams.Error) { $err = ($err + ' ' + $e.ToString()).Trim() }
+    } catch { $err = $_.Exception.Message }
+    finally {
+        Remove-SyncResources $ps $script:Sync.Rs $script:Sync.Async
+        Clear-SyncJob
+    }
+    $currentRoots = @(Get-WbLogRoots $script:State)
+    # 过时结果连错误也不覆盖当前状态。
+    if ($round.Generation -ne $script:Sync.Generation -or $round.Fingerprint -cne (Get-WbSyncFingerprint)) { Update-StatusBar; return }
+    if ($null -eq $res -or $err) {
+        Set-SyncFailure "检查失败：$err"
     }
     else {
-        # 结果必须对应当前状态目录、日志目录、来源及 NAND 绑定；扫描期间有修改则整批丢弃。
-        $currentRoots = @(Get-WbLogRoots $script:State)
         $resultRoots = @($res.Roots)
         $rootsMatch = ($resultRoots.Count -eq $currentRoots.Count)
         if ($rootsMatch) {
@@ -3065,7 +3154,7 @@ function Complete-SyncScan {
                 if ([string]$resultRoots[$i] -ne [string]$currentRoots[$i]) { $rootsMatch = $false; break }
             }
         }
-        if ([string]$res.StateDir -ne [string]$script:StateDir -or -not $rootsMatch -or [string]$res.SourceFingerprint -ne (Get-WbSyncFingerprint)) { return }
+        if ([string]$res.StateDir -ne [string]$script:StateDir -or -not $rootsMatch -or [string]$res.SourceFingerprint -cne $round.Fingerprint) { Update-StatusBar; return }
 
         $taskBackups = @{}
         foreach ($id in @($res.Pending.Keys)) {
@@ -3088,9 +3177,11 @@ function Complete-SyncScan {
             syncMessages = @($script:State.syncMessages); lastUpdated = $script:State.lastUpdated
         }
 
-        if ($res.SourceStatus -is [hashtable]) {
-            if ($null -eq $script:State.settings.syncSourceStatus -or $script:State.settings.syncSourceStatus -isnot [hashtable]) { $script:State.settings.syncSourceStatus = @{} }
-            foreach ($id in @($res.SourceStatus.Keys)) { $script:State.settings.syncSourceStatus[$id] = $res.SourceStatus[$id] }
+        $businessChanged = ($script:State.lastSyncOk -ne [bool]$res.Ok)
+        foreach ($status in @($res.SourceResults)) {
+            $id = [string]$status.SourceId
+            if (Test-SyncSourceStatusChanged $script:State.settings.syncSourceStatus[$id] $status) { $businessChanged = $true }
+            $script:State.settings.syncSourceStatus[$id] = $status
         }
         $n = 0
         foreach ($id in @($res.TaskUpdates.Keys)) {
@@ -3099,13 +3190,13 @@ function Complete-SyncScan {
             if ($null -eq $task -or $task.done -or $null -eq $task.binding) { continue }
             # 停用自动同步的任务只在「原本没有截止时间、本轮补齐数据」时写入，避免一直不计入统计。
             $fillDue = (-not $task.autoSync -and [string]::IsNullOrWhiteSpace([string]$task.due) -and -not [string]::IsNullOrWhiteSpace([string]$u.due))
-            if (-not $task.autoSync -and -not $fillDue) { continue }
+            $clearProvisionalDue = ($task.binding.etaKind -eq 'provisional' -and $u.etaKind -eq 'provisional' -and $task.due -and -not $u.due)
+            if (-not $task.autoSync -and -not $fillDue -and -not $clearProvisionalDue) { continue }
             $task.due = $u.due; $task.lastAutoUpdate = $u.lastAutoUpdate
             $task.binding.lastEventTime = $u.lastEventTime; $task.binding.eta = $u.eta
             $task.binding.etaKind = $u.etaKind; $task.binding.provisionalEta = $u.provisionalEta
             $task.binding.unknownStages = @($u.unknownStages)
             $task.binding.knownSeconds = $u.knownSeconds; $task.binding.externalWaitSeconds = $u.externalWaitSeconds
-            if ($null -ne $u.segments) { $task.binding.segments = @($u.segments) }
             $n++
         }
         foreach ($id in @($res.Pending.Keys)) {
@@ -3113,16 +3204,37 @@ function Complete-SyncScan {
             if ($null -eq $task -or $task.done -or $null -eq $task.binding) { continue }
             $p = $res.Pending[$id]
             # 显式写入 null，允许本轮清除已解决的 pending / pendingSession。
-            $task.binding.pending = $p.pending; $task.binding.pendingSession = $p.pendingSession
+            if ($task.binding.pending -cne $p.pending -or $task.binding.pendingSession -cne $p.pendingSession -or [bool]$task.binding.pendingConflict -ne $p.pendingConflict) {
+                $businessChanged = $true
+                $task.binding.pending = $p.pending; $task.binding.pendingSession = $p.pendingSession
+                $task.binding.pendingConflict = $p.pendingConflict
+            }
+            if ($null -ne $p.segments) { $task.binding.segments = @($p.segments); $businessChanged = $true }
         }
         $msgs = @($res.Notes)
         if (-not $res.Ok) { $msgs = @($res.Message) + $msgs }
         elseif ($n -gt 0) { $msgs = @("本次更新了 $n 项待办的截止状态") + $msgs }
+        if (-not $res.Ok -and (($msgs -join "`n") -cne (@($script:State.syncMessages) -join "`n"))) { $businessChanged = $true }
         $script:State.lastSync = $res.CheckedAt; $script:State.lastSyncOk = [bool]$res.Ok
         $script:State.syncMessages = $msgs; $script:State.lastUpdated = $n
 
-        try { Save-WbState $script:StateDir $script:State }
+        $dispatch = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($completed in @($res.Completed)) {
+            $key = Set-NandCompletionSeen ([string]$completed.TaskId) ([string]$completed.Status) ([string]$completed.LastEventTime)
+            if ($key) { $dispatch.Add(@{ Key = $key; Event = $completed }); $businessChanged = $true }
+            if ($completed.Status -eq 'Done') {
+                $task = Find-WbTask $script:State ([string]$completed.TaskId)
+                $prior = $taskBackups[[string]$completed.TaskId]
+                if ($task.binding.completionDetectedAt -cne $prior.binding.completionDetectedAt) { $businessChanged = $true }
+            }
+        }
+        $neededBefore = $script:StateNeedsSave
+        $script:Sync.SaveFailed = $false
+        try { if ($n -gt 0 -or $businessChanged -or $neededBefore) { Save-CurrentState } }
         catch {
+            $script:Sync.SaveFailed = $true
+            $script:StateNeedsSave = $neededBefore
+            foreach ($item in $dispatch) { [void]$script:State.shown.Remove($item.Key) }
             for ($i = 0; $i -lt @($script:State.tasks).Count; $i++) {
                 $id = [string]$script:State.tasks[$i].id
                 if ($taskBackups.ContainsKey($id)) { $script:State.tasks[$i] = $taskBackups[$id] }
@@ -3135,21 +3247,73 @@ function Complete-SyncScan {
             Write-AppLog ('同步结果保存失败：' + $_.Exception.Message)
             if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '同步结果保存失败，已回滚本轮修改' }
         }
-        if ($script:State.lastUpdated -eq 0 -and $script:State.syncMessages.Count -gt 0 -and $script:State.syncMessages[0] -like '同步结果保存失败*') { $script:Sync.SaveFailed = $true }
-        else { $script:Sync.SaveFailed = $false }
         if (-not $script:Sync.SaveFailed) {
-            foreach ($completed in @($res.Completed)) {
-                [void](Send-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime))
+            # 保存前输入域是本轮实际分析的门槛；不把应用结果后的绑定当成已分析。
+            $script:Sync.Cache = $res.SignatureCache
+            foreach ($item in $dispatch) {
+                $completed = $item.Event
+                Publish-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime)
             }
         }
     }
-    if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview }
-    if ($script:PagesLoaded['Todo']) { Update-Todo }
-    if ($script:Ui.PageSettings.Visibility -eq 'Visible') { Update-Settings }
+    Request-BackgroundUiRefresh
     Update-StatusBar
 }
 
+function Test-WindowReadyForRefresh {
+    return ($script:Window -and $script:Window.IsVisible -and $script:Window.WindowState -ne 'Minimized')
+}
+function Request-BackgroundUiRefresh {
+    $script:BackgroundUiDirty = $true
+    if (-not (Test-WindowReadyForRefresh)) { return }
+    if ($script:Ui.PageOverview.Visibility -eq 'Visible') { Update-Overview; $script:LastRefresh = [datetime]::Now }
+    if ($script:PagesLoaded['Todo']) { Update-Todo }
+    if ($script:Ui.PageSettings.Visibility -eq 'Visible') { Update-Settings }
+    $script:BackgroundUiDirty = $false
+}
+function Update-VisibleUiTimer {
+    if (-not $script:ContentRendered) { return }
+    if (Test-WindowReadyForRefresh) {
+        if ($script:BackgroundUiDirty) { Request-BackgroundUiRefresh }
+        $script:UiTimer.Start()
+    } else {
+        $script:UiTimer.Stop()
+        $script:BackgroundUiDirty = $true
+    }
+}
+
 # ------------------------------ 到期提醒 ------------------------------
+function Set-ReminderTimerInterval([datetimeoffset]$Due) {
+    # 一般按下个到期点唤醒；低频绝对时间重校验应对系统睡眠和校时。
+    $ms = ($Due - [datetimeoffset]::Now).TotalMilliseconds
+    $script:ReminderTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(20, [Math]::Min(30000, $ms)))
+    $script:ReminderTimer.Start()
+}
+function Request-ReminderSchedule {
+    if (-not $script:ReminderTimer) { return }
+    if ($script:ReminderRetryAt) {
+        $retryIn = ($script:ReminderRetryAt - [datetimeoffset]::Now).TotalMilliseconds
+        if ($retryIn -gt 0) {
+            $script:NextReminderDue = [datetimeoffset]::Now
+            $script:ReminderTimer.Stop()
+            $script:ReminderTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(20, $retryIn))
+            $script:ReminderTimer.Start()
+            return
+        }
+        $script:ReminderRetryAt = $null
+    }
+    $next = $null
+    foreach ($task in @($script:State.tasks)) {
+        if ($task.done -or (Test-WbProvisionalTask $task)) { continue }
+        $key = [string]$task.id + '|' + [string]$task.due
+        if ($script:State.shown.ContainsKey($key)) { continue }
+        $due = Get-WbTaskDueOrNull $task
+        if ($null -ne $due -and ($null -eq $next -or $due -lt $next)) { $next = $due }
+    }
+    $script:NextReminderDue = $next
+    $script:ReminderTimer.Stop()
+    if ($null -ne $next) { Set-ReminderTimerInterval $next }
+}
 function Update-Reminders {
     $now = [datetimeoffset]::Now
     $due = @(Get-WbDueReminders $script:State $now)
@@ -3162,8 +3326,23 @@ function Update-Reminders {
     if ($prefix) { $text = $prefix + ' ' + $text }
     $script:Ui.StripText.Text = $text
     $script:Ui.StripPanel.Visibility = 'Visible'
+    $oldKeys = @{}; foreach ($key in @($script:State.shown.Keys)) { $oldKeys[[string]$key] = $true }
     Register-WbShown $script:State $due $now
-    Save-State
+    try { Save-CurrentState }
+    catch {
+        foreach ($task in $due) {
+            $key = [string]$task.id + '|' + [string]$task.due
+            if (-not $oldKeys.ContainsKey($key)) { [void]$script:State.shown.Remove($key) }
+        }
+        Write-AppLog ('到期提醒保存失败：' + $_.Exception.Message)
+        # 防止持久化故障时每个 dispatcher tick 都重试；保留待提醒状态后稍后重试。
+        $script:ReminderRetryAt = [datetimeoffset]::Now.AddSeconds(2)
+        $script:ReminderTimer.Stop()
+        $script:ReminderTimer.Interval = [TimeSpan]::FromSeconds(2)
+        $script:ReminderTimer.Start()
+        return
+    }
+    $script:ReminderRetryAt = $null
     if (Get-Command Send-WbNotification -ErrorAction SilentlyContinue) {
         foreach ($task in $due) {
             $detail = '到期时间：' + (Get-WbTaskDue $task).LocalDateTime.ToString('yyyy-MM-dd HH:mm')
@@ -3682,6 +3861,7 @@ try {
     $script:InitPhase = 'state'
     $script:Load = Load-WbState $script:StateDir
     $script:State = $script:Load.State
+    $script:StateNeedsSave = (-not $script:Load.Source -or $script:Load.Recovered)
 
     $script:InitPhase = 'xaml'
     $pc = New-Object System.Windows.Markup.ParserContext
@@ -3731,8 +3911,7 @@ try {
     $script:UiTimer.Interval = [TimeSpan]::FromSeconds(2)
     $script:UiTimer.Add_Tick({
             try {
-                if ($script:Sync.Busy -and $script:Sync.Async -and $script:Sync.Async.IsCompleted) { Complete-SyncScan }
-                Update-Reminders
+                if (-not (Test-WindowReadyForRefresh)) { $script:BackgroundUiDirty = $true; return }
                 # 到达 ETA 时刷新状态标签，不等待日志扫描或切换页面。
                 $overdueIds = (@($script:State.tasks | Where-Object { $_.kind -eq 'NandEta' -and -not $_.done -and -not $_.archived -and (Get-DueSortKey $_) -le [datetimeoffset]::Now } | ForEach-Object { $_.id } | Sort-Object) -join ',')
                 if ($overdueIds -ne $script:NandOverdueIds) {
@@ -3744,6 +3923,29 @@ try {
                     $script:LastRefresh = [datetime]::Now; Update-Overview
                 }
             } catch { Write-AppLog ('定时刷新出错：' + $_.Exception.Message) }
+        })
+    $script:ReminderTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:ReminderTimer.Add_Tick({
+            $script:ReminderTimer.Stop()
+            try {
+                $next = $script:NextReminderDue
+                if ($null -ne $next) {
+                    if ($next -le [datetimeoffset]::Now) { Update-Reminders; Request-ReminderSchedule }
+                    else { Set-ReminderTimerInterval $next }
+                }
+            } catch {
+                Write-AppLog ('定时提醒出错：' + $_.Exception.Message)
+                $script:ReminderTimer.Interval = [TimeSpan]::FromSeconds(2)
+                $script:ReminderTimer.Start()
+            }
+        })
+    $script:Window.Add_IsVisibleChanged({ Update-VisibleUiTimer })
+    $script:Window.Add_StateChanged({ Update-VisibleUiTimer })
+    $script:SyncCompletionTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:SyncCompletionTimer.Interval = [TimeSpan]::FromSeconds(2)
+    $script:SyncCompletionTimer.Add_Tick({
+            try { if ($script:Sync.Async -and $script:Sync.Async.IsCompleted) { Complete-SyncScan } }
+            catch { Write-AppLog ('处理检查结果失败：' + $_.Exception.Message) }
         })
     $script:SyncTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes(30)
@@ -3773,8 +3975,8 @@ try {
             if ($script:Closed) { return }
             $script:Closed = $true
             Write-Diag 'Closed'
-            foreach ($timer in @($script:UiTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
-            if ($script:Sync.Busy -and $script:Sync.Ps) { try { $script:Sync.Ps.Stop() } catch { }; try { $script:Sync.Rs.Dispose() } catch { } }
+            foreach ($timer in @($script:UiTimer, $script:ReminderTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
+            Stop-SyncScan
             try { Stop-NandFolderScan } catch { }
             try { Stop-NandJobs } catch { }
             if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { try { Dispose-WbNotifications } catch { } }
@@ -3786,6 +3988,7 @@ try {
             if ($script:ContentRendered) { return }
             $script:ContentRendered = $true
             Write-Diag 'ContentRendered'
+            Update-VisibleUiTimer
             if ($ThemeRegressionDir) {
                 try {
                     if ($env:WB_SMOKE) { Run-Smoke }
@@ -3814,8 +4017,8 @@ try {
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     Initialize-Notifications
-                    try { Update-Reminders } catch { }
-                    if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false -SkipSave } catch { } }
+                    try { Update-Reminders; Request-ReminderSchedule } catch { Write-AppLog ('初始化提醒失败：' + $_.Exception.Message) }
+                    if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false } catch { } }
                 }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
             if ($AutoCloseSeconds -gt 0) {
                 $script:CloseTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -3825,11 +4028,11 @@ try {
             }
         })
 
-    $script:UiTimer.Start(); $script:SyncTimer.Start()
+    $script:SyncTimer.Start()
     $script:WpfApplication = [System.Windows.Application]::new()
     $script:WpfApplication.ShutdownMode = [System.Windows.ShutdownMode]::OnLastWindowClose
     [void]$script:WpfApplication.Run($script:Window)
-    $script:UiTimer.Stop(); $script:SyncTimer.Stop()
+    $script:UiTimer.Stop(); $script:ReminderTimer.Stop(); $script:SyncTimer.Stop(); Stop-SyncScan
     foreach ($h in @($script:NativeIconHandles)) { try { if ('WbShellNative' -as [type]) { [void][WbShellNative]::DestroyIcon($h) } } catch { } }
     $script:NativeIconHandles = @()
     if ($script:RestartRequested) {
@@ -3837,6 +4040,7 @@ try {
         Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"')) -WorkingDirectory $PSScriptRoot
     }
 } catch {
+    Stop-SyncScan
     Write-AppLog ('运行失败：' + $_.Exception.ToString())
     try { [void][System.Windows.MessageBox]::Show("工作台发生错误：`r`n$($_.Exception.Message)", '个人工作台', 'OK', 'Error') } catch { }
     try { if ($script:Mutex) { $script:Mutex.ReleaseMutex() } } catch { }
