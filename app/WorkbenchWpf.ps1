@@ -409,26 +409,8 @@ function Ensure-BakePresetsLoaded {
 function Update-ThemeToggleAppearance {
     $btn = $script:Ui.ThemeToggle
     if (-not $btn) { return }
-    if ($script:SidebarCollapsed) {
-        $btn.HorizontalAlignment = 'Center'
-        $btn.Width = 38
-        $btn.MinWidth = 38
-        $btn.Padding = [System.Windows.Thickness]::new(0)
-        $btn.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
-        $btn.FontSize = 14
-        $btn.Content = $(if ($script:Theme -eq 'Light') { [string][char]0xE708 } else { [string][char]0xE706 })
-    } else {
-        $btn.HorizontalAlignment = 'Left'
-        $btn.Width = [double]::NaN
-        $btn.MinWidth = 86
-        $btn.Padding = [System.Windows.Thickness]::new(12, 0, 12, 0)
-        if ($script:Window -and $script:Window.Resources.Contains('Font.UI')) {
-            $btn.FontFamily = $script:Window.Resources['Font.UI']
-        }
-        $btn.FontSize = 12
-        $btn.Content = $(if ($script:Theme -eq 'Light') { '深色主题' } else { '浅色主题' })
-    }
-    $btn.ToolTip = $(if ($script:Theme -eq 'Light') { '切换到深色主题' } else { '切换到浅色主题' })
+    $btn.Content = $(if ($script:Theme -eq 'Light') { '深色主题' } else { '浅色主题' })
+    $btn.ToolTip = '切换到' + $btn.Content
 }
 
 function Set-SidebarIconState([bool]$Collapsed, [bool]$Animate) {
@@ -493,7 +475,6 @@ function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
         $u.NavTodoBadge.Margin = $(if ($Collapsed) { [System.Windows.Thickness]::new(0) } else { [System.Windows.Thickness]::new(0, 0, 4, 0) })
     }
     if ($u.NavTodoBadgeText) { $u.NavTodoBadgeText.FontSize = $(if ($Collapsed) { 9.5 } else { 10.5 }) }
-    Update-ThemeToggleAppearance
 }
 
 function Toggle-Sidebar {
