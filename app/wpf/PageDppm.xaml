@@ -16,6 +16,51 @@
       <Style x:Key="Dppm.Row" TargetType="DataGridRow" BasedOn="{StaticResource DataGrid.Row}">
         <Setter Property="ToolTip" Value="{Binding Error}"/>
       </Style>
+      <Style x:Key="Dppm.MetricTile" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="8,7"/>
+      </Style>
+      <Style x:Key="Dppm.MetricValue" TargetType="TextBlock" BasedOn="{StaticResource Text.Metric}">
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Margin" Value="0,3,0,0"/>
+        <Setter Property="Text" Value="—"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      </Style>
+      <Style x:Key="Dppm.Status" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="0,4,0,0"/>
+        <Style.Triggers>
+          <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Dppm.Error" TargetType="TextBlock" BasedOn="{StaticResource Dppm.Status}">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
+      </Style>
+      <!-- The probe saturates at the breakpoint, so equality means there is room for two cards. -->
+      <Style x:Key="Dppm.CardFirst" TargetType="Border" BasedOn="{StaticResource Card}">
+        <Setter Property="Grid.ColumnSpan" Value="2"/>
+        <Setter Property="Margin" Value="0,0,0,8"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding ActualWidth, ElementName=DppmSplitProbe}" Value="800">
+            <Setter Property="Grid.ColumnSpan" Value="1"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Dppm.CardSecond" TargetType="Border" BasedOn="{StaticResource Card}">
+        <Setter Property="Grid.Row" Value="1"/>
+        <Setter Property="Grid.ColumnSpan" Value="2"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding ActualWidth, ElementName=DppmSplitProbe}" Value="800">
+            <Setter Property="Grid.Row" Value="0"/>
+            <Setter Property="Grid.Column" Value="1"/>
+            <Setter Property="Grid.ColumnSpan" Value="1"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
     </ResourceDictionary>
   </Grid.Resources>
   <Grid.RowDefinitions>
@@ -25,57 +70,147 @@
     <RowDefinition Height="*"/>
   </Grid.RowDefinitions>
 
-  <TextBlock Text="DPPM 计算" Style="{StaticResource Text.H1}" Margin="0,0,0,8"/>
-  <Border Grid.Row="1" Style="{StaticResource Card}" Padding="10,6" Margin="0,0,0,8">
-    <StackPanel Orientation="Horizontal">
-      <TextBlock Text="目标 DPPM" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-      <TextBox x:Name="DppmTarget" Style="{StaticResource TextBox.Base}" Width="90" Margin="8,0,14,0"
-               AutomationProperties.Name="目标 DPPM" ToolTip="留空时只计算单批数值，不判定达标。"/>
-      <TextBlock Text="置信水平 (%)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-      <TextBox x:Name="DppmConfidence" Style="{StaticResource TextBox.Base}" Width="75" Text="60" Margin="8,0,12,0"
-               AutomationProperties.Name="计算器置信水平 (%)" ToolTip="支持 0.0001%–99.9999%。"/>
-      <TextBlock Text="60% 沿用模板预设，并非质量标准建议。" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,14,0"/>
-      <Button x:Name="DppmExample" Content="填入示例" Style="{StaticResource Button.Base}"/>
-    </StackPanel>
+  <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+    <Border Width="34" Height="34" CornerRadius="8" Margin="0,0,10,0" Background="{DynamicResource Brush.AccentSoft}">
+      <Path Width="16" Height="19" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Uniform"
+            Stroke="{DynamicResource Brush.Accent}" StrokeThickness="1.5" StrokeLineJoin="Round"
+            StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+            Data="M 2,1 L 10,1 L 15,6 L 15,17 A 1,1 0 0 1 14,18 L 2,18 A 1,1 0 0 1 1,17 L 1,2 A 1,1 0 0 1 2,1 Z M 10,1 L 10,6 L 15,6 M 4,10 L 12,10 M 4,14 L 10,14"/>
+    </Border>
+    <TextBlock Text="DPPM 计算" Style="{StaticResource Text.H1}" FontSize="21" VerticalAlignment="Center"/>
+  </StackPanel>
+
+  <Border Grid.Row="1" Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,8">
+    <WrapPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
+        <TextBlock Text="目标 DPPM" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+        <TextBox x:Name="DppmTarget" Style="{StaticResource TextBox.Base}" Width="102" Margin="8,0,0,0"
+                 AutomationProperties.Name="目标 DPPM" ToolTip="留空时只计算单批数值，不判定达标。"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+        <TextBlock Text="置信水平 (%)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+        <TextBox x:Name="DppmConfidence" Style="{StaticResource TextBox.Base}" Width="76" Text="60" Margin="8,0,8,0"
+                 AutomationProperties.Name="计算器置信水平 (%)" ToolTip="支持 0.0001%–99.9999%。"/>
+        <Button x:Name="DppmConfidencePreset60" Content="60%" Tag="60" Style="{StaticResource Button.Compact}" Margin="0,0,4,0"/>
+        <Button x:Name="DppmConfidencePreset90" Content="90%" Tag="90" Style="{StaticResource Button.Compact}" Margin="0,0,4,0"/>
+        <Button x:Name="DppmConfidencePreset95" Content="95%" Tag="95" Style="{StaticResource Button.Compact}" Margin="0,0,4,0"/>
+        <Button x:Name="DppmConfidencePreset99" Content="99%" Tag="99" Style="{StaticResource Button.Compact}" Margin="0,0,4,0"/>
+      </StackPanel>
+      <TextBlock Text="60% 为模板默认值，并非质量标准建议。" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+    </WrapPanel>
   </Border>
 
   <Grid Grid.Row="2" Margin="0,0,0,8">
     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="5*"/>
-      <ColumnDefinition Width="3*"/>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
-    <Border Style="{StaticResource Card}" Padding="10,8" Margin="0,0,8,0">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border x:Name="DppmSplitProbe" Grid.ColumnSpan="2" MaxWidth="800" Height="0" UseLayoutRounding="False" IsHitTestVisible="False"/>
+
+    <Border Style="{StaticResource Dppm.CardFirst}">
       <StackPanel>
-        <DockPanel Margin="0,0,0,5">
-          <Button x:Name="DppmAddToBatch" DockPanel.Dock="Right" Content="添加到批次" Style="{StaticResource Button.Base}" IsEnabled="False"
-                  ToolTip="加入下方表格；点击保存批次记录后才写入 Excel。"/>
-          <TextBlock Text="单批次" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+        <DockPanel Margin="0,0,0,8">
+          <Button x:Name="DppmAddToBatch" DockPanel.Dock="Right" Content="添加到批次" Style="{StaticResource Button.Primary}" Height="26"
+                  IsEnabled="False" ToolTip="加入下方表格；点击保存批次记录后才写入 Excel。"/>
+          <Button x:Name="DppmExample" DockPanel.Dock="Right" Content="填入示例" Style="{StaticResource Button.Compact}" Margin="0,0,6,0"/>
+          <TextBlock Text="单批次计算" Style="{StaticResource Text.H2}" VerticalAlignment="Center"/>
         </DockPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+        <Grid Margin="0,0,0,8">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
           <TextBlock Text="检验总数" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-          <TextBox x:Name="DppmTotal" Style="{StaticResource TextBox.Base}" Width="112" Margin="8,0,14,0" AutomationProperties.Name="检验总数"/>
-          <TextBlock Text="不良数" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-          <TextBox x:Name="DppmDefective" Style="{StaticResource TextBox.Base}" Width="112" Margin="8,0,0,0" AutomationProperties.Name="不良数"/>
+          <TextBox x:Name="DppmTotal" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="8,0,14,0" AutomationProperties.Name="检验总数" ToolTip="最多支持 10¹² 件。"/>
+          <TextBlock Grid.Column="2" Text="不良件数" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+          <TextBox x:Name="DppmDefective" Grid.Column="3" Style="{StaticResource TextBox.Base}" Margin="8,0,0,0" AutomationProperties.Name="不良件数"/>
+        </Grid>
+        <UniformGrid Columns="4" Margin="-3,0">
+          <Border Style="{StaticResource Dppm.MetricTile}" Margin="3,0">
+            <StackPanel>
+              <TextBlock Text="不良率" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmRateValue" Style="{StaticResource Dppm.MetricValue}"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Dppm.MetricTile}" Margin="3,0">
+            <StackPanel>
+              <TextBlock Text="DPPM" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmValue" Style="{StaticResource Dppm.MetricValue}"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Dppm.MetricTile}" Margin="3,0">
+            <StackPanel>
+              <TextBlock Text="单侧上限" Style="{StaticResource Text.Caption}" ToolTip="单侧置信上限（DPPM）"/>
+              <TextBlock x:Name="DppmUpperValue" Style="{StaticResource Dppm.MetricValue}"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Dppm.MetricTile}" Margin="3,0">
+            <StackPanel>
+              <TextBlock Text="达标判定" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmVerdictValue" Style="{StaticResource Dppm.MetricValue}" FontFamily="{StaticResource Font.UI}" FontSize="13" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+        </UniformGrid>
+        <TextBlock x:Name="DppmBatchError" Style="{StaticResource Dppm.Error}"/>
+        <TextBlock x:Name="DppmModelWarning" Style="{StaticResource Dppm.Status}"/>
+        <!-- Legacy outputs remain addressable until the visual contract is wired in WorkbenchWpf. -->
+        <StackPanel Visibility="Collapsed">
+          <TextBlock x:Name="DppmEstimate"/>
+          <TextBlock x:Name="DppmIntervals"/>
+          <TextBlock x:Name="DppmVerdicts"/>
         </StackPanel>
-        <TextBlock x:Name="DppmEstimate" Style="{StaticResource Text.Body}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmIntervals" Style="{StaticResource Text.Body}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmVerdicts" Style="{StaticResource Text.Body}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmBatchError" Style="{StaticResource Text.Error}"/>
-        <TextBlock x:Name="DppmModelWarning" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
-    <Border Grid.Column="1" Style="{StaticResource Card.Subtle}" Padding="10,8">
+
+    <Border Style="{StaticResource Dppm.CardSecond}">
       <StackPanel>
-        <TextBlock Text="零不良抽样" Style="{StaticResource Text.Section}" Margin="0,0,0,5"/>
-        <TextBlock x:Name="DppmSample" Style="{StaticResource Text.Metric}" Foreground="{DynamicResource Brush.Accent}" Margin="0,0,0,4" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmSampleError" Style="{StaticResource Text.Error}"/>
-        <TextBlock Text="须观察到 0 件不良；零不良不等于零风险。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
-        <TextBlock Text="沿用模板的泊松（Garwood）置信区间，适用于低不良率近似。检验总数和抽样建议最多 10¹² 件。" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        <Grid Height="26" Margin="0,0,0,8">
+          <TextBlock Text="零不良抽样" Style="{StaticResource Text.H2}" VerticalAlignment="Center"/>
+        </Grid>
+        <Grid MinHeight="30" Margin="0,0,0,8">
+          <TextBlock Text="沿用泊松（Garwood）模型，适用于低不良率近似。" Style="{StaticResource Text.Caption}"
+                     TextWrapping="Wrap" VerticalAlignment="Center" ToolTip="抽样建议最多 10¹² 件。"/>
+        </Grid>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="1.3*"/>
+            <ColumnDefinition Width="1.3*"/>
+          </Grid.ColumnDefinitions>
+          <Border Style="{StaticResource Dppm.MetricTile}" Margin="0,0,6,0">
+            <StackPanel>
+              <TextBlock Text="目标 DPPM" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmSampleTargetValue" Style="{StaticResource Dppm.MetricValue}"/>
+            </StackPanel>
+          </Border>
+          <Border Grid.Column="1" Style="{StaticResource Dppm.MetricTile}" Margin="0,0,6,0">
+            <StackPanel>
+              <TextBlock Text="建议抽样量" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmSampleCountValue" Style="{StaticResource Dppm.MetricValue}" FontSize="16"/>
+            </StackPanel>
+          </Border>
+          <Border Grid.Column="2" Style="{StaticResource Dppm.MetricTile}">
+            <StackPanel>
+              <TextBlock Text="通过条件" Style="{StaticResource Text.Caption}"/>
+              <TextBlock x:Name="DppmSampleCriterion" Text="观察到 0 件不良" Style="{StaticResource Dppm.MetricValue}"
+                         FontFamily="{StaticResource Font.UI}" FontSize="13" TextWrapping="Wrap" ToolTip="零不良不等于零风险。"/>
+            </StackPanel>
+          </Border>
+        </Grid>
+        <TextBlock x:Name="DppmSampleInfo" Text="填写目标 DPPM 后显示建议抽样量。" Style="{StaticResource Dppm.Status}"/>
+        <TextBlock x:Name="DppmSampleError" Style="{StaticResource Dppm.Error}"/>
+        <TextBlock x:Name="DppmSample" Visibility="Collapsed"/>
       </StackPanel>
     </Border>
   </Grid>
 
-  <Border Grid.Row="3" Style="{StaticResource Card}" Padding="10,8">
+  <Border Grid.Row="3" Style="{StaticResource Card}">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -83,54 +218,98 @@
         <RowDefinition Height="*"/>
         <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <Grid Margin="0,0,0,5">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
-          <TextBlock Text="批次记录" Style="{StaticResource Text.Section}"/>
-          <TextBlock x:Name="DppmFile" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal">
+      <DockPanel Margin="0,0,0,8">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
           <Button x:Name="DppmLoad" Content="加载批次记录" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
           <Button x:Name="DppmSave" Content="保存批次记录" Style="{StaticResource Button.Primary}"/>
         </StackPanel>
-      </Grid>
-      <DockPanel Grid.Row="1" Margin="0,0,0,6">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-          <Button x:Name="DppmRemoveRow" Content="删除选中" Style="{StaticResource Button.Base}" IsEnabled="False"/>
-        </StackPanel>
-        <StackPanel Orientation="Horizontal">
-          <TextBlock Text="全表置信水平 (%)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
-          <TextBox x:Name="DppmBatchConfidence" Style="{StaticResource TextBox.Base}" Width="74" Text="95" Margin="8,0,10,0"
-                   AutomationProperties.Name="全表置信水平 (%)" ToolTip="按 Enter 或离开字段后重算；支持 0.0001%–99.9999%。"/>
-          <TextBlock Text="双击或按 F2 编辑；派生列只读。" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="批次管理" Style="{StaticResource Text.H2}" VerticalAlignment="Center"/>
+          <Border Style="{StaticResource Badge.Pill}" Background="{DynamicResource Brush.AccentSoft}" Margin="8,0,0,0">
+            <TextBlock x:Name="DppmRecordCount" Style="{StaticResource Text.Body}" FontSize="11" FontWeight="Medium"
+                       Text="{Binding Items.Count, ElementName=DppmGrid, StringFormat={}{0} 条, FallbackValue=0 条}"/>
+          </Border>
+          <TextBlock x:Name="DppmFile" Visibility="Collapsed"/>
         </StackPanel>
       </DockPanel>
-      <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1">
-        <DataGrid x:Name="DppmGrid" Style="{StaticResource DataGrid.Base}" IsReadOnly="False" CanUserSortColumns="False"
-                  RowStyle="{StaticResource Dppm.Row}" RowHeight="30" ColumnHeaderHeight="30" EnableRowVirtualization="True" EnableColumnVirtualization="True"
-                  ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling">
-          <DataGrid.Columns>
-            <DataGridTextColumn Header="日期" Width="96" Binding="{Binding Date, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="批次号" Width="70" Binding="{Binding Lot, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="产品 / 料号" Width="*" MinWidth="84" Binding="{Binding Product, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="检验总数" Width="92" Binding="{Binding Total, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="不良数" Width="71" Binding="{Binding Defective, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="不良率" Width="78" IsReadOnly="True" Binding="{Binding Rate, StringFormat={}{0:0.########%}}" ElementStyle="{StaticResource Dppm.Number}"/>
-            <DataGridTextColumn Header="DPPM" Width="78" IsReadOnly="True" Binding="{Binding DppmDisplay}" ElementStyle="{StaticResource Dppm.Number}"/>
-            <DataGridTextColumn Header="单侧上限" Width="84" IsReadOnly="True" Binding="{Binding UpperOne, StringFormat={}{0:G8}}" ElementStyle="{StaticResource Dppm.Number}"/>
-            <DataGridTextColumn Header="目标 DPPM" Width="84" Binding="{Binding Target, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-            <DataGridTextColumn Header="点估计判定" Width="84" IsReadOnly="True" Binding="{Binding PointVerdict}" ElementStyle="{StaticResource DataGrid.Center}"/>
-          </DataGrid.Columns>
-        </DataGrid>
+      <DockPanel Grid.Row="1" Margin="0,0,0,8">
+        <Button x:Name="DppmRemoveRow" DockPanel.Dock="Right" Content="删除选中" Style="{StaticResource Button.Danger}" IsEnabled="False"/>
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="全表置信水平 (%)" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+          <TextBox x:Name="DppmBatchConfidence" Style="{StaticResource TextBox.Base}" Width="76" Text="95" Margin="8,0,0,0"
+                   AutomationProperties.Name="全表置信水平 (%)" ToolTip="按 Enter 或离开字段后重算；支持 0.0001%–99.9999%。"/>
+        </StackPanel>
+      </DockPanel>
+      <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1" CornerRadius="5">
+        <Grid>
+          <DataGrid x:Name="DppmGrid" Style="{StaticResource DataGrid.Base}" IsReadOnly="False" CanUserSortColumns="False"
+                    RowStyle="{StaticResource Dppm.Row}" RowHeight="32" ColumnHeaderHeight="32" EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                    ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="日期" Width="94" Binding="{Binding Date, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="批次号" Width="72" Binding="{Binding Lot, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="产品 / 料号" Width="*" MinWidth="84" Binding="{Binding Product, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="检验总数" Width="91" Binding="{Binding Total, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="不良数" Width="67" Binding="{Binding Defective, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="不良率" Width="76" IsReadOnly="True" Binding="{Binding Rate, StringFormat={}{0:0.########%}}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="DPPM" Width="76" IsReadOnly="True" Binding="{Binding DppmDisplay}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="单侧上限" Width="82" IsReadOnly="True" Binding="{Binding UpperOne, StringFormat={}{0:G8}}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="目标 DPPM" Width="84" Binding="{Binding Target, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
+              <DataGridTextColumn Header="点估计判定" Width="80" MinWidth="72" IsReadOnly="True" Binding="{Binding PointVerdict}" ElementStyle="{StaticResource DataGrid.Center}"/>
+              <!-- Keep the data-column collection order while displaying the selection column first. -->
+              <DataGridTemplateColumn DisplayIndex="0" Width="34" IsReadOnly="True" CanUserResize="False" CanUserReorder="False">
+                <DataGridTemplateColumn.Header>
+                  <CheckBox x:Name="DppmSelectAll" Style="{StaticResource CheckBox.Grid}" IsEnabled="{Binding HasItems, ElementName=DppmGrid}"
+                            ToolTip="全选批次" AutomationProperties.Name="全选批次"/>
+                </DataGridTemplateColumn.Header>
+                <DataGridTemplateColumn.HeaderStyle>
+                  <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DataGrid.ColumnHeader}">
+                    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                    <Setter Property="Padding" Value="0"/>
+                  </Style>
+                </DataGridTemplateColumn.HeaderStyle>
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <CheckBox Style="{StaticResource CheckBox.Grid}" IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, FallbackValue=False}"
+                              ToolTip="选择此批次" AutomationProperties.Name="选择此批次"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTemplateColumn Header="操作" Width="94" IsReadOnly="True" CanUserResize="False">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <Button x:Name="DppmRowEdit" Content="编辑" Tag="{Binding}" Style="{StaticResource Button.Compact}" Height="24" Margin="0,0,4,0"
+                              ToolTip="编辑此批次" AutomationProperties.Name="编辑此批次"/>
+                      <Button x:Name="DppmRowDelete" Content="删除" Tag="{Binding}" Style="{StaticResource Button.Compact}" Height="24"
+                              Foreground="{DynamicResource Brush.Red}" ToolTip="删除此批次" AutomationProperties.Name="删除此批次"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+            </DataGrid.Columns>
+          </DataGrid>
+          <TextBlock Text="暂无批次记录" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Margin="0,32,0,0">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding HasItems, ElementName=DppmGrid}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+        </Grid>
       </Border>
-      <StackPanel Grid.Row="3" Margin="0,6,0,0">
-        <TextBlock x:Name="DppmSummary" Style="{StaticResource Text.Body}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmRecordMessage" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DppmFileMessage" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
-        <TextBlock Text="保存为 .xlsx 静态值，不含公式；在 Excel 改动输入后，重新加载即可重算。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
+      <StackPanel Grid.Row="3" Margin="0,8,0,0">
+        <Border Style="{StaticResource Dppm.MetricTile}">
+          <TextBlock x:Name="DppmSummary" Text="累计汇总：—" Style="{StaticResource Text.Body}" FontWeight="Medium" TextWrapping="Wrap"/>
+        </Border>
+        <TextBlock x:Name="DppmRecordMessage" Style="{StaticResource Dppm.Status}"/>
+        <TextBlock x:Name="DppmFileMessage" Style="{StaticResource Dppm.Status}"/>
+        <TextBlock Text="保存为 .xlsx 静态值，不含公式；在 Excel 改动输入后，重新加载即可重算。"
+                   Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
       </StackPanel>
     </Grid>
   </Border>
