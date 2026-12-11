@@ -47,7 +47,7 @@ function Read-WbSessionHeader($Path) {
     & $readHead $Path
 }
 function Read-WbSession($Path) { $script:fullReads[$Path] = 1 + [int]$script:fullReads[$Path]; & $readFull $Path }
-$idle = Invoke-WbSyncScan -Roots @($root, (Join-Path $run 'missing-root')) -State $state -Now $now -Cache @{} -SkipIdleLocalScan
+$idle = Invoke-WbSyncScan -Roots @($root, (Join-Path $run 'missing-root')) -State $state -Now $now -Cache @{}
 Assert-True ($idle.Scanned -eq 0 -and -not $idle.Ok -and $headReads.Count -eq 0 -and $fullReads.Count -eq 0) 'idle local scan enumerated data or hid root failure'
 $task = New-WbTask -Title 'fixture' -Kind 'NandEta' -AutoSync $true -Binding @{
     die='85'; script=$planPath; planPath=$planPath; planHash=$plan.Sha256; etaKind='provisional'; unknownStages=@()
@@ -197,15 +197,21 @@ $script:ReminderTimer = New-TestTimer; $script:ReminderRetryAt = $null; $script:
 $originalGetWbLogRoots = ${function:Get-WbLogRoots}
 function Initialize-Notifications { }
 function Get-WbLogRoots($State) { @() }
-$startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -gt 4000 -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
+$startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
 if (-not $startupReminder) { throw 'startup reminder callback not found' }
 $startupText = $startupReminder.Extent.Text
 & ([scriptblock]::Create($startupText.Substring(1, $startupText.Length - 2)))
 Set-Item Function:\Get-WbLogRoots $originalGetWbLogRoots
 $reminderKey = [string]$dueTask.id + '|' + [string]$dueTask.due
 Assert-True (-not $state.shown.ContainsKey($reminderKey) -and $script:notifications.Count -eq $notificationCount -and $script:ReminderTimer.Enabled -and $script:ReminderTimer.Interval.TotalSeconds -ge 1.8 -and $script:ReminderRetryAt -gt [datetimeoffset]::Now) 'startup reminder save failure must roll back, suppress dispatch, and retain its two-second retry'
-$reminderTick = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.StartLineNumber -lt 4030 -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true)
-if (-not $reminderTick) { throw 'dispatcher reminder tick callback not found' }
+$reminderTickBindings = @($ast.FindAll({
+    param($n)
+    $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $n.Expression.Extent.Text -eq '$script:ReminderTimer' -and $n.Member.Value -eq 'Add_Tick'
+}, $true))
+if ($reminderTickBindings.Count -ne 1) { throw 'expected exactly one dispatcher reminder tick binding' }
+$reminderTick = $reminderTickBindings[0].Arguments[0]
+if ($reminderTick -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { throw 'dispatcher reminder tick callback not found' }
 $tickText = $reminderTick.Extent.Text
 $tickCallback = [scriptblock]::Create($tickText.Substring(1, $tickText.Length - 2))
 $script:ReminderRetryAt = [datetimeoffset]::Now.AddMilliseconds(-1)

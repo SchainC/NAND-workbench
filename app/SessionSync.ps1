@@ -138,7 +138,6 @@ function Test-WbContinuationCandidate {
         $trialSegments += @{ Session = $Session; Relation = 'Continue'; Plan = $candidatePlan }
         $timing = Get-WbTiming -Plan $candidatePlan -Segments $trialSegments -Now $Now.LocalDateTime -ExternalWaitMinutes (Get-WbBindingExternalWaitMinutes $binding)
         Remove-WbSyncTimingText $timing
-        Remove-WbSyncTimingText $timing
     }
     catch { $result.Reason = '候选 session 试算失败：' + $_.Exception.Message; return $result }
 
@@ -158,8 +157,7 @@ function Invoke-WbSyncScan {
         [string[]]$Roots,
         [Parameter(Mandatory)]$State,
         [Parameter(Mandatory)][datetimeoffset]$Now,
-        [Parameter(Mandatory)][hashtable]$Cache,
-        [switch]$SkipIdleLocalScan
+        [Parameter(Mandatory)][hashtable]$Cache
     )
     $res = @{
         Ok = $true; Message = $null; CheckedAt = $Now.ToString('o')
@@ -270,7 +268,7 @@ function Invoke-WbSyncScan {
         Add-WbCandidate ([string]$task['id']) $pendingPath $key
     }
 
-    $changed = @{}; $retry = @{}; $planCache = @{}; $parsed = @{}; $candidateCoverageComplete = $enumerationComplete
+    $changed = @{}; $retry = @{}; $planCache = @{}; $candidateCoverageComplete = $enumerationComplete
     foreach ($f in $files) {
         $key = Get-WbPathKey $f
         if ($boundPaths.ContainsKey($key)) {
@@ -313,6 +311,9 @@ function Invoke-WbSyncScan {
     }
 
     foreach ($task in $activeTasks) {
+        # session 全文只在本待办内复用：每项待办开始时换一张新表，上一项的正文即可回收，
+        # 避免整轮扫描期间所有绑定 session 的正文同时驻留内存（代价是跨待办共享的同一路径会重读一次）。
+        $parsed = @{}
         # 跳过本待办的重算时，不确认其绑定文件的新签名（同一路径可能被多项待办共享）。
         $taskChanged = @()
         foreach ($seg in @($task['binding']['segments'])) {
@@ -493,7 +494,7 @@ function Invoke-WbSyncScan {
         $b['externalWaitSeconds'] = [double]$timing.ExternalWaitSeconds
         if (@($res.Updated) -notcontains $taskId) { $res.Updated += $taskId }
     }
-    $parsed.Clear()
+    $parsed = $null
     foreach ($key in $changed.Keys) {
         if ($retry[$key] -eq 0) { $analyzed[$key] = $changed[$key] }
         else { [void]$analyzed.Remove($key) }
@@ -503,4 +504,93 @@ function Invoke-WbSyncScan {
     $Cache['analyzed'] = $analyzed
     $Cache['headers'] = $headers
     return $res
+}
+
+# 签名缓存落盘：只保存可按文件签名失效的轻量元数据（已分析签名、session 头信息），绝不写入 session 正文。
+# 恢复后是否命中仍由 Invoke-WbSyncScan 的 rootsDomain / bindingDomain 与逐文件签名比对决定，
+# 因此磁盘上的旧缓存不会让扫描跳过任何应当重算的 session。
+function Save-WbSyncCache {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        $Cache,
+        [string]$Scope = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Dir) -or $Cache -isnot [System.Collections.IDictionary]) { return $false }
+    $analyzed = $Cache['analyzed']; $headers = $Cache['headers']
+    $hasAnalyzed = ($analyzed -is [System.Collections.IDictionary])
+    $hasHeaders = ($headers -is [System.Collections.IDictionary])
+    if (-not $hasAnalyzed -and -not $hasHeaders) { return $false }
+    $data = [ordered]@{
+        version       = 1
+        scope         = [string]$Scope
+        rootsDomain   = [string]$Cache['rootsDomain']
+        bindingDomain = [string]$Cache['bindingDomain']
+        analyzed      = [ordered]@{}
+        headers       = [ordered]@{}
+    }
+    if ($hasAnalyzed) {
+        foreach ($key in @($analyzed.Keys)) { $data['analyzed'][[string]$key] = [string]$analyzed[$key] }
+    }
+    if ($hasHeaders) {
+        foreach ($key in @($headers.Keys)) {
+            $entry = $headers[$key]
+            if ($null -eq $entry) { continue }
+            $isDict = ($entry -is [System.Collections.IDictionary])
+            $first = $(if ($isDict) { $entry['FirstEventTime'] } else { $entry.FirstEventTime })
+            $firstText = ''
+            if ($first -is [datetime]) { $firstText = ([datetime]$first).ToString('o', [System.Globalization.CultureInfo]::InvariantCulture) }
+            elseif ($null -ne $first) { $firstText = [string]$first }
+            $item = [ordered]@{
+                Signature      = [string]$(if ($isDict) { $entry['Signature'] } else { $entry.Signature })
+                Die            = [string]$(if ($isDict) { $entry['Die'] } else { $entry.Die })
+                Leaf           = [string]$(if ($isDict) { $entry['Leaf'] } else { $entry.Leaf })
+                FirstEventTime = $firstText
+            }
+            $data['headers'][[string]$key] = $item
+        }
+    }
+    $json = ConvertTo-Json -InputObject $data -Depth 6 -Compress
+    [void][System.IO.Directory]::CreateDirectory($Dir)
+    $target = Join-Path $Dir 'sync-cache.json'
+    $tmp = $target + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $target -Force
+    return $true
+}
+
+function Load-WbSyncCache {
+    param([Parameter(Mandatory)][string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }
+    $target = Join-Path $Dir 'sync-cache.json'
+    if (-not [System.IO.File]::Exists($target)) { return $null }
+    $raw = [System.IO.File]::ReadAllText($target, [System.Text.Encoding]::UTF8)
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+    $data = $raw | ConvertFrom-Json
+    if ($null -eq $data) { return $null }
+    $version = 0
+    try { $version = [int]$data.version } catch { $version = 0 }
+    if ($version -ne 1) { return $null }
+    $analyzed = @{}
+    if ($null -ne $data.analyzed) {
+        foreach ($p in $data.analyzed.PSObject.Properties) { $analyzed[[string]$p.Name] = [string]$p.Value }
+    }
+    $headers = @{}
+    if ($null -ne $data.headers) {
+        foreach ($p in $data.headers.PSObject.Properties) {
+            $item = $p.Value
+            if ($null -eq $item) { continue }
+            # ConvertFrom-Json 可能已把 ISO 时间串转成 [datetime]，两种形态都要还原成 [datetime]。
+            $first = $null
+            $value = $item.FirstEventTime
+            if ($value -is [datetime]) { $first = [datetime]$value }
+            elseif (-not [string]::IsNullOrWhiteSpace([string]$value)) {
+                try { $first = [datetime]::Parse([string]$value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind) } catch { $first = $null }
+            }
+            $headers[[string]$p.Name] = @{ Signature = [string]$item.Signature; Die = [string]$item.Die; Leaf = [string]$item.Leaf; FirstEventTime = $first }
+        }
+    }
+    return @{
+        Scope = [string]$data.scope
+        Cache = @{ rootsDomain = [string]$data.rootsDomain; bindingDomain = [string]$data.bindingDomain; analyzed = $analyzed; headers = $headers }
+    }
 }

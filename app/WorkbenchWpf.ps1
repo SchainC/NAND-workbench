@@ -57,7 +57,7 @@ $script:Nand = @{
     UpdatingList = $false; Generation = 0; Jobs = @(); Pool = $null; Busy = $false; SelectedChain = $null
     ManualJson = $false; ScanJob = $null; ScanGen = 0
 }
-$script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; Generation = 0; Round = $null; Busy = $false }
+$script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; CacheLoaded = $false; Generation = 0; Round = $null; Busy = $false }
 $script:Ui = @{}
 $script:UiDirty = @{ Overview = $false; Todo = $false; Settings = $false; Status = $false }
 $script:LastSyncSaveUtc = [datetimeoffset]::MinValue
@@ -2593,22 +2593,6 @@ function Complete-NandRecalcIfReady {
     Send-NandResultNotifications $results
     Update-StatusBar
 }
-function Invoke-NandRecalcSync {
-    Ensure-PageLoaded 'Nand'
-    $snap = Get-NandInputSnapshot
-    $nowIso = [datetime]::Now.ToString('o')
-    $results = @()
-    $block = [scriptblock]::Create($script:NandChainCode)
-    foreach ($chainId in @($snap.Groups.Keys)) {
-        $segs = @($snap.Groups[$chainId])
-        try {
-            $r = & $block $script:AppDir $chainId $segs $snap.Json $script:Nand.Estimates $snap.External $nowIso $snap.PlanRoot $snap.ManualJson
-            $results += $r
-        } catch { $results += @{ ChainId = $chainId; Timing = $null; Error = $_.Exception.Message; MainPlan = $null } }
-    }
-    Apply-NandResults $results ([string]$script:Nand.SelectedChain)
-}
-
 function Show-BoundTodo($Task) {
     Show-Page 'Todo'
     Set-TodoFilter 'All'
@@ -3350,7 +3334,7 @@ function Initialize-Settings {
 }
 
 $script:SyncCode = @'
-param($roots, $stateDir, $stateJson, $cache, $appDir, $nowIso, $sourceFingerprint, $skipIdle)
+param($roots, $stateDir, $stateJson, $cache, $appDir, $nowIso, $sourceFingerprint)
 $ErrorActionPreference = 'Stop'
 foreach ($m in 'NandParser', 'NandTiming', 'TaskStore', 'SessionSync', 'SessionRemote') { . (Join-Path $appDir ($m + '.ps1')) }
 $state = ConvertTo-WbHashtable (ConvertFrom-Json -InputObject $stateJson)
@@ -3358,7 +3342,7 @@ $now = [datetimeoffset]::Parse($nowIso)
 $roots = @($roots | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
 $root = $(if ($roots.Count -gt 0) { [string]$roots[0] } else { '' })
 $remote = Invoke-WbRemoteMirror -Root $root -State $state -Now $now
-$res = Invoke-WbSyncScan -Roots $roots -State $state -Now $now -Cache $cache -SkipIdleLocalScan:$skipIdle
+$res = Invoke-WbSyncScan -Roots $roots -State $state -Now $now -Cache $cache
 $res.SourceResults = @($remote.SourceResults)
 $res.SourceFingerprint = $sourceFingerprint
 $res.Notes = @($remote.Notes) + @($res.Notes)
@@ -3435,6 +3419,18 @@ function Start-SyncScan([bool]$Manual) {
     $rs = $null; $ps = $null; $async = $null
     try {
         Ensure-ModuleLoaded @('SessionSync')
+        # 进程内只尝试一次：重启后复用磁盘上的签名缓存，避免对所有绑定 session 重新全文读取。
+        # 命中与否仍由下方范围比对与扫描内的 rootsDomain / bindingDomain 校验决定。
+        if (-not $script:Sync.CacheLoaded) {
+            $script:Sync.CacheLoaded = $true
+            try {
+                $persisted = Load-WbSyncCache -Dir $script:StateDir
+                if ($null -ne $persisted -and $null -eq $script:Sync.CacheScope -and @($script:Sync.Cache.Keys).Count -eq 0) {
+                    $script:Sync.Cache = $persisted.Cache
+                    $script:Sync.CacheScope = $persisted.Scope
+                }
+            } catch { Write-AppLog ('读取签名缓存失败：' + $_.Exception.Message) }
+        }
         $fingerprint = Get-WbSyncFingerprint
         $scope = ConvertTo-Json -InputObject @((Get-WbPathKey $script:StateDir), $roots) -Depth 3 -Compress
         if ($script:Sync.CacheScope -cne $scope) { Reset-SyncCache; $script:Sync.CacheScope = $scope }
@@ -3446,7 +3442,7 @@ function Start-SyncScan([bool]$Manual) {
         $rs.Open()
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
-        [void]$ps.AddScript($script:SyncCode).AddArgument([string[]]$roots).AddArgument($script:StateDir).AddArgument($stateJson).AddArgument($cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument($fingerprint).AddArgument((-not $Manual))
+        [void]$ps.AddScript($script:SyncCode).AddArgument([string[]]$roots).AddArgument($script:StateDir).AddArgument($stateJson).AddArgument($cache).AddArgument($script:AppDir).AddArgument([datetimeoffset]::Now.ToString('o')).AddArgument($fingerprint)
         $async = $ps.BeginInvoke()
         $script:Sync.Async = $async; $script:Sync.Ps = $ps; $script:Sync.Rs = $rs; $script:Sync.Busy = $true
         $script:Sync.Round = @{ Fingerprint = $fingerprint; Generation = $script:Sync.Generation }
@@ -3626,6 +3622,9 @@ function Complete-SyncScan {
         if (-not $script:Sync.SaveFailed) {
             # 保存前输入域是本轮实际分析的门槛；不把应用结果后的绑定当成已分析。
             if ($null -ne $res.UpdatedCache) { $script:Sync.Cache = $res.UpdatedCache }
+            # 签名缓存随状态目录落盘，重启后不必对所有绑定 session 重新全文读取。
+            try { [void](Save-WbSyncCache -Dir $script:StateDir -Cache $script:Sync.Cache -Scope ([string]$script:Sync.CacheScope)) }
+            catch { Write-AppLog ('保存签名缓存失败：' + $_.Exception.Message) }
             foreach ($item in $dispatch) {
                 $completed = $item.Event
                 Publish-NandCompletionNotification ([string]$completed.TaskId) ([string]$completed.Title) ([string]$completed.Status) ([string]$completed.LastEventTime)
