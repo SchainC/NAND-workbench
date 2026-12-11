@@ -243,6 +243,12 @@
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderBrush" Value="Transparent"/>
   </Style>
+  <Style x:Key="Button.Compact" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
+    <Setter Property="Height" Value="26"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Padding" Value="7,0"/>
+    <Setter Property="FontSize" Value="11.5"/>
+  </Style>
   <Style x:Key="Button.SidebarToggle" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Ghost}">
     <!-- WPF shows FocusVisualStyle for keyboard navigation, not for a mouse click. -->
     <Setter Property="FocusVisualStyle">
@@ -768,6 +774,52 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+
+  <Style x:Key="CheckBox.Grid" TargetType="{x:Type CheckBox}" BasedOn="{StaticResource CheckBox.Base}">
+    <Setter Property="Width" Value="26"/>
+    <Setter Property="Height" Value="26"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type CheckBox}">
+          <Grid Background="Transparent" SnapsToDevicePixels="True">
+            <Border x:Name="Box" Width="15" Height="15" CornerRadius="3" BorderThickness="1"
+                    Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.TextMuted}"/>
+            <Border x:Name="FocusRing" Width="21" Height="21" CornerRadius="4" BorderThickness="1"
+                    BorderBrush="{DynamicResource Brush.Accent}" Visibility="Collapsed"/>
+            <Path x:Name="Check" Data="M 0,4 L 3,7 L 8,1" StrokeThickness="1.6"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  Stroke="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            <Border x:Name="Dash" Width="7" Height="2" CornerRadius="1" Visibility="Collapsed"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Brush.OnAccent}"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="{x:Null}">
+              <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Dash" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.5"/>
+              <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
 
   <!-- ============================ 表格 ============================ -->
