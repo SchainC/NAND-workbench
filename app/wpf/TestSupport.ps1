@@ -200,9 +200,25 @@ function Run-DppmSmoke {
     $initiallyDisabled = -not $u.DppmAddToBatch.IsEnabled
     $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '95'
     $checks.SamplingIndependent = $u.DppmSample.Text -match '5[,\.]?992' -and -not $u.DppmEstimate.Text -and $u.DppmBatchError.Text -match '检验总数' -and -not $u.DppmAddToBatch.IsEnabled
+    $presetChecks = $true
+    foreach ($preset in @(60, 90, 95, 99)) {
+        $presetButton = $u[('DppmConfidencePreset' + $preset)]
+        if ($presetButton) {
+            Invoke-FtClick $presetButton
+            $presetChecks = $presetChecks -and $u.DppmConfidence.Text -ceq [string]$preset -and $u.DppmSample.Text -match '件'
+        }
+    }
+    $checks.ConfidencePresets = $presetChecks
+    $u.DppmConfidence.Text = '95'
     Invoke-FtClick $u.DppmExample
     $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.16914' -and $u.DppmIntervals.Text -match '139\.58253–181\.62969.+167\.30966' -and
         $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
+    if ($u.DppmRateValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -match '0\.0159' }
+    if ($u.DppmValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmValue.Text -match '159\.16914' }
+    if ($u.DppmUpperValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmUpperValue.Text -match '167\.30966' }
+    if ($u.DppmVerdictValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -match '有把握达标' }
+    if ($u.DppmSampleCountValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmSampleCountValue.Text -match '1[,\.]?833' }
+    $checks.SampleMatches = $checks.SampleMatches -and $checks.ConfidencePresets
     $u.DppmDefective.Text = '48.5'
     $checks.InvalidClears = -not $u.DppmEstimate.Text -and -not $u.DppmIntervals.Text -and -not $u.DppmVerdicts.Text -and
         $u.DppmBatchError.Text -match '整数' -and $u.DppmSample.Text -match '1[,\.]?833'
@@ -231,6 +247,29 @@ function Run-DppmSmoke {
     $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $d.Rows.Count -eq 2 -and $d.Summary.Total -eq 40000 -and
         $d.Summary.Defective -eq 18 -and $d.Summary.Dppm -eq 450 -and $d.Summary.PassRate -eq 1 -and
         $u.DppmConfidence.Text -eq '60' -and $null -eq $u.PageDppm.Children[0].FindName('DppmAddRow')
+    Set-DppmSelectedRows $true
+    $checks.RowSelection = @($d.Rows | Where-Object { $_.Selected }).Count -eq 2 -and (-not $u.DppmSelectAll -or [bool]$u.DppmSelectAll.IsChecked)
+    Set-DppmSelectedRows $false
+    $checks.RowSelection = $checks.RowSelection -and @($d.Rows | Where-Object { $_.Selected }).Count -eq 0
+    $grid = $u.DppmGrid
+    Begin-DppmRowEdit $row
+    $checks.RowEditEntry = [object]::ReferenceEquals($grid.CurrentCell.Item, $row)
+    [void](Complete-DppmEdit)
+    $checks.KeyboardEditSuppressed = Test-DppmEditKey ([System.Windows.Input.Key]::F2)
+    $grid.ScrollIntoView($row, $grid.Columns[0]); $script:Window.UpdateLayout(); Pump-Ui
+    $firstText = $grid.Columns[0].GetCellContent($row)
+    $cell = $firstText
+    while ($cell -and -not ($cell -is [System.Windows.Controls.DataGridCell])) { $cell = [System.Windows.Media.VisualTreeHelper]::GetParent($cell) }
+    $checks.DoubleClickCellEditing = if ($cell -is [System.Windows.Controls.DataGridCell]) {
+        (Begin-DppmCellEdit $cell) -and [object]::ReferenceEquals($grid.CurrentCell.Item, $row)
+    } else { $null }
+    [void](Complete-DppmEdit)
+    Invoke-DppmRowAction 'DppmRowDelete' $second
+    $checks.RowDeleteEntry = $d.Rows.Count -eq 1 -and -not ($d.Rows -contains $second)
+    $d.Rows.Insert(1, $second)
+    Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
+    if ($u.DppmRecordCount) { $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $u.DppmRecordCount.Text -eq '2' }
+    $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $checks.RowSelection -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
     $before = $row.UpperOne
     $u.DppmBatchConfidence.Text = '90'; Update-DppmRecordConfidence
     $grid = $u.DppmGrid
@@ -254,6 +293,8 @@ function Run-DppmSmoke {
         $null -ne $firstContainer -and $null -eq $grid.ItemContainerGenerator.ContainerFromIndex(61)
     for ($i = $d.Rows.Count - 1; $i -ge 2; $i--) { $d.Rows.RemoveAt($i) }
     Update-DppmSummary
+    Update-DppmDisplayedMetrics; Update-DppmSelectionState
+    $checks.BatchMatches = $checks.BatchMatches -and $checks.KeyboardEditSuppressed -and $checks.RowDeleteEntry -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
 }
 
 function Run-DppmWorkbookUiTest {
@@ -336,7 +377,8 @@ function Run-DppmWorkbookUiTest {
         $dialog.Path = Join-Path $script:StateDir '另存的 批次.xlsx'
         Invoke-FtClick $u.DppmSave
         $checks.ImportSaveAs = $d.Path -ceq $dialog.Path -and -not $d.Dirty -and (Read-DppmWorkbook -Path $dialog.Path).IsOwned
-        $u.DppmGrid.SelectedItem = $d.Rows[0]
+        $d.Rows[0].Selected = $true
+        Update-DppmSelectionState
         Invoke-FtClick $u.DppmRemoveRow
         $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 30000 -and $d.Dirty
         $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
