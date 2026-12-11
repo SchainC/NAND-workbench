@@ -113,16 +113,18 @@ Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pending
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WindowReadyForRefresh','Request-BackgroundUiRefresh','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
 foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
 $syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
 . ([scriptblock]::Create($syncAssignment.Extent.Text))
 $script:AppDir = $app; $script:StateDir = Join-Path $run 'state'; $script:State = $state
-$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{ PageOverview = @{Visibility='Visible'}; PageSettings = @{Visibility='Visible'} }; $script:PagesLoaded = @{Todo=$true}
+$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{}; $script:PagesLoaded = @{Todo=$true}
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; Status=$false }; $script:CurrentPage = 'Overview'
 $script:Window = @{ IsVisible=$false; WindowState='Minimized' }; $script:ContentRendered = $true
 $script:redraws = 0; $script:failSave = $true; $script:saves = 0; $script:notifications = @()
 function Ensure-ModuleLoaded($Names) { }
 function Update-StatusBar { }
+function Update-NavBadge { }
 function Update-Overview { $script:redraws++ }
 function Update-Todo { $script:redraws++ }
 function Update-Settings { $script:redraws++ }
@@ -165,11 +167,13 @@ Assert-True ($script:Sync.Cache.Count -gt 0 -and -not $script:Sync.SaveFailed) '
 $afterFirstAcceptedSave = $script:saves
 Start-SyncScan $false; Finish-TestScan
 Assert-True ($script:saves -eq $afterFirstAcceptedSave) 'an unchanged scan rewrote state.json'
-Assert-True ($script:redraws -eq 0 -and $script:BackgroundUiDirty) 'hidden/minimized sync redrew pages'
+Assert-True ($script:redraws -eq 0 -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings) 'hidden/minimized sync redrew pages instead of queuing refresh'
 $script:Window.IsVisible=$true; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
-Assert-True ($script:redraws -eq 3 -and -not $script:BackgroundUiDirty -and $script:UiTimer.Enabled) 'window restore did not flush dirty pages'
+Assert-True ($script:redraws -eq 1 -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings -and $script:UiTimer.Enabled) 'window restore did not flush the active page and preserve deferred pages'
+$script:CurrentPage='Todo'; Invoke-WbFlushUiDirty
+Assert-True ($script:redraws -eq 2 -and -not $script:UiDirty.Todo -and $script:UiDirty.Settings) 'page activation did not flush queued todo refresh'
 $script:Window.WindowState='Minimized'; Update-VisibleUiTimer
-Assert-True (-not $script:UiTimer.Enabled -and $script:BackgroundUiDirty) 'minimize left the UI timer running'
+Assert-True (-not $script:UiTimer.Enabled) 'minimize left the UI timer running'
 
 # Completion dispatch is transactional: failed saves do not notify or retain the dedupe key;
 # a successful retry writes it before dispatch, and restoring that file suppresses duplicates.

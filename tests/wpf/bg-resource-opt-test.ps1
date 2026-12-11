@@ -77,7 +77,7 @@ try {
     $wpfPath = Join-Path $Repo 'app\WorkbenchWpf.ps1'
     $tokens = $null; $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($wpfPath, [ref]$tokens, [ref]$parseErrors)
-    foreach ($name in @('Test-WbUiVisible', 'Invoke-WbFlushUiDirty', 'Test-WindowReadyForRefresh', 'Request-BackgroundUiRefresh', 'Get-WbSourceStatusSignature', 'Test-SyncSourceStatusChanged', 'Set-SyncFailure', 'Save-CurrentState', 'Remove-SyncResources', 'Clear-SyncJob', 'Complete-SyncScan')) {
+    foreach ($name in @('Test-WbUiVisible', 'Request-WbUiRefresh', 'Request-TaskUiRefresh', 'Invoke-WbFlushUiDirty', 'Get-WbSourceStatusSignature', 'Test-SyncSourceStatusChanged', 'Set-SyncFailure', 'Save-CurrentState', 'Remove-SyncResources', 'Clear-SyncJob', 'Complete-SyncScan')) {
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "Missing WPF function $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -88,6 +88,7 @@ try {
     $script:CurrentPage = 'Overview'
     $script:draws = 0
     function Update-StatusBar { $script:draws++ }
+    function Update-NavBadge { }
     function Update-Overview { $script:draws++ }
     function Update-Todo { $script:draws++ }
     function Update-Settings { $script:draws++ }
@@ -109,15 +110,13 @@ try {
     $script:State = New-WbState
     $script:NandOverdueIds = ''
     $script:LastRefresh = [datetime]::Now
-    $script:BackgroundUiDirty = $false
     $script:Window.Hide()
     $beforeDraws = $script:draws
     & $tickCallback
-    Assert-True ($script:draws -eq $beforeDraws -and $script:BackgroundUiDirty) 'Hidden UI timer defers refresh without redrawing'
+    Assert-True ($script:draws -eq $beforeDraws -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Status) 'Hidden UI timer queues refresh without redrawing'
     $script:Window.Show()
-    $script:UiDirty.Status = $true
     Invoke-WbFlushUiDirty
-    Assert-True (-not $script:UiDirty.Status -and $script:draws -eq ($beforeDraws + 1)) 'Visible window flushes timer dirtiness'
+    Assert-True (-not $script:UiDirty.Status -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:draws -eq ($beforeDraws + 2)) 'Visible window flushes status and active-page dirtiness'
     $script:Window.Close()
     Invoke-WbFlushUiDirty
     Assert-True (-not (Test-WbUiVisible)) 'Closed window is handled without error'
