@@ -146,8 +146,12 @@
                     </Border>
                   </Grid>
                 </RadioButton>
+                <RadioButton x:Name="NavDppm" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Dppm"
+                             ToolTip="DPPM 计算 (Ctrl+5)" AutomationProperties.Name="DPPM 计算">
+                  <TextBlock x:Name="NavTextDppm" Text="DPPM 计算" FontSize="12.5"/>
+                </RadioButton>
                 <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings"
-                             ToolTip="设置 (Ctrl+5)" AutomationProperties.Name="设置">
+                             ToolTip="设置 (Ctrl+6)" AutomationProperties.Name="设置">
                   <TextBlock x:Name="NavTextSettings" Text="设置" FontSize="12.5"/>
                 </RadioButton>
               </StackPanel>
@@ -183,7 +187,7 @@
             </Grid>
           </Border>
 
-          <!-- 五个页面 -->
+          <!-- 六个页面 -->
           <Grid Grid.Row="1">
 
             <!-- ==================== 总览 ==================== -->
@@ -322,11 +326,12 @@
               </Grid>
             </Grid>
 
-            <!-- Nand / Bake / Todo / Settings 页面为空占位，内容由 Page*.xaml 懒加载注入 -->
+            <!-- 非总览页面为空占位，内容由 Page*.xaml 懒加载注入 -->
             <Grid x:Name="PageNand" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageBake" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageTodo" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageSettings" Visibility="Collapsed" Margin="16,12,16,12"/>
+            <Grid x:Name="PageDppm" Visibility="Collapsed" Margin="16,12,16,12"/>
           </Grid>
         </Grid>
       </Grid>

@@ -1,4 +1,4 @@
-﻿# WorkbenchWpf.ps1：个人工作台 WPF 五页入口（Windows PowerShell 5.1，STA）。
+﻿# WorkbenchWpf.ps1：个人工作台 WPF 六页入口（Windows PowerShell 5.1，STA）。
 # 复用 app 下既有 NandParser / NandTiming / TaskStore / BakeTiming / SessionSync。
 # 本脚本不修改任何日志或测试 JSON；状态读写复用 TaskStore 的 schema 1 合同。
 param(
@@ -8,7 +8,7 @@ param(
     [string]$ThemeRegressionDir = '',
     [string]$ScreenshotSize = '1060x680,1320x860',
     [string]$ScreenshotThemes = 'Light,Dark',
-    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Settings'
+    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Settings,Dppm'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -481,10 +481,10 @@ function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
         $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
         [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
     }
-    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings')) {
+    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm')) {
         if ($u[$tName]) { $u[$tName].Visibility = $vis }
     }
-    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings')) {
+    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm')) {
         if ($u[$nName]) { $u[$nName].HorizontalContentAlignment = $(if ($Collapsed) { 'Center' } else { 'Stretch' }) }
     }
     if ($u.NavTodoBadge) {
@@ -609,7 +609,10 @@ function Get-SelectedTodo {
 }
 
 function Show-Page([string]$Name) {
-    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings')) { return }
+    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm')) { return }
+    if ($script:CurrentPage -eq 'Dppm' -and $Name -ne 'Dppm') {
+        [void](Complete-DppmEdit); Update-DppmRecordConfidence
+    }
     Ensure-PageLoaded $Name
     $script:CurrentPage = $Name
     $script:Navigating = $true
@@ -619,7 +622,8 @@ function Show-Page([string]$Name) {
         $script:Ui.PageBake.Visibility = $(if ($Name -eq 'Bake') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageTodo.Visibility = $(if ($Name -eq 'Todo') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageSettings.Visibility = $(if ($Name -eq 'Settings') { 'Visible' } else { 'Collapsed' })
-        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('Todo', $script:Ui.NavTodo), @('Settings', $script:Ui.NavSettings))) {
+        $script:Ui.PageDppm.Visibility = $(if ($Name -eq 'Dppm') { 'Visible' } else { 'Collapsed' })
+        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('Todo', $script:Ui.NavTodo), @('Settings', $script:Ui.NavSettings), @('Dppm', $script:Ui.NavDppm))) {
             $pair[1].IsChecked = ($pair[0] -eq $Name)
         }
     } finally { $script:Navigating = $false }
@@ -1679,6 +1683,329 @@ function Set-EtaTaskManualDue($Task, $Due) {
     $b['provisionalEta'] = $null
     $b['unknownStages'] = @()
     $b['pending'] = $null
+}
+
+# ------------------------------ DPPM ------------------------------
+function ConvertFrom-DppmPercent([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { throw '请填写置信水平 (%)。' }
+    $percent = ConvertTo-DppmDecimal $Text '置信水平'
+    if ($percent -lt 0.0001d -or $percent -gt 99.9999d) { throw '置信水平须为 0.0001% 至 99.9999%。' }
+    return ($percent / 100d)
+}
+
+function Format-DppmDisplay([double]$Value, $Target, $ExactPoint = $null) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $text = $Value.ToString('G8', $culture)
+    if ($null -ne $Target -and $text -ceq ([double]$Target).ToString('G8', $culture)) {
+        if ($null -ne $ExactPoint) { return $ExactPoint.ToString('G', $culture) }
+        return $Value.ToString('G17', $culture)
+    }
+    return $text
+}
+
+function Invoke-DppmBatchInput($Total, $Defective, $Confidence, $Target, [switch]$OneSidedOnly) {
+    if ([string]::IsNullOrWhiteSpace([string]$Total)) { throw '请填写检验总数。' }
+    if ([string]::IsNullOrWhiteSpace([string]$Defective)) { throw '请填写不良件数。' }
+    $batch = @{ Total = $Total; Defective = $Defective; Confidence = $Confidence; OneSidedOnly = $OneSidedOnly }
+    if (-not [string]::IsNullOrWhiteSpace([string]$Target)) { $batch.Target = $Target }
+    Get-DppmBatch @batch
+}
+
+function Update-DppmCalculator {
+    if ($script:Dppm.FillingExample) { return }
+    $u = $script:Ui
+    $u.DppmEstimate.Text = ''; $u.DppmIntervals.Text = ''; $u.DppmVerdicts.Text = ''
+    $u.DppmBatchError.Text = ''; $u.DppmModelWarning.Text = ''; $u.DppmAddToBatch.IsEnabled = $false
+    $total = $u.DppmTotal.Text; $defective = $u.DppmDefective.Text; $target = $u.DppmTarget.Text
+    try {
+        $confidence = ConvertFrom-DppmPercent $u.DppmConfidence.Text
+        if (-not $total.Trim() -and -not $defective.Trim() -and -not $target.Trim()) {
+            $u.DppmEstimate.Text = '填写检验总数和不良件数。'
+            return
+        }
+        $result = Invoke-DppmBatchInput $total $defective $confidence $target
+        $limit = if ($target.Trim()) { [decimal]$target }
+        $point = Format-DppmDisplay $result.Dppm $limit (([decimal]$defective * 1000000d) / [decimal]$total)
+        $one = Format-DppmDisplay $result.UpperOne $limit
+        $u.DppmEstimate.Text = '不良率 {0:0.##########%}    DPPM 点估计 {1}' -f $result.Rate, $point
+        $u.DppmIntervals.Text = '双侧区间 {0:G8}–{1:G8}    单侧上限 {2} DPPM' -f $result.Lower, $result.Upper, $one
+        $u.DppmVerdicts.Text = if ($null -eq $limit) { '未填目标，不作达标判定。' } else {
+            '按点估计：{0}    按单侧上限：{1}' -f $result.PointVerdict, $result.ConfidenceVerdict
+        }
+        if ($result.Upper -gt 1000000 -or $result.UpperOne -gt 1000000) {
+            $u.DppmModelWarning.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。'
+        }
+        $u.DppmAddToBatch.IsEnabled = $true
+    } catch { $u.DppmBatchError.Text = $_.Exception.Message }
+}
+
+function Update-DppmSampling {
+    if ($script:Dppm.FillingExample) { return }
+    $u = $script:Ui
+    $u.DppmSample.Text = '—'; $u.DppmSampleError.Text = ''
+    try {
+        $confidence = ConvertFrom-DppmPercent $u.DppmConfidence.Text
+        if ([string]::IsNullOrWhiteSpace($u.DppmTarget.Text)) {
+            $u.DppmSample.Text = '请填写抽样目标'; return
+        }
+        $count = Get-DppmZeroSample -Target $u.DppmTarget.Text -Confidence $confidence
+        $u.DppmSample.Text = '最少 {0:N0} 件' -f $count
+    } catch { $u.DppmSampleError.Text = $_.Exception.Message }
+}
+
+function Set-DppmExample {
+    $u = $script:Ui
+    $script:Dppm.FillingExample = $true
+    try {
+        $u.DppmTotal.Text = '301566'; $u.DppmDefective.Text = '48'
+        $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '60'
+    } finally { $script:Dppm.FillingExample = $false }
+    Update-DppmCalculator; Update-DppmSampling
+}
+
+function Update-DppmRecordRow($Row, $Confidence) {
+    $Row.Rate = $null; $Row.Dppm = $null; $Row.UpperOne = $null; $Row.PointVerdict = $null
+    $display = $null; $errorText = $null
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($Row.Date)) {
+            $date = [datetime]::MinValue
+            if (-not [datetime]::TryParseExact($Row.Date.Trim(), 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$date) -or $date.Year -lt 1900) {
+                throw '日期须为 yyyy-MM-dd，且不能早于 1900-01-01。'
+            }
+        }
+        if ($null -ne $Confidence) {
+            $result = Invoke-DppmBatchInput $Row.Total $Row.Defective $Confidence $Row.Target -OneSidedOnly
+            $Row.Rate = $result.Rate; $Row.Dppm = $result.Dppm; $Row.UpperOne = $result.UpperOne; $Row.PointVerdict = $result.PointVerdict
+            $limit = if (-not [string]::IsNullOrWhiteSpace([string]$Row.Target)) { [decimal]$Row.Target }
+            $display = Format-DppmDisplay $result.Dppm $limit (([decimal]$Row.Defective * 1000000d) / [decimal]$Row.Total)
+        }
+    } catch { $errorText = $_.Exception.Message }
+    # Workbook rows do not include UI-only properties. Augment the same object, not a view copy.
+    if (-not $Row.PSObject.Properties['DppmDisplay']) {
+        Add-Member -InputObject $Row -NotePropertyMembers @{ DppmDisplay = $display; Error = $errorText }
+    } else {
+        $Row.DppmDisplay = $display; $Row.Error = $errorText
+    }
+}
+
+function Get-DppmRecordSummary($Rows, $Confidence) {
+    $summary = @{ Total = 0L; Defective = 0L; Dppm = $null; UpperOne = $null; PassRate = $null; Error = ''; ModelWarning = $false }
+    $index = 0; $rated = 0; $passed = 0
+    foreach ($row in $Rows) {
+        $index++
+        if ($row.Error) { $summary.Error = "第 $index 批：$($row.Error)"; return $summary }
+        $summary.Total += [long][decimal]$row.Total
+        $summary.Defective += [long][decimal]$row.Defective
+        if ($row.PointVerdict -in @('达标', '未达标')) { $rated++ }
+        if ($row.PointVerdict -eq '达标') { $passed++ }
+        if ($row.UpperOne -gt 1000000) { $summary.ModelWarning = $true }
+    }
+    if ($index -eq 0) { return $summary }
+    if ($rated -gt 0) { $summary.PassRate = $passed / [double]$rated }
+    $summary.Dppm = $summary.Defective / [double]$summary.Total * 1000000.0
+    if ($summary.Total -le 1000000000000L) {
+        try {
+            $summary.UpperOne = (Get-DppmBatch -Total $summary.Total -Defective $summary.Defective -Confidence $Confidence -OneSidedOnly).UpperOne
+            if ($summary.UpperOne -gt 1000000) { $summary.ModelWarning = $true }
+        } catch { $summary.Error = '无法计算累计单侧上限：' + $_.Exception.Message }
+    }
+    return $summary
+}
+
+function Update-DppmSummary {
+    $d = $script:Dppm; $u = $script:Ui
+    if ($d.ConfidenceError) {
+        $d.Summary = $null
+        $u.DppmSummary.Text = '累计汇总：—'
+        $u.DppmRecordMessage.Text = $d.ConfidenceError
+        Set-DynamicForeground $u.DppmRecordMessage 'Brush.Red'
+        return
+    }
+    $d.Summary = Get-DppmRecordSummary $d.Rows $d.Confidence
+    Show-DppmSummary
+}
+
+function Show-DppmSummary {
+    $d = $script:Dppm; $u = $script:Ui
+    $s = $d.Summary
+    $u.DppmRecordMessage.Text = $s.Error
+    Set-DynamicForeground $u.DppmRecordMessage $(if ($s.Error) { 'Brush.Red' } else { 'Brush.TextMuted' })
+    if ($s.Error -or $d.Rows.Count -eq 0) { $u.DppmSummary.Text = '累计汇总：—'; return }
+    $upper = if ($null -eq $s.UpperOne) { '—（累计总数超过 10¹²）' } else { '{0:G8}' -f $s.UpperOne }
+    $passRate = if ($null -eq $s.PassRate) { '—' } else { '{0:0.##%}' -f $s.PassRate }
+    $u.DppmSummary.Text = '合计 {0:N0} 件 / 不良 {1:N0} 件    整体 DPPM {2:G8}    单侧上限 {3}    批次达标率 {4}' -f $s.Total, $s.Defective, $s.Dppm, $upper, $passRate
+    if ($s.ModelWarning) { $u.DppmRecordMessage.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。' }
+}
+
+function Set-DppmDirty([bool]$Dirty) {
+    $d = $script:Dppm; $u = $script:Ui
+    $d.Dirty = $Dirty
+    $path = if ($d.Path) { $d.Path } else { '尚未选定保存文件' }
+    $u.DppmFile.Text = $path + $(if ($Dirty) { ' · 未保存' } else { '' })
+    $u.DppmFileMessage.Text = ''
+}
+
+function Complete-DppmEdit {
+    $grid = $script:Ui.DppmGrid
+    return ($grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Cell, $true) -and
+            $grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true))
+}
+
+function Select-DppmWorkbookPath([bool]$Save) {
+    if ($Save) {
+        $dialog = [Microsoft.Win32.SaveFileDialog]::new()
+        $dialog.Title = '保存批次记录（新建文件）'
+        $dialog.OverwritePrompt = $false # Write-DppmWorkbook uses File.Move, never overwrites for an unbound path.
+    } else {
+        $dialog = [Microsoft.Win32.OpenFileDialog]::new()
+        $dialog.Title = '加载批次记录'
+    }
+    $dialog.Filter = 'Excel 工作簿 (*.xlsx)|*.xlsx'
+    $dialog.DefaultExt = '.xlsx'; $dialog.AddExtension = $true
+    if ($dialog.ShowDialog($script:Window)) {
+        if ([IO.Path]::GetExtension($dialog.FileName) -ine '.xlsx') { throw '请选择扩展名为 .xlsx 的文件。' }
+        return $dialog.FileName
+    }
+}
+
+function Confirm-DppmDiscard {
+    return ([System.Windows.MessageBox]::Show($script:Window, '当前批次记录有未保存的修改。加载文件将替换当前记录，是否继续？', '加载批次记录', 'YesNo', 'Warning', 'No') -eq 'Yes')
+}
+
+function Update-DppmRecordConfidence {
+    $d = $script:Dppm; $box = $script:Ui.DppmBatchConfidence
+    if ($d.ConfidenceText -ceq $box.Text) { return }
+    $d.ConfidenceText = $box.Text
+    $d.Confidence = $null; $d.ConfidenceError = ''
+    try { $d.Confidence = ConvertFrom-DppmPercent $box.Text } catch { $d.ConfidenceError = $_.Exception.Message }
+    foreach ($row in $d.Rows) { Update-DppmRecordRow $row $d.Confidence }
+    $script:Ui.DppmGrid.Items.Refresh()
+    Set-DppmDirty $true; Update-DppmSummary
+}
+
+function Open-DppmRecords {
+    $d = $script:Dppm; $u = $script:Ui
+    try {
+        if (-not (Complete-DppmEdit)) { throw '请先提交当前单元格。' }
+        Update-DppmRecordConfidence
+        if ($d.Dirty -and -not (Confirm-DppmDiscard)) { return }
+        $path = Select-DppmWorkbookPath $false
+        if (-not $path) { return }
+        Ensure-ModuleLoaded @('DppmWorkbook')
+        $book = Read-DppmWorkbook -Path $path
+        $confidence = Get-DppmConfidenceRatio $book.Confidence
+        foreach ($row in $book.Rows) { Update-DppmRecordRow $row $confidence }
+        $summary = Get-DppmRecordSummary $book.Rows $confidence
+        if ($summary.Error) { throw $summary.Error }
+        $d.Confidence = $confidence; $d.ConfidenceError = ''
+        $d.ConfidenceText = ($confidence * 100d).ToString('0.##########################', [Globalization.CultureInfo]::InvariantCulture)
+        $d.Rows = $book.Rows; $d.Summary = $summary
+        $d.Path = if ($book.IsOwned) { $path } else { '' }
+        $u.DppmBatchConfidence.Text = $d.ConfidenceText
+        $u.DppmGrid.ItemsSource = $d.Rows
+        Show-DppmSummary
+        Set-DppmDirty (-not $book.IsOwned)
+        $u.DppmFileMessage.Text = if ($book.IsOwned) { '已加载专用工作簿。' } else { '已导入外部工作簿；保存时请选择新文件。' }
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
+    } catch {
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.Red'
+        $u.DppmFileMessage.Text = '无法加载批次记录，请检查文件：' + $_.Exception.Message
+    }
+}
+
+function Save-DppmRecords {
+    $d = $script:Dppm; $u = $script:Ui
+    try {
+        if (-not (Complete-DppmEdit)) { throw '请先提交当前单元格。' }
+        Update-DppmRecordConfidence
+        if ($d.ConfidenceError -or $d.Summary.Error) { throw '请先修正表格下方提示中的输入。' }
+        $replace = [bool]$d.Path
+        $path = if ($replace) { $d.Path } else { Select-DppmWorkbookPath $true }
+        if (-not $path) { return }
+        Ensure-ModuleLoaded @('DppmWorkbook')
+        Write-DppmWorkbook -Path $path -Confidence $d.Confidence -Rows $d.Rows -Summary $d.Summary -Replace:$replace
+        $d.Path = $path
+        Set-DppmDirty $false
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
+        $u.DppmFileMessage.Text = '已保存批次记录。'
+    } catch {
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.Red'
+        $u.DppmFileMessage.Text = '无法保存批次记录：' + $_.Exception.Message
+    }
+}
+
+function Add-DppmRecord {
+    $d = $script:Dppm; $u = $script:Ui; $grid = $u.DppmGrid
+    if (-not $u.DppmAddToBatch.IsEnabled) { return }
+    if (-not (Complete-DppmEdit)) {
+        $u.DppmBatchError.Text = '请先提交当前表格编辑。'
+        return
+    }
+    Update-DppmRecordConfidence
+    if ($d.ConfidenceError) {
+        $u.DppmBatchError.Text = '请先修正下方的全表置信水平。'
+        return
+    }
+    $row = [pscustomobject]@{
+        Date = ''; Lot = ''; Product = ''
+        Total = $u.DppmTotal.Text.Trim()
+        Defective = $u.DppmDefective.Text.Trim()
+        Target = $u.DppmTarget.Text.Trim()
+        Rate = $null; Dppm = $null; UpperOne = $null; PointVerdict = $null
+    }
+    Update-DppmRecordRow $row $d.Confidence
+    if ($row.Error) { $u.DppmBatchError.Text = $row.Error; return }
+    $d.Rows.Add($row)
+    $grid.SelectedItem = $row; $grid.ScrollIntoView($row)
+    Set-DppmDirty $true; Update-DppmSummary
+    $u.DppmBatchError.Text = ''
+}
+
+function Initialize-Dppm {
+    $u = $script:Ui; $grid = $u.DppmGrid
+    $script:Dppm = @{
+        Rows = [System.Collections.ObjectModel.ObservableCollection[object]]::new(); Path = ''; Dirty = $false
+        Confidence = 0.95d; ConfidenceText = '95'; ConfidenceError = ''; FillingExample = $false; Summary = $null
+    }
+    $grid.ItemsSource = $script:Dppm.Rows
+    foreach ($c in @($u.DppmTotal, $u.DppmDefective)) { $c.Add_TextChanged({ Update-DppmCalculator }) }
+    foreach ($c in @($u.DppmTarget, $u.DppmConfidence)) { $c.Add_TextChanged({ Update-DppmCalculator; Update-DppmSampling }) }
+    $u.DppmExample.Add_Click({ Set-DppmExample })
+    $u.DppmLoad.Add_Click({ Open-DppmRecords }); $u.DppmSave.Add_Click({ Save-DppmRecords })
+    $u.DppmAddToBatch.Add_Click({ Add-DppmRecord })
+    $u.DppmRemoveRow.Add_Click({
+        $g = $script:Ui.DppmGrid
+        if ($g.SelectedItem -and (Complete-DppmEdit)) {
+            [void]$script:Dppm.Rows.Remove($g.SelectedItem)
+            Set-DppmDirty $true; Update-DppmSummary
+        }
+    })
+    $grid.Add_SelectionChanged({ param($s, $e) $script:Ui.DppmRemoveRow.IsEnabled = ($null -ne $s.SelectedItem) })
+    $grid.Add_CellEditEnding({
+        param($s, $e)
+        if ($e.EditAction -ne 'Commit') { return }
+        $row = $e.Row.Item
+        $binding = $e.EditingElement.GetBindingExpression([System.Windows.Controls.TextBox]::TextProperty)
+        $prop = $binding.ParentBinding.Path.Path
+        if ([string]$row.$prop -ceq $e.EditingElement.Text) { return }
+        $binding.UpdateSource()
+        Update-DppmRecordRow $row $script:Dppm.Confidence
+        # PSCustomObject doesn't notify WPF. Refresh the realized derived cells of this row only.
+        foreach ($column in $s.Columns) {
+            if (-not $column.IsReadOnly) { continue }
+            $cell = $column.GetCellContent($e.Row)
+            if ($cell) { $cell.GetBindingExpression([System.Windows.Controls.TextBlock]::TextProperty).UpdateTarget() }
+        }
+        $e.Row.GetBindingExpression([System.Windows.FrameworkElement]::ToolTipProperty).UpdateTarget()
+        Set-DppmDirty $true; Update-DppmSummary
+    })
+    $u.DppmBatchConfidence.Add_LostKeyboardFocus({ Update-DppmRecordConfidence })
+    $u.DppmBatchConfidence.Add_PreviewKeyDown({
+        param($s, $e)
+        if ($e.Key -eq 'Enter') { Update-DppmRecordConfidence; $e.Handled = $true }
+    })
+    Set-DppmDirty $false; Update-DppmSummary
+    Update-DppmCalculator; Update-DppmSampling
 }
 
 # ------------------------------ Bake 取样 ------------------------------
@@ -3425,8 +3752,8 @@ $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
     'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
     'SidebarFooterPanel', 'SidebarFooterCaption',
-    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings',
-    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings',
+    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm',
+    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm',
     'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
@@ -3434,7 +3761,7 @@ $script:UiNamesShell = @(
     'OverviewSort', 'OvUndoBar', 'OvUndoText', 'OvUndoBtn', 'OvQuickArchiveBtn', 'OvUndoClose',
     'OvPersonalRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard', 'OvPersonalTitle', 'OvPersonalCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
-    'PageNand', 'PageBake', 'PageTodo', 'PageSettings',
+    'PageNand', 'PageBake', 'PageTodo', 'PageSettings', 'PageDppm',
     'StatusText', 'StatusRight'
 )
 $script:UiNamesByPage = @{
@@ -3450,6 +3777,12 @@ $script:UiNamesByPage = @{
         'BakePrevOn', 'BakePrevTemp', 'BakePrevDuration', 'BakePrevUnit', 'BakeFixedPanel', 'BakeFixedTemp',
         'BakeCustomTemp', 'BakeFixedCondition', 'BakeHours', 'BakeMinutes', 'BakeHeading', 'BakePreview',
         'BakeDetails', 'BakeGuide', 'BakeWarningPanel', 'BakeWarning', 'BakeSave', 'BakeNew', 'BakeView'
+    )
+    Dppm = @(
+        'DppmTarget', 'DppmConfidence', 'DppmExample', 'DppmTotal', 'DppmDefective',
+        'DppmEstimate', 'DppmIntervals', 'DppmVerdicts', 'DppmAddToBatch', 'DppmBatchError', 'DppmModelWarning', 'DppmSample', 'DppmSampleError',
+        'DppmFile', 'DppmLoad', 'DppmSave', 'DppmRemoveRow', 'DppmBatchConfidence', 'DppmGrid',
+        'DppmSummary', 'DppmRecordMessage', 'DppmFileMessage'
     )
     Todo = @(
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
@@ -3483,12 +3816,13 @@ function Get-UiElementsForScope($Scope, [string[]]$Names) {
 
 # 按需加载某个页面的后端依赖、XAML 控件与事件绑定（幂等）。
 function Ensure-PageLoaded([string]$PageName) {
-    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings')) { return }
+    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm')) { return }
     if ($script:PagesLoaded[$PageName]) { return }
     switch ($PageName) {
         'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
         # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载（不再拉入 NandParser）。
         'Bake' { Ensure-ModuleLoaded @('NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
+        'Dppm' { Ensure-ModuleLoaded @('DppmCore') }
     }
     $names = $script:UiNamesByPage[$PageName]
     $hostGrid = $script:Ui['Page' + $PageName]
@@ -3509,6 +3843,7 @@ function Ensure-PageLoaded([string]$PageName) {
     switch ($PageName) {
         'Nand' { Initialize-Nand }
         'Bake' { Initialize-Bake }
+        'Dppm' { Initialize-Dppm }
         'Todo' { Initialize-Todo }
         'Settings' { Initialize-Settings }
     }
@@ -3516,7 +3851,7 @@ function Ensure-PageLoaded([string]$PageName) {
 
 function Initialize-ShellAndOverview {
     $u = $script:Ui
-    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'))) {
+    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'), @('NavDppm', 'Dppm'))) {
         $u[$pair[0]].Add_Checked({ param($s, $e) if (-not $script:Navigating) { Show-Page ([string]$s.Tag) } })
     }
     foreach ($card in @($u.KpiTodayCard, $u.KpiWeekCard, $u.KpiOverdueCard)) {
@@ -3562,15 +3897,19 @@ function Initialize-ShellAndOverview {
         Add-GridContextMenu $g
     }
 
+    $script:Window.Add_PreviewKeyDown({
+            param($s, $e)
+            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D6 -and
+                ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
+                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Settings')
+                Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
+                $e.Handled = $true
+            }
+        })
     $script:Window.Add_KeyDown({
             param($s, $e)
             if ($e.Key -eq [System.Windows.Input.Key]::System -and $e.SystemKey -eq [System.Windows.Input.Key]::N -and [System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) { Save-Task $null; $e.Handled = $true; return }
             if (([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0) {
-                if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D5) {
-                    $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings')
-                    Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
-                    $e.Handled = $true; return
-                }
                 if ($e.Key -eq [System.Windows.Input.Key]::B) { Toggle-Sidebar; $e.Handled = $true; return }
                 if ($e.Key -eq [System.Windows.Input.Key]::N) { Save-Task $null; $e.Handled = $true; return }
             }
@@ -3849,7 +4188,7 @@ function Write-Marker {
     try {
         $errPath = Join-Path $script:StateDir 'error.log'
         $info = @{
-            Pages = 5; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
+            Pages = 6; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
             Status = $script:Ui.StatusText.Text; StateDir = $script:StateDir
             Recovered = $script:Load.Recovered; LoadErrors = @($script:Load.Errors)
             Strip = $script:Ui.StripText.Text; SmokeError = [string]$script:SmokeError
@@ -3872,6 +4211,7 @@ function Write-Marker {
             NandSelectionDies = @($script:SmokeSelectionDies); ArchiveTest = $script:SmokeArchive
             EstimateTest = $script:SmokeEstimate
             RemoteSourceTest = $script:SmokeRemote
+            DppmTest = $script:SmokeDppm
             NandMultiChecks = $script:NandMultiChecks
             Theme = $script:Theme
             ErrorLog = $(if ([System.IO.File]::Exists($errPath)) { [System.IO.File]::ReadAllText($errPath) } else { '' })

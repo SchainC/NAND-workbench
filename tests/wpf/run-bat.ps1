@@ -38,7 +38,7 @@ function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$
     else { try { $m = [IO.File]::ReadAllText($marker, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $fail.Add('marker JSON 无法解析') } }
     if ($m) {
         if ([string]$m.Page -ne $ExpectedPage) { $fail.Add("Page=$($m.Page) != $ExpectedPage") }
-        if ($m.Pages -ne 5) { $fail.Add("Pages=$($m.Pages)") }
+        if ($m.Pages -ne 6) { $fail.Add("Pages=$($m.Pages)") }
         if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空') }
         if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
     }
