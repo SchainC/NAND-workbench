@@ -177,6 +177,159 @@ function Run-NandMultiFolderTest {
     $script:NandMultiChecks = @{ Checks = $all; Failed = $failed; Passed = ($all.Count - $failed); Total = $all.Count }
 }
 function Add-NandCheck([string]$Name,[bool]$Pass,[string]$Detail='') { if(-not $script:NandCheckList){$script:NandCheckList=New-Object System.Collections.Generic.List[object]};[void]$script:NandCheckList.Add([pscustomobject]@{Name=$Name;Pass=$Pass;Detail=$Detail}) }
+function Set-DppmSmokeCell($Row, [int]$Column, [string]$Text, [bool]$Commit = $true) {
+    $grid = $script:Ui.DppmGrid
+    $columnObject = $grid.Columns[$Column]
+    $grid.ScrollIntoView($Row, $columnObject)
+    $grid.CurrentCell = [System.Windows.Controls.DataGridCellInfo]::new($Row, $columnObject)
+    $script:Window.UpdateLayout()
+    if (-not $grid.BeginEdit()) { throw '无法进入表格编辑状态。' }
+    $columnObject.GetCellContent($Row).Text = $Text
+    if ($Commit -and -not (Complete-DppmEdit)) { throw '表格编辑未提交。' }
+}
+
+function Run-DppmSmoke {
+    $checks = @{
+        LazyLoaded = -not $script:PagesLoaded['Dppm'] -and -not $script:LoadedModules['DppmCore'] -and -not $script:LoadedModules['DppmWorkbook']
+    }
+    $script:SmokeDppm = $checks
+    $script:Ui.NavDppm.IsChecked = $true
+    $u = $script:Ui; $d = $script:Dppm
+    $checks.LazyLoaded = $checks.LazyLoaded -and $script:CurrentPage -eq 'Dppm' -and $script:LoadedModules['DppmCore'] -and
+        -not $script:LoadedModules['DppmWorkbook'] -and $u.DppmTotal.Text -eq '' -and $u.DppmDefective.Text -eq '' -and $u.DppmTarget.Text -eq ''
+    $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '95'
+    $checks.SamplingIndependent = $u.DppmSample.Text -match '5[,\.]?992' -and -not $u.DppmEstimate.Text -and $u.DppmBatchError.Text -match '检验总数'
+    Invoke-FtClick $u.DppmExample
+    $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.16914' -and $u.DppmIntervals.Text -match '139\.58253–181\.62969.+167\.30966' -and
+        $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
+    $u.DppmDefective.Text = '48.5'
+    $checks.InvalidClears = -not $u.DppmEstimate.Text -and -not $u.DppmIntervals.Text -and -not $u.DppmVerdicts.Text -and
+        $u.DppmBatchError.Text -match '整数' -and $u.DppmSample.Text -match '1[,\.]?833'
+    Show-Page 'Overview'; Show-Page 'Dppm'
+    $checks.DraftRetained = $u.DppmDefective.Text -eq '48.5' -and $u.DppmTarget.Text -eq '500'
+    Invoke-FtClick $u.DppmExample
+    Invoke-FtClick $u.DppmAddRow
+    $row = $d.Rows[0]
+    Set-DppmSmokeCell $row 1 '0007'
+    Set-DppmSmokeCell $row 3 '10000'
+    Set-DppmSmokeCell $row 4 '0'
+    Set-DppmSmokeCell $row 8 '500'
+    Invoke-FtClick $u.DppmAddRow
+    $second = $d.Rows[1]
+    Set-DppmSmokeCell $second 3 '30000'
+    Set-DppmSmokeCell $second 4 '18'
+    $before = $row.UpperOne
+    $u.DppmBatchConfidence.Text = '90'; Update-DppmRecordConfidence
+    $checks.BatchMatches = $row.Lot -ceq '0007' -and $row.Dppm -eq 0 -and $row.PointVerdict -eq '达标' -and $row.UpperOne -lt $before -and
+        $d.Summary.Total -eq 40000 -and $d.Summary.Defective -eq 18 -and $d.Summary.Dppm -eq 450 -and $d.Summary.PassRate -eq 1 -and
+        $u.DppmConfidence.Text -eq '60'
+    $u.DppmBatchConfidence.Text = '100'; Update-DppmRecordConfidence
+    $checks.InvalidTableConfidence = $null -eq $row.UpperOne -and $null -eq $d.Summary -and $u.DppmRecordMessage.Text -match '99.9999%'
+    $u.DppmBatchConfidence.Text = '95'; Update-DppmRecordConfidence
+    $grid = $u.DppmGrid
+    for ($i = 0; $i -lt 60; $i++) { $d.Rows.Add($row.PSObject.Copy()) }
+    $grid.ScrollIntoView($row)
+    $script:Window.UpdateLayout(); Pump-Ui
+    $firstContainer = $grid.ItemContainerGenerator.ContainerFromIndex(0)
+    if ($firstContainer) {
+        $boundUpper = $grid.Columns[7].GetCellContent($firstContainer)
+        $checks.BatchMatches = $checks.BatchMatches -and $boundUpper.Text -match '299\.57323'
+    } else { $checks.BatchMatches = $false }
+    $checks.Virtualized = [object]::ReferenceEquals($grid.ItemsSource, $d.Rows) -and $grid.EnableRowVirtualization -and
+        [System.Windows.Controls.VirtualizingPanel]::GetVirtualizationMode($grid) -eq 'Recycling' -and
+        $null -ne $firstContainer -and $null -eq $grid.ItemContainerGenerator.ContainerFromIndex(61)
+    for ($i = $d.Rows.Count - 1; $i -ge 2; $i--) { $d.Rows.RemoveAt($i) }
+    Update-DppmSummary
+}
+
+function Run-DppmWorkbookUiTest {
+    $u = $script:Ui; $d = $script:Dppm; $checks = $script:SmokeDppm
+    $path = Join-Path $script:StateDir '自定义 批次.xlsx'
+    $external = Join-Path $script:StateDir '外部 模板.xlsx'
+    $invalid = Join-Path $script:StateDir '无效 批次.xlsx'
+    $selector = (Get-Item Function:Select-DppmWorkbookPath).ScriptBlock
+    $confirm = (Get-Item Function:Confirm-DppmDiscard).ScriptBlock
+    $script:DppmTestDialogs = @{ Path = ''; Discard = $true; PathCalls = 0; DiscardCalls = 0; LastSave = $false }
+    try {
+        # Substitute only the modal choices; button handlers, workbook IO and edit commits remain real.
+        function script:Select-DppmWorkbookPath([bool]$Save) {
+            $script:DppmTestDialogs.PathCalls++; $script:DppmTestDialogs.LastSave = $Save
+            return $script:DppmTestDialogs.Path
+        }
+        function script:Confirm-DppmDiscard {
+            $script:DppmTestDialogs.DiscardCalls++
+            return $script:DppmTestDialogs.Discard
+        }
+        $dialog = $script:DppmTestDialogs
+        $row = $d.Rows[0]
+        Set-DppmSmokeCell $row 0 '2026-12-11'
+        Set-DppmSmokeCell $row 2 '测试料号' $false
+        Invoke-FtClick $u.DppmSave
+        $checks.CanceledSavePreserved = $dialog.PathCalls -eq 1 -and $dialog.LastSave -and -not $d.Path -and $d.Dirty -and $row.Product -ceq '测试料号' -and -not $script:LoadedModules['DppmWorkbook']
+        $dialog.Path = $path
+        Invoke-FtClick $u.DppmSave
+        $saved = Read-DppmWorkbook -Path $path
+        $checks.NewSave = $d.Path -ceq $path -and -not $d.Dirty -and $saved.IsOwned -and $saved.Rows.Count -eq 2 -and
+            $saved.Rows[0].Lot -ceq '0007' -and $saved.Rows[0].Product -ceq '测试料号' -and $saved.Rows[0].Date -ceq '2026-12-11'
+        Set-DppmSmokeCell $row 4 '1' $false
+        Invoke-FtClick $u.DppmSave
+        $saved = Read-DppmWorkbook -Path $path
+        $checks.BoundSave = $saved.Rows[0].Defective -eq '1' -and $dialog.PathCalls -eq 2 -and -not $d.Dirty
+        $lock = [IO.File]::Open($path, 'Open', 'Read', 'None')
+        try {
+            Set-DppmSmokeCell $row 4 '2'
+            Invoke-FtClick $u.DppmSave
+            $checks.FailedSavePreserved = $d.Path -ceq $path -and $d.Dirty -and $u.DppmFileMessage.Text -match '无法保存'
+        } finally { $lock.Dispose() }
+        $saved = Read-DppmWorkbook -Path $path
+        $checks.FailedSavePreserved = $checks.FailedSavePreserved -and $saved.Rows[0].Defective -eq '1'
+
+        [IO.File]::WriteAllText($invalid, 'not an xlsx')
+        $dialog.Path = $invalid; $dialog.Discard = $false
+        Invoke-FtClick $u.DppmLoad
+        $checks.DiscardCanceled = $dialog.DiscardCalls -eq 1 -and $dialog.PathCalls -eq 2 -and $d.Dirty -and $d.Path -ceq $path -and $row.Defective -eq '2'
+        $dialog.Discard = $true; $dialog.Path = ''
+        Invoke-FtClick $u.DppmLoad
+        $checks.CanceledOpenPreserved = $dialog.DiscardCalls -eq 2 -and $dialog.PathCalls -eq 3 -and $d.Dirty -and $d.Path -ceq $path -and $row.Defective -eq '2'
+        $dialog.Path = $invalid
+        Invoke-FtClick $u.DppmLoad
+        $checks.BadOpenPreserved = $d.Dirty -and $d.Path -ceq $path -and [object]::ReferenceEquals($d.Rows[0], $row) -and $u.DppmFileMessage.Text -match '无法加载'
+        $dialog.Path = $path
+        Invoke-FtClick $u.DppmLoad
+        $checks.OwnedOpen = $d.Path -ceq $path -and -not $d.Dirty -and $d.Rows[0].Defective -eq '1' -and $d.Rows[0].Dppm -eq 100
+
+        # Simulate an external workbook by removing the ownership marker from a synthetic copy.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.File]::Copy($path, $external)
+        $archive = [IO.Compression.ZipFile]::Open($external, [IO.Compression.ZipArchiveMode]::Update)
+        try {
+            $entry = $archive.GetEntry('xl/worksheets/sheet1.xml')
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { $xml = $reader.ReadToEnd().Replace('PersonalWorkbench:DppmBatchWorkbook:1', 'ExternalTemplate') } finally { $reader.Dispose() }
+            $entry.Delete()
+            $writer = [IO.StreamWriter]::new($archive.CreateEntry('xl/worksheets/sheet1.xml').Open())
+            try { $writer.Write($xml) } finally { $writer.Dispose() }
+        } finally { $archive.Dispose() }
+        $hash = (Get-FileHash -LiteralPath $external).Hash
+        $dialog.Path = $external
+        Invoke-FtClick $u.DppmLoad
+        $checks.ExternalOpenUnbound = -not $d.Path -and $d.Dirty -and $d.Rows[0].Dppm -eq 100 -and $u.DppmFileMessage.Text -match '已导入'
+        Invoke-FtClick $u.DppmSave
+        $checks.ExternalNotOverwritten = $dialog.LastSave -and -not $d.Path -and $d.Dirty -and
+            (Get-FileHash -LiteralPath $external).Hash -ceq $hash -and $u.DppmFileMessage.Text -match '无法保存'
+        $dialog.Path = Join-Path $script:StateDir '另存的 批次.xlsx'
+        Invoke-FtClick $u.DppmSave
+        $checks.ImportSaveAs = $d.Path -ceq $dialog.Path -and -not $d.Dirty -and (Read-DppmWorkbook -Path $dialog.Path).IsOwned
+        $u.DppmGrid.SelectedItem = $d.Rows[1]
+        Invoke-FtClick $u.DppmRemoveRow
+        $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 10000 -and $d.Dirty
+        $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
+    } finally {
+        Set-Item -Path Function:script:Select-DppmWorkbookPath -Value $selector
+        Set-Item -Path Function:script:Confirm-DppmDiscard -Value $confirm
+    }
+}
+
 function Run-Smoke {
     try {
         $parts = $env:WB_SMOKE.Split('|')
@@ -202,7 +355,11 @@ function Run-Smoke {
                 $script:Nand.JsonAfterSwitch = [string]$script:Ui.NandJson.Text
             }
         }
-        Show-Page $parts[0]
+        if ($parts.Count -ge 4 -and $parts[0] -eq 'Dppm' -and $parts[3] -in @('dppm', 'dppm-ui')) {
+            Run-DppmSmoke
+            if ($parts[3] -eq 'dppm-ui') { Run-DppmWorkbookUiTest }
+        }
+        else { Show-Page $parts[0] }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'remote' -and $parts[0] -eq 'Settings') {
             $script:Ui.SettingsSourceName.Text = '隔离测试机'
             $script:Ui.SettingsSourceUnc.Text = '\\test-host\NandLogs'
@@ -444,7 +601,7 @@ function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm') })
     $manifest = @()
     foreach ($theme in $themes) {
         Apply-Theme $theme

@@ -8,7 +8,14 @@
 $repo = 'F:\个人工作台'
 $temp = Join-Path $env:TEMP 'wb-wpf-tests'
 
-# 10 个隔离冒烟场景：五页、归档、勾选、单/多 session、手填预计时长
+# DPPM 公式和 Excel 流式读写（不启动 WPF 或 Excel）
+powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-core-test.ps1')
+powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-workbook-test.ps1')
+
+# DPPM 页面、表格虚拟化和批次加载／另存／更新
+powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\dppm-ui-test.ps1')
+
+# 六页和其他隔离冒烟场景：DPPM、归档、勾选、单/多 session、手填预计时长等
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-smoke.ps1') -Repo $repo -TempRoot $temp
 
 # 实际 WPF 窗口的 UIAutomation 交互：新建/编辑、搜索、Bake 保存与回填、主题持久化、勾选、快捷键、NAND 转待办、续跑和 ETA 确认
@@ -40,12 +47,12 @@ $env:WB_SMOKE = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' 
 & powershell.exe -NoProfile -STA -File (Join-Path $repo 'app\WorkbenchWpf.ps1') -ScreenshotDir $shots
 ```
 
-生成 `Light/Dark × 1060×680/1320×860 × 五页` 共 20 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
+生成 `Light/Dark × 1060×680/1320×860 × 六页` 共 24 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
 
 ## 隔离约定
 
 - `seed.ps1 -StateDir <临时目录>` 生成合成待办、Bake 提醒和 NAND 绑定，不会写入仓库 `data`。
 - 验证启动、主题和弹窗时始终设置 `PERSONAL_WORKBENCH_STATE_DIR`，不要指向真实数据目录。
 - `WB_WPF_DIAG` 只用于测试时把初始化/界面异常写入指定日志并抑制错误弹窗；正常使用不设置。
-- `WB_SMOKE` 只用于冒烟场景，格式为 `页面|session 路径|JSON 路径|动作`，动作为 `archive`、`click` 或 `estimate`。
+- `WB_SMOKE` 只用于冒烟场景，格式为 `页面|session 路径|JSON 路径|动作`，动作为 `archive`、`click`、`estimate`、`remote`、`dppm` 或 `dppm-ui`。
 - 测试机需要 Windows PowerShell 5.1 和桌面会话；125% DPI、真实 Explorer、系统剪贴板和真实机台日志仍需在目标机补测。

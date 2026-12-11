@@ -443,6 +443,11 @@
             <Trigger Property="Tag" Value="Settings">
               <Setter TargetName="Icon" Property="Text" Value="&#xE713;"/>
             </Trigger>
+            <Trigger Property="Tag" Value="Dppm">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE8EF;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>

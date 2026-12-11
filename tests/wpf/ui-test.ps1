@@ -248,6 +248,28 @@ try {
     try { $win.SetFocus(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('^2'); Start-Sleep -Milliseconds 500 } catch { }
     $nandJson = Wait-ById $win 'NandJson'
     Add-Result 'Ctrl+2 切换到 NAND' ($nandJson -and -not $nandJson.Current.IsOffscreen) ''
+
+    # 7b. DPPM 使用实际键盘和导航触发，只有首次进入才注入页面。
+    Add-Result 'DPPM 未进入前不加载控件' (-not (Wait-ById $win 'DppmTarget' 300))
+    $win.SetFocus()
+    [System.Windows.Forms.SendKeys]::SendWait('^5')
+    $target = Wait-ById $win 'DppmTarget'
+    Add-Result 'Ctrl+5 切换到 DPPM' ($target -and -not $target.Current.IsOffscreen)
+    if ($target) {
+        Invoke-ById $win 'DppmExample'
+        Set-Text $win 'DppmDefective' '48.5'
+        Select-ById $win 'NavOverview'
+        Select-ById $win 'NavDppm'
+        Add-Result '侧栏重进 DPPM 保留草稿' ((Get-Text $win 'DppmDefective') -eq '48.5')
+        Invoke-ById $win 'DppmSave'
+        $saveDialog = Wait-Window '保存批次记录（新建文件）' 3000
+        Add-Result '未绑定时弹出新建 Excel 保存对话框' ($null -ne $saveDialog)
+        if ($saveDialog) { $saveDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+    }
+    $win.SetFocus()
+    [System.Windows.Forms.SendKeys]::SendWait('^6')
+    $settings = Wait-ById $win 'SettingsRootGrid'
+    Add-Result 'Ctrl+6 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
     Stop-App $win
 
     # 8. NAND 单日志计算与一键转待办
