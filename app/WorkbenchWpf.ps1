@@ -1715,7 +1715,7 @@ function Update-DppmCalculator {
     if ($script:Dppm.FillingExample) { return }
     $u = $script:Ui
     $u.DppmEstimate.Text = ''; $u.DppmIntervals.Text = ''; $u.DppmVerdicts.Text = ''
-    $u.DppmBatchError.Text = ''; $u.DppmModelWarning.Text = ''
+    $u.DppmBatchError.Text = ''; $u.DppmModelWarning.Text = ''; $u.DppmAddToBatch.IsEnabled = $false
     $total = $u.DppmTotal.Text; $defective = $u.DppmDefective.Text; $target = $u.DppmTarget.Text
     try {
         $confidence = ConvertFrom-DppmPercent $u.DppmConfidence.Text
@@ -1735,6 +1735,7 @@ function Update-DppmCalculator {
         if ($result.Upper -gt 1000000 -or $result.UpperOne -gt 1000000) {
             $u.DppmModelWarning.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。'
         }
+        $u.DppmAddToBatch.IsEnabled = $true
     } catch { $u.DppmBatchError.Text = $_.Exception.Message }
 }
 
@@ -1933,6 +1934,33 @@ function Save-DppmRecords {
     }
 }
 
+function Add-DppmRecord {
+    $d = $script:Dppm; $u = $script:Ui; $grid = $u.DppmGrid
+    if (-not $u.DppmAddToBatch.IsEnabled) { return }
+    if (-not (Complete-DppmEdit)) {
+        $u.DppmBatchError.Text = '请先提交当前表格编辑。'
+        return
+    }
+    Update-DppmRecordConfidence
+    if ($d.ConfidenceError) {
+        $u.DppmBatchError.Text = '请先修正下方的全表置信水平。'
+        return
+    }
+    $row = [pscustomobject]@{
+        Date = ''; Lot = ''; Product = ''
+        Total = $u.DppmTotal.Text.Trim()
+        Defective = $u.DppmDefective.Text.Trim()
+        Target = $u.DppmTarget.Text.Trim()
+        Rate = $null; Dppm = $null; UpperOne = $null; PointVerdict = $null
+    }
+    Update-DppmRecordRow $row $d.Confidence
+    if ($row.Error) { $u.DppmBatchError.Text = $row.Error; return }
+    $d.Rows.Add($row)
+    $grid.SelectedItem = $row; $grid.ScrollIntoView($row)
+    Set-DppmDirty $true; Update-DppmSummary
+    $u.DppmBatchError.Text = ''
+}
+
 function Initialize-Dppm {
     $u = $script:Ui; $grid = $u.DppmGrid
     $script:Dppm = @{
@@ -1944,15 +1972,7 @@ function Initialize-Dppm {
     foreach ($c in @($u.DppmTarget, $u.DppmConfidence)) { $c.Add_TextChanged({ Update-DppmCalculator; Update-DppmSampling }) }
     $u.DppmExample.Add_Click({ Set-DppmExample })
     $u.DppmLoad.Add_Click({ Open-DppmRecords }); $u.DppmSave.Add_Click({ Save-DppmRecords })
-    $u.DppmAddRow.Add_Click({
-        if (-not (Complete-DppmEdit)) { return }
-        $d = $script:Dppm; $g = $script:Ui.DppmGrid
-        $row = [pscustomobject]@{ Date = ''; Lot = ''; Product = ''; Total = ''; Defective = ''; Target = ''; Rate = $null; Dppm = $null; UpperOne = $null; PointVerdict = $null }
-        Update-DppmRecordRow $row $d.Confidence
-        $d.Rows.Add($row)
-        $g.SelectedItem = $row; $g.ScrollIntoView($row)
-        Set-DppmDirty $true; Update-DppmSummary
-    })
+    $u.DppmAddToBatch.Add_Click({ Add-DppmRecord })
     $u.DppmRemoveRow.Add_Click({
         $g = $script:Ui.DppmGrid
         if ($g.SelectedItem -and (Complete-DppmEdit)) {
@@ -3760,8 +3780,8 @@ $script:UiNamesByPage = @{
     )
     Dppm = @(
         'DppmTarget', 'DppmConfidence', 'DppmExample', 'DppmTotal', 'DppmDefective',
-        'DppmEstimate', 'DppmIntervals', 'DppmVerdicts', 'DppmBatchError', 'DppmModelWarning', 'DppmSample', 'DppmSampleError',
-        'DppmFile', 'DppmLoad', 'DppmSave', 'DppmAddRow', 'DppmRemoveRow', 'DppmBatchConfidence', 'DppmGrid',
+        'DppmEstimate', 'DppmIntervals', 'DppmVerdicts', 'DppmAddToBatch', 'DppmBatchError', 'DppmModelWarning', 'DppmSample', 'DppmSampleError',
+        'DppmFile', 'DppmLoad', 'DppmSave', 'DppmRemoveRow', 'DppmBatchConfidence', 'DppmGrid',
         'DppmSummary', 'DppmRecordMessage', 'DppmFileMessage'
     )
     Todo = @(

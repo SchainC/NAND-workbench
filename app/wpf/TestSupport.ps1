@@ -197,8 +197,9 @@ function Run-DppmSmoke {
     $u = $script:Ui; $d = $script:Dppm
     $checks.LazyLoaded = $checks.LazyLoaded -and $script:CurrentPage -eq 'Dppm' -and $script:LoadedModules['DppmCore'] -and
         -not $script:LoadedModules['DppmWorkbook'] -and $u.DppmTotal.Text -eq '' -and $u.DppmDefective.Text -eq '' -and $u.DppmTarget.Text -eq ''
+    $initiallyDisabled = -not $u.DppmAddToBatch.IsEnabled
     $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '95'
-    $checks.SamplingIndependent = $u.DppmSample.Text -match '5[,\.]?992' -and -not $u.DppmEstimate.Text -and $u.DppmBatchError.Text -match '检验总数'
+    $checks.SamplingIndependent = $u.DppmSample.Text -match '5[,\.]?992' -and -not $u.DppmEstimate.Text -and $u.DppmBatchError.Text -match '检验总数' -and -not $u.DppmAddToBatch.IsEnabled
     Invoke-FtClick $u.DppmExample
     $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.16914' -and $u.DppmIntervals.Text -match '139\.58253–181\.62969.+167\.30966' -and
         $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
@@ -208,18 +209,31 @@ function Run-DppmSmoke {
     Show-Page 'Overview'; Show-Page 'Dppm'
     $checks.DraftRetained = $u.DppmDefective.Text -eq '48.5' -and $u.DppmTarget.Text -eq '500'
     Invoke-FtClick $u.DppmExample
-    Invoke-FtClick $u.DppmAddRow
+    $u.DppmDefective.Text = '48.5'
+    Invoke-FtClick $u.DppmAddToBatch
+    $checks.AddToBatchValidation = $initiallyDisabled -and -not $u.DppmAddToBatch.IsEnabled -and $d.Rows.Count -eq 0
+    Invoke-FtClick $u.DppmExample
+    $u.DppmTotal.Text = '10000'; $u.DppmDefective.Text = '0'
+    $u.DppmBatchConfidence.Text = '100'
+    Invoke-FtClick $u.DppmAddToBatch
+    $checks.AddToBatchValidation = $checks.AddToBatchValidation -and $d.Rows.Count -eq 0 -and $u.DppmBatchError.Text -match '全表置信水平'
+    $u.DppmBatchConfidence.Text = '95'
+    Invoke-FtClick $u.DppmAddToBatch
     $row = $d.Rows[0]
     Set-DppmSmokeCell $row 1 '0007'
-    Set-DppmSmokeCell $row 3 '10000'
-    Set-DppmSmokeCell $row 4 '0'
-    Set-DppmSmokeCell $row 8 '500'
-    Invoke-FtClick $u.DppmAddRow
+    $u.DppmTotal.Text = '30000'; $u.DppmDefective.Text = '18'; $u.DppmTarget.Text = ''
+    Invoke-FtClick $u.DppmAddToBatch
     $second = $d.Rows[1]
-    Set-DppmSmokeCell $second 3 '30000'
-    Set-DppmSmokeCell $second 4 '18'
+    $checks.AddToBatchSnapshots = $d.Rows.Count -eq 2 -and $row.Total -ceq '10000' -and $row.Defective -ceq '0' -and $row.Target -ceq '500' -and
+        $second.Total -ceq '30000' -and $second.Defective -ceq '18' -and $second.Target -ceq '' -and $second.Dppm -eq 600 -and
+        [math]::Abs($row.UpperOne - 299.573227355399) -lt 1e-8 -and [object]::ReferenceEquals($u.DppmGrid.SelectedItem, $second) -and
+        $d.Dirty -and -not $d.Path -and -not $script:LoadedModules['DppmWorkbook']
+    $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $d.Rows.Count -eq 2 -and $d.Summary.Total -eq 40000 -and
+        $d.Summary.Defective -eq 18 -and $d.Summary.Dppm -eq 450 -and $d.Summary.PassRate -eq 1 -and
+        $u.DppmConfidence.Text -eq '60' -and $null -eq $u.PageDppm.Children[0].FindName('DppmAddRow')
     $before = $row.UpperOne
     $u.DppmBatchConfidence.Text = '90'; Update-DppmRecordConfidence
+    $grid = $u.DppmGrid
     $checks.BatchMatches = $row.Lot -ceq '0007' -and $row.Dppm -eq 0 -and $row.PointVerdict -eq '达标' -and $row.UpperOne -lt $before -and
         $d.Summary.Total -eq 40000 -and $d.Summary.Defective -eq 18 -and $d.Summary.Dppm -eq 450 -and $d.Summary.PassRate -eq 1 -and
         $u.DppmConfidence.Text -eq '60'
@@ -270,7 +284,9 @@ function Run-DppmWorkbookUiTest {
         Invoke-FtClick $u.DppmSave
         $saved = Read-DppmWorkbook -Path $path
         $checks.NewSave = $d.Path -ceq $path -and -not $d.Dirty -and $saved.IsOwned -and $saved.Rows.Count -eq 2 -and
-            $saved.Rows[0].Lot -ceq '0007' -and $saved.Rows[0].Product -ceq '测试料号' -and $saved.Rows[0].Date -ceq '2026-12-11'
+            $saved.Rows[0].Lot -ceq '0007' -and $saved.Rows[0].Product -ceq '测试料号' -and $saved.Rows[0].Date -ceq '2026-12-11' -and
+            $saved.Rows[0].Total -ceq '10000' -and $saved.Rows[0].Defective -ceq '0' -and $saved.Rows[0].Target -ceq '500' -and
+            $saved.Rows[1].Total -ceq '30000' -and $saved.Rows[1].Defective -ceq '18' -and $saved.Rows[1].Target -ceq ''
         Set-DppmSmokeCell $row 4 '1' $false
         Invoke-FtClick $u.DppmSave
         $saved = Read-DppmWorkbook -Path $path
@@ -320,9 +336,9 @@ function Run-DppmWorkbookUiTest {
         $dialog.Path = Join-Path $script:StateDir '另存的 批次.xlsx'
         Invoke-FtClick $u.DppmSave
         $checks.ImportSaveAs = $d.Path -ceq $dialog.Path -and -not $d.Dirty -and (Read-DppmWorkbook -Path $dialog.Path).IsOwned
-        $u.DppmGrid.SelectedItem = $d.Rows[1]
+        $u.DppmGrid.SelectedItem = $d.Rows[0]
         Invoke-FtClick $u.DppmRemoveRow
-        $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 10000 -and $d.Dirty
+        $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 30000 -and $d.Dirty
         $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
     } finally {
         Set-Item -Path Function:script:Select-DppmWorkbookPath -Value $selector

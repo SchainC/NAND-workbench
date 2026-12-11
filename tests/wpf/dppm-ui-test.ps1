@@ -25,7 +25,7 @@ try {
         throw "Unexpected WPF marker: $($marker.SmokeError) $($marker.ErrorLog)"
     }
     $checks = @(
-        'LazyLoaded', 'SampleMatches', 'SamplingIndependent', 'InvalidClears', 'DraftRetained', 'BatchMatches', 'InvalidTableConfidence', 'Virtualized',
+        'LazyLoaded', 'SampleMatches', 'SamplingIndependent', 'InvalidClears', 'DraftRetained', 'AddToBatchValidation', 'AddToBatchSnapshots', 'BatchMatches', 'InvalidTableConfidence', 'Virtualized',
         'CanceledSavePreserved', 'NewSave', 'BoundSave', 'FailedSavePreserved', 'DiscardCanceled', 'CanceledOpenPreserved', 'BadOpenPreserved',
         'OwnedOpen', 'ExternalOpenUnbound', 'ExternalNotOverwritten', 'ImportSaveAs', 'DeleteUpdatesSummary', 'WorkbenchStateUntouched'
     )
