@@ -58,7 +58,7 @@ $script:Nand = @{
 }
 $script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; CacheLoaded = $false; Generation = 0; Round = $null; Busy = $false }
 $script:Ui = @{}
-$script:UiDirty = @{ Overview = $false; Todo = $false; Settings = $false; Status = $false }
+$script:UiDirty = @{ Overview = $false; Todo = $false; Settings = $false; NavBadge = $false; Status = $false }
 $script:LastSyncSaveUtc = [datetimeoffset]::MinValue
 
 function Test-WbUiVisible {
@@ -68,6 +68,7 @@ function Request-WbUiRefresh([string[]]$Pages = @(), [switch]$Status) {
     foreach ($page in $Pages) {
         if ($script:UiDirty.ContainsKey($page)) { $script:UiDirty[$page] = $true }
     }
+    if (@($Pages | Where-Object { $_ -in @('Overview', 'Todo') }).Count -gt 0) { $script:UiDirty.NavBadge = $true }
     if ($Status) { $script:UiDirty.Status = $true }
     Invoke-WbFlushUiDirty
 }
@@ -78,8 +79,8 @@ function Request-TaskUiRefresh([string[]]$Pages = @('Overview', 'Todo'), [switch
 }
 function Invoke-WbFlushUiDirty {
     if (-not (Test-WbUiVisible)) { return }
-    if ($script:UiDirty.Status) { Update-StatusBar; $script:UiDirty.Status = $false }
-    if ($script:UiDirty.Overview -or $script:UiDirty.Todo) { Update-NavBadge }
+    $pageRefreshed = $false
+    $taskPageRefreshed = $false
     foreach ($page in @('Overview', 'Todo', 'Settings')) {
         if (-not $script:UiDirty[$page] -or $script:CurrentPage -ne $page) { continue }
         switch ($page) {
@@ -88,7 +89,11 @@ function Invoke-WbFlushUiDirty {
             'Settings' { Update-Settings }
         }
         $script:UiDirty[$page] = $false
+        $pageRefreshed = $true
+        if ($page -in @('Overview', 'Todo')) { $taskPageRefreshed = $true }
     }
+    if (-not $taskPageRefreshed -and $script:UiDirty.NavBadge) { Update-NavBadge }
+    if (-not $pageRefreshed -and $script:UiDirty.Status) { Update-StatusBar }
 }
 
 function Write-AppLog([string]$Text) {
@@ -623,11 +628,10 @@ function Show-Page([string]$Name) {
     if ($Name -eq 'Overview') { Request-WbUiRefresh -Pages @('Overview') }
     if ($Name -eq 'Nand') { Update-NandBindActions }
     if ($Name -in @('Todo', 'Settings')) { Request-WbUiRefresh -Pages @($Name) }
-    Invoke-WbFlushUiDirty
 }
 
 function Update-StatusBar {
-    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { Request-WbUiRefresh -Status; return }
+    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Status = $true; return }
     $s = $script:State
     $txt = ''
     $colorKey = 'Brush.TextMuted'
@@ -643,6 +647,7 @@ function Update-StatusBar {
     }
     $script:Ui.StatusText.Text = $txt
     Set-DynamicForeground $script:Ui.StatusText $colorKey
+    $script:UiDirty.Status = $false
 }
 
 function Update-NavBadge($Views = $null) {
@@ -653,6 +658,7 @@ function Update-NavBadge($Views = $null) {
         $script:Ui.NavTodoBadgeText.Text = [string]$count
         $script:Ui.NavTodoBadge.Background = $(if ($v.Counts.Overdue -gt 0) { Get-Brush 'Brush.Red' } else { Get-Brush 'Brush.Accent' })
     } else { $script:Ui.NavTodoBadge.Visibility = 'Collapsed' }
+    $script:UiDirty.NavBadge = $false
 }
 
 # ------------------------------ 视图行映射与分区收起辅助 ------------------------------
@@ -980,7 +986,7 @@ function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     return (New-Row $values)
 }
 function Update-Overview {
-    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { Request-WbUiRefresh -Pages @('Overview'); return }
+    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Overview = $true; return }
     $now = [datetimeoffset]::Now
     $v = Get-WbTaskViews $script:State $now
     $script:Ui.OverviewTitle.Text = "$(Get-WeekdayCn $now.LocalDateTime)  $($now.LocalDateTime.ToString('M 月 d 日'))"
@@ -1008,6 +1014,7 @@ function Update-Overview {
     Update-OverviewSectionCollapse $personalRows.Count $testRows.Count
     Update-NavBadge $v
     Update-StatusBar
+    $script:UiDirty.Overview = $false
 }
 
 # ------------------------------ 待办 ------------------------------
@@ -1090,7 +1097,7 @@ function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Vie
     return ,($list.ToArray())
 }
 function Update-Todo {
-    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { Request-WbUiRefresh -Pages @('Todo'); return }
+    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Todo = $true; return }
     if (-not $script:PagesLoaded['Todo']) { return }
     $selected = Get-SelectedTodo
     Update-TodoTagFilterOptions
@@ -1150,8 +1157,9 @@ function Update-Todo {
     }
     $script:Ui.TodoArchiveBanner.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
     Update-TodoActions
-    Update-NavBadge
+    Update-NavBadge $v
     Update-StatusBar
+    $script:UiDirty.Todo = $false
 }
 function Update-TodoActions {
     if (-not $script:PagesLoaded['Todo']) { return }
@@ -3307,7 +3315,7 @@ function Open-SettingsRoot {
     else { [void][System.Windows.MessageBox]::Show('目录不存在或无法访问。', '个人工作台') }
 }
 function Update-Settings {
-    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { Request-WbUiRefresh -Pages @('Settings'); return }
+    if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Settings = $true; return }
     if (-not $script:PagesLoaded['Settings']) { return }
     $u = $script:Ui
     $u.SettingsPlanRoot.Text = [string]$script:State.settings.planRoot
@@ -3360,6 +3368,7 @@ function Update-Settings {
     } finally { $script:UpdatingSettings = $false }
     Update-SettingsRdpHint
     Update-StatusBar
+    $script:UiDirty.Settings = $false
 }
 function Save-SettingsRoot {
     $roots = @(Get-WbLogRoots $script:State)
@@ -3468,7 +3477,6 @@ function Initialize-Settings {
             }
         })
     Clear-SettingsSourceEditor
-    Update-Settings
 }
 
 $script:SyncCode = @'
@@ -3591,8 +3599,7 @@ function Start-SyncScan([bool]$Manual) {
         Clear-SyncJob
         Write-AppLog ('无法启动检查：' + $_.Exception.Message)
         Set-SyncFailure ('无法启动检查：' + $_.Exception.Message)
-        Request-WbUiRefresh -Pages @('Overview', 'Todo', 'Settings')
-        Update-StatusBar
+        Request-TaskUiRefresh -IncludeSettings -Status
     }
 }
 function Set-SyncFailure([string]$Message) {
@@ -3779,6 +3786,7 @@ function Update-VisibleUiTimer {
         $script:UiTimer.Start()
     } else {
         $script:UiTimer.Stop()
+        foreach ($page in @('Overview', 'Todo', 'NavBadge', 'Status')) { $script:UiDirty[$page] = $true }
     }
 }
 
@@ -3989,9 +3997,7 @@ function Initialize-ShellAndOverview {
             if ($script:Ui.RootLayout) {
                 $script:Ui.RootLayout.BorderThickness = [System.Windows.Thickness]::new($(if ($isMax) { 0 } else { 1 }))
             }
-            Invoke-WbFlushUiDirty
         })
-    $script:Window.Add_IsVisibleChanged({ Invoke-WbFlushUiDirty })
     $u.ThemeToggle.Add_Click({ Switch-Theme })
     if ($u.SidebarToggle) { $u.SidebarToggle.Add_Click({ Toggle-Sidebar }) }
     if ($u.OverviewSort) { $u.OverviewSort.Add_SelectionChanged({ if (-not $script:UpdatingFilters) { Update-Overview } }) }
@@ -4445,7 +4451,9 @@ try {
                     [void]$refreshPages.Add('Overview'); [void]$refreshPages.Add('Todo')
                 }
                 if ((([datetime]::Now - $script:LastRefresh).TotalSeconds -ge 60)) {
-                    $script:LastRefresh = [datetime]::Now; [void]$refreshPages.Add('Overview')
+                    $script:LastRefresh = [datetime]::Now
+                    if ($script:CurrentPage -eq 'Overview') { [void]$refreshPages.Add('Overview') }
+                    elseif ($script:CurrentPage -eq 'Todo') { [void]$refreshPages.Add('Todo') }
                 }
                 Request-WbUiRefresh -Pages $refreshPages.ToArray() -Status
             } catch { Write-AppLog ('定时刷新出错：' + $_.Exception.Message) }
@@ -4476,6 +4484,7 @@ try {
     $script:SyncTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:SyncTimer.Interval = [TimeSpan]::FromMinutes(30)
     Update-SyncTimerInterval
+    Update-Overview
     $script:SyncTimer.Add_Tick({ try { if (@(Get-WbLogRoots $script:State).Count -gt 0) { Start-SyncScan $false -SkipSave } } catch { Write-AppLog ('定时检查出错：' + $_.Exception.Message) } })
 
     $script:Window.Dispatcher.Add_UnhandledException({

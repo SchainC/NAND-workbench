@@ -84,14 +84,14 @@ try {
     }
     Add-Type -AssemblyName PresentationFramework
     $script:Window = New-Object System.Windows.Window
-    $script:UiDirty = @{ Overview = $true; Todo = $false; Settings = $false; Status = $true }
+    $script:UiDirty = @{ Overview = $true; Todo = $false; Settings = $false; NavBadge = $false; Status = $true }
     $script:CurrentPage = 'Overview'
-    $script:draws = 0
-    function Update-StatusBar { $script:draws++ }
-    function Update-NavBadge { }
-    function Update-Overview { $script:draws++ }
-    function Update-Todo { $script:draws++ }
-    function Update-Settings { $script:draws++ }
+    $script:draws = 0; $script:badgeDraws = 0
+    function Update-StatusBar { $script:draws++; $script:UiDirty.Status = $false }
+    function Update-NavBadge { $script:badgeDraws++; $script:UiDirty.NavBadge = $false }
+    function Update-Overview { $script:draws++; $script:UiDirty.NavBadge = $false; $script:UiDirty.Status = $false }
+    function Update-Todo { $script:draws++; $script:UiDirty.NavBadge = $false; $script:UiDirty.Status = $false }
+    function Update-Settings { $script:draws++; $script:UiDirty.Status = $false }
     function Write-AppLog($Text) { }
     $script:Window.Show()
     Assert-True (Test-WbUiVisible) 'Shown window is visible'
@@ -103,7 +103,14 @@ try {
     Assert-True (-not (Test-WbUiVisible)) 'Minimized window is not visible'
     $script:Window.WindowState = [System.Windows.WindowState]::Normal
     Invoke-WbFlushUiDirty
-    Assert-True ($script:draws -eq 2 -and -not $script:UiDirty.Status -and -not $script:UiDirty.Overview) 'Restored window flushes dirty flags'
+    Assert-True ($script:draws -eq 1 -and -not $script:UiDirty.Status -and -not $script:UiDirty.Overview) 'Restored window flushes dirty flags once'
+    $script:UiDirty = @{ Overview = $true; Todo = $true; Settings = $false; NavBadge = $true; Status = $true }; $script:CurrentPage = 'Nand'
+    Invoke-WbFlushUiDirty
+    Assert-True ($script:draws -eq 2 -and $script:badgeDraws -eq 1 -and -not $script:UiDirty.Status -and -not $script:UiDirty.NavBadge -and $script:UiDirty.Overview -and $script:UiDirty.Todo) 'Status-only flush recalculates the badge once while background pages stay dirty'
+    Request-WbUiRefresh -Status
+    Request-WbUiRefresh -Status
+    Assert-True ($script:draws -eq 4 -and $script:badgeDraws -eq 1 -and -not $script:UiDirty.Status -and -not $script:UiDirty.NavBadge -and $script:UiDirty.Overview -and $script:UiDirty.Todo) 'Repeated status-only refreshes do not recalculate the badge while background pages stay dirty'
+    $script:CurrentPage = 'Overview'
     $tick = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $node.Extent.Text -match 'NandOverdueIds' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1
     if (-not $tick) { throw 'Missing UI timer callback' }
     $tickCallback = [scriptblock]::Create($tick.ScriptBlock.Extent.Text.TrimStart('{').TrimEnd('}'))
@@ -116,7 +123,7 @@ try {
     Assert-True ($script:draws -eq $beforeDraws -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Status) 'Hidden UI timer queues refresh without redrawing'
     $script:Window.Show()
     Invoke-WbFlushUiDirty
-    Assert-True (-not $script:UiDirty.Status -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:draws -eq ($beforeDraws + 2)) 'Visible window flushes status and active-page dirtiness'
+    Assert-True (-not $script:UiDirty.Status -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:draws -eq ($beforeDraws + 1)) 'Visible window flushes the active page and leaves the background page dirty'
     $script:Window.Close()
     Invoke-WbFlushUiDirty
     Assert-True (-not (Test-WbUiVisible)) 'Closed window is handled without error'
@@ -157,6 +164,70 @@ try {
     $shown.shown = @{ 'active|x' = $now.AddDays(-100).ToString('o'); 'old|x' = $now.AddDays(-100).ToString('o'); 'recent|x' = $now.AddDays(-1).ToString('o'); 'deleted|x' = $now.ToString('o') }
     Register-WbShown $shown @() $now
     Assert-True ($shown.shown.ContainsKey('active|x') -and $shown.shown.ContainsKey('recent|x') -and -not $shown.shown.ContainsKey('old|x') -and -not $shown.shown.ContainsKey('deleted|x')) 'Shown pruning retains active and recent entries'
+
+    $initSettingsAst = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Initialize-Settings' }, $true)
+    $hasSettingsRefresh = ($null -ne $initSettingsAst -and $null -ne $initSettingsAst.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Update-Settings' }, $true))
+    Assert-True ($null -ne $initSettingsAst -and -not $hasSettingsRefresh) 'Initialize-Settings does not double-refresh before Show-Page'
+
+    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings')) {
+        $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+        if (-not $definition) { throw "Missing WPF function $name" }
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function New-UiStub { [pscustomobject]@{ Text = ''; Visibility = ''; Background = $null; Content = ''; FontWeight = ''; ToolTip = ''; IsChecked = $false } }
+    $script:Ui = @{}
+    foreach ($key in @('StatusText', 'NavTodoBadge', 'NavTodoBadgeText', 'OverviewTitle', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar', 'OverviewSort', 'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty', 'TodoStatusFilter', 'TodoTagFilter', 'TodoSearch', 'TodoSort', 'TodoGrid', 'TodoEmpty', 'TodoListTitle', 'TodoArchiveToggle', 'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoArchiveBanner', 'SettingsPlanRoot', 'SettingsSyncMinutes', 'SettingsRootGrid', 'SettingsSourceGrid', 'SettingsSourceHint', 'SettingsPlanHint', 'SettingsLast', 'SettingsMessages', 'SettingsTest', 'SettingsRecovery', 'SettingsDataPath', 'SettingsAutoArchiveOnDone', 'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon')) {
+        $script:Ui[$key] = New-UiStub
+    }
+    function Get-WeekdayCn($Date) { '周六' }
+    function Set-DynamicForeground($Control, [string]$Key) { }
+    function Get-Brush([string]$Key) { $null }
+    function Get-ComboSelectedTag($Combo, [string]$Default = '') { return $Default }
+    function Set-GridItems($Grid, $Rows) { }
+    function Update-OverviewSectionCollapse([int]$PersonalCount, [int]$TestCount) { }
+    function Get-SelectedTodo { return $null }
+    function Update-TodoTagFilterOptions { }
+    function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Views) { return @() }
+    function Update-TodoActions { }
+    function Get-SettingsRootRows { return @() }
+    function Get-SettingsSourceRows { return @() }
+    function Update-SettingsRdpHint { }
+    $script:State = New-WbState
+    $script:Load = @{ Recovered = $false; Errors = @() }
+    $script:Sync = @{ Busy = $false }
+    $script:Filter = 'All'
+    $script:ShowArchive = $false
+    $script:ContentRendered = $true
+    $script:Window = @{ IsVisible = $true; WindowState = 'Normal' }
+
+    $script:PagesLoaded = @{ Todo = $false; Settings = $false }
+    $script:UiDirty = @{ Overview = $true; Todo = $true; Settings = $true; NavBadge = $true; Status = $true }
+    Update-Todo
+    Update-Settings
+    Assert-True ($script:UiDirty.Todo -and $script:UiDirty.Settings) 'Unloaded pages retain dirty flags on direct refresh'
+
+    $script:PagesLoaded = @{ Todo = $true; Settings = $true }
+    $script:Window.IsVisible = $false
+    $script:UiDirty = @{ Overview = $false; Todo = $false; Settings = $false; NavBadge = $false; Status = $false }
+    Update-StatusBar; Update-Overview; Update-Todo; Update-Settings
+    Assert-True ($script:UiDirty.Status -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings) 'Hidden window sets dirty flags on direct refresh'
+
+    $script:Window.IsVisible = $true
+    $script:UiDirty = @{ Overview = $true; Todo = $true; Settings = $true; NavBadge = $true; Status = $true }
+    Update-StatusBar
+    Assert-True (-not $script:UiDirty.Status -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings -and $script:UiDirty.NavBadge) 'Direct Update-StatusBar clears only Status dirty flag'
+    $script:UiDirty.Status = $true
+    Update-Overview
+    Assert-True (-not $script:UiDirty.Overview -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and $script:UiDirty.Todo -and $script:UiDirty.Settings) 'Direct Update-Overview clears Overview, NavBadge, and Status flags'
+    $script:origTaskViews = ${function:Get-WbTaskViews}
+    $script:taskViewCalls = 0
+    function Get-WbTaskViews { param($State, $Now) $script:taskViewCalls++; & $script:origTaskViews $State $Now }
+    $script:UiDirty.NavBadge = $true; $script:UiDirty.Status = $true
+    Update-Todo
+    Assert-True (-not $script:UiDirty.Todo -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and $script:UiDirty.Settings -and $script:taskViewCalls -eq 1) 'Direct Update-Todo clears flags and reuses task views for NavBadge'
+    $script:UiDirty.Status = $true
+    Update-Settings
+    Assert-True (-not $script:UiDirty.Settings -and -not $script:UiDirty.Status) 'Direct Update-Settings clears Settings and Status flags'
 } finally {
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue
 }
