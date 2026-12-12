@@ -23,3 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\wpf\encoding-lint.ps1
 ```
 
 退出码必须为 0。新增/修改任何 `.ps1` 后都要跑；它也是 `tests/wpf/README.md` 里的常规回归项。
+
+## 文档分类
+
+`docs\` 里的文档按用途分四类：修 bug、回归、审计问题和对已有功能的改进放 `docs\fix\`；新功能、新需求和架构迁移方案放 `docs\upgrade\`；其余现行文档（使用说明、设计规范、测试与排查记录）放 `docs\` 根目录；已过时的文档放 `docs\archive\` 并在 `docs\archive\README.md` 登记原位置和原因。判断顺序和归档规则见 `docs\README.md`。
