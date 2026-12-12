@@ -28,6 +28,7 @@ $script:PagesLoaded = @{ Overview = $true }
 $script:PresetsLoaded = $false
 $script:Mutex = $null
 $script:ForceExit = $false
+$script:ClosePromptActive = $false
 $script:RestartRequested = $false
 $script:NotifyInitialized = $false
 $script:NotifyMutexSuffix = ''
@@ -1370,6 +1371,44 @@ function Load-DialogRoot {
     $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
     $fs = [System.IO.File]::OpenRead($path)
     try { return [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+}
+function Show-CloseConfirmDialog {
+    $d = New-PanelWindow 'CloseConfirmDialogPanel' '关闭个人工作台'
+    $root = $d.Root; $win = $d.Window
+    $win.WindowStyle = 'None'
+    $win.AllowsTransparency = $true
+    $win.Background = [System.Windows.Media.Brushes]::Transparent
+    $cancel = $root.FindName('CloseConfirmCancel')
+    $exit = $root.FindName('CloseConfirmExit')
+    $tray = $root.FindName('CloseConfirmTray')
+    $dontAsk = $root.FindName('CloseConfirmDontAsk')
+    Initialize-Notifications
+    $trayAvailable = [bool]($global:WbNotify -and $global:WbNotify.TrayIcon)
+    if (-not $trayAvailable) {
+        $tray.IsEnabled = $false
+        $tray.IsDefault = $false
+        $exit.IsDefault = $true
+        $tray.ToolTip = '系统托盘不可用，请选择退出应用。'
+    } else {
+        $tray.IsDefault = [bool]$script:State.settings.closeToTray
+        $exit.IsDefault = -not [bool]$script:State.settings.closeToTray
+    }
+    $cancel.Add_Click({ $win.Tag = @{ Choice = 'Cancel'; DontAsk = $false }; $win.Close() }.GetNewClosure())
+    $exit.Add_Click({ $win.Tag = @{ Choice = 'Exit'; DontAsk = [bool]$dontAsk.IsChecked }; $win.Close() }.GetNewClosure())
+    $tray.Add_Click({ $win.Tag = @{ Choice = 'Tray'; DontAsk = [bool]$dontAsk.IsChecked }; $win.Close() }.GetNewClosure())
+    [void]$win.ShowDialog()
+    if ($null -eq $win.Tag) { return @{ Choice = 'Cancel'; DontAsk = $false } }
+    return $win.Tag
+}
+function Set-CloseDialogPreference([string]$Choice, [bool]$DontAsk) {
+    if ($Choice -notin @('Tray', 'Exit')) { return $false }
+    if ($DontAsk) {
+        $script:State.settings.confirmClose = $false
+        $script:State.settings.closeToTray = ($Choice -eq 'Tray')
+        Save-State
+        Sync-TraySettingsUi
+    }
+    return $true
 }
 function New-PanelWindow([string]$PanelName, [string]$Title) {
     Write-Diag "New-PanelWindow $PanelName"
@@ -3362,6 +3401,7 @@ function Update-Settings {
     $script:UpdatingSettings = $true
     try {
         $u.SettingsCloseToTray.IsChecked = [bool]$script:State.settings.closeToTray
+        if ($u.SettingsConfirmClose) { $u.SettingsConfirmClose.IsChecked = [bool]$script:State.settings.confirmClose }
         $u.SettingsNotifyPopup.IsChecked = [bool]$script:State.settings.notifyPopup
         $u.SettingsNotifyFlash.IsChecked = [bool]$script:State.settings.notifyFlash
         $u.SettingsNotifyBalloon.IsChecked = [bool]$script:State.settings.notifyBalloon
@@ -3457,7 +3497,7 @@ function Initialize-Settings {
         $u.SettingsAutoArchiveOnDone.Add_Unchecked($saveAutoArchive)
     }
     foreach ($pair in @(
-            @('closeToTray', $u.SettingsCloseToTray), @('notifyPopup', $u.SettingsNotifyPopup),
+            @('closeToTray', $u.SettingsCloseToTray), @('confirmClose', $u.SettingsConfirmClose), @('notifyPopup', $u.SettingsNotifyPopup),
             @('notifyFlash', $u.SettingsNotifyFlash), @('notifyBalloon', $u.SettingsNotifyBalloon)
         )) {
         $pair[1].Tag = $pair[0]
@@ -3914,7 +3954,7 @@ $script:UiNamesByPage = @{
         'SettingsRootGrid', 'SettingsRootAdd', 'SettingsRootRemove', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
         'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone',
-        'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
+        'SettingsCloseToTray', 'SettingsConfirmClose', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
         'SettingsSyncMinutes', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
@@ -4498,12 +4538,29 @@ try {
 
     $script:Window.Add_Closing({
             param($s, $e)
-            if ($script:ForceExit -or $script:IsAutomatedRun -or [System.Environment]::HasShutdownStarted -or -not [bool]$script:State.settings.closeToTray) { return }
-            Initialize-Notifications
-            if ($global:WbNotify -and $global:WbNotify.TrayIcon) {
-                $e.Cancel = $true
-                $s.Hide()
+            if ($script:ForceExit -or $script:IsAutomatedRun -or [System.Environment]::HasShutdownStarted) { return }
+            if (-not [bool]$script:State.settings.confirmClose) {
+                if (-not [bool]$script:State.settings.closeToTray) { return }
+                Initialize-Notifications
+                if ($global:WbNotify -and $global:WbNotify.TrayIcon) { $e.Cancel = $true; $s.Hide() }
+                return
             }
+            $e.Cancel = $true
+            if ($script:ClosePromptActive) { return }
+            $script:ClosePromptActive = $true
+            $script:Window.Dispatcher.BeginInvoke([Action] {
+                    try {
+                        $decision = Show-CloseConfirmDialog
+                        if ($decision.Choice -eq 'Cancel') { return }
+                        [void](Set-CloseDialogPreference ([string]$decision.Choice) ([bool]$decision.DontAsk))
+                        if ($decision.Choice -eq 'Tray') {
+                            Initialize-Notifications
+                            if ($global:WbNotify -and $global:WbNotify.TrayIcon) { $script:Window.Hide() }
+                            else { Request-WorkbenchExit }
+                        } else { Request-WorkbenchExit }
+                    } catch { Write-AppLog ('关闭确认处理失败：' + $_.Exception.Message) }
+                    finally { $script:ClosePromptActive = $false }
+                }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
         })
 
     $script:Window.Add_Closed({

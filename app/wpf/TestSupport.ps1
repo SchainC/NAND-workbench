@@ -1091,6 +1091,15 @@ function Run-Prop1UxTest {
 
         # 7. 设置页 autoArchiveOnDone 开关 + 自动归档 + 撤销恢复
         Show-Page 'Settings'
+        $closeAsk = $script:Ui.SettingsConfirmClose
+        Add-FtCheck '设置页显示关闭确认默认状态' ([bool]$closeAsk.IsChecked -and [bool]$script:State.settings.confirmClose)
+        [void](Set-CloseDialogPreference 'Exit' $true)
+        Add-FtCheck '不再询问并退出会关闭确认且更新关闭偏好' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and -not [bool]$closeAsk.IsChecked -and -not [bool]$script:Ui.SettingsCloseToTray.IsChecked)
+        [void](Set-CloseDialogPreference 'Tray' $false)
+        Add-FtCheck '未勾不再询问时保留当前关闭偏好' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray)
+        $closeAsk.IsChecked = $true
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '设置页重新启用关闭确认并保存' ([bool]$script:State.settings.confirmClose)
         $chk = $script:Ui.SettingsAutoArchiveOnDone
         Add-FtCheck '设置页 autoArchiveOnDone 默认未勾选' (-not [bool]$chk.IsChecked -and -not [bool]$script:State.settings.autoArchiveOnDone)
         $chk.IsChecked = $true
