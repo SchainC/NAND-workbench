@@ -47,7 +47,7 @@ $env:WB_WPF_DIAG = $diag
 $env:WB_PROP1_TEST = '1'
 Remove-Item Env:WB_SMOKE -ErrorAction SilentlyContinue
 Remove-Item Env:WB_TODO_TEST -ErrorAction SilentlyContinue
-& powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log
+& powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log # encoding-lint: allow (evidence log, never parsed)
 $exit = $LASTEXITCODE
 Remove-Item Env:WB_PROP1_TEST -ErrorAction SilentlyContinue
 

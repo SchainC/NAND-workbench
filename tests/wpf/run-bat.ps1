@@ -17,6 +17,27 @@ function New-RepoCopy([string]$Destination) {
     foreach ($item in $items) { Copy-Item -LiteralPath $item.FullName -Destination $Destination -Recurse -Force }
     return $Destination
 }
+# Run a BAT through cmd.exe and capture stdout+stderr as UTF-8 bytes. The BAT prints UTF-8 (chcp 65001), so the
+# capture must not depend on the console code page or on PowerShell's *> redirection (see AGENTS.md).
+function Invoke-BatCapture([string]$BatPath, [string[]]$BatArgs = @()) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $env:ComSpec
+    $psi.Arguments = '/d /c ""' + $BatPath + '" ' + (@($BatArgs) -join ' ') + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Close()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $proc.ExitCode; Output = ($outTask.Result + $errTask.Result) }
+}
 function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$ExpectedPage) {
     $dir = Join-Path $run $Name
     [void][IO.Directory]::CreateDirectory($dir)
@@ -28,9 +49,9 @@ function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$
     $env:WB_WPF_DIAG = Join-Path $dir 'diag.log'
     Remove-Item Env:WB_SMOKE -ErrorAction SilentlyContinue
     $bat = Join-Path $Root '启动个人工作台.bat'
-    $argLine = (@($BatArgs) + @('-AutoCloseSeconds', '2', '-MarkerPath', ('"' + $marker + '"'))) -join ' '
-    & cmd.exe /d /c ('"' + $bat + '" ' + $argLine) *> (Join-Path $dir 'stdout.log')
-    $exit = $LASTEXITCODE
+    $cap = Invoke-BatCapture $bat (@($BatArgs) + @('-AutoCloseSeconds', '2', '-MarkerPath', ('"' + $marker + '"')))
+    [IO.File]::WriteAllText((Join-Path $dir 'stdout.log'), $cap.Output, (New-Object Text.UTF8Encoding($false)))
+    $exit = $cap.ExitCode
     $fail = New-Object System.Collections.Generic.List[string]
     if ($exit -ne 0) { $fail.Add("退出码 $exit") }
     $m = $null
@@ -52,9 +73,10 @@ try {
 
     # 2. 旧版入口参数明确返回已移除提示
     $legacyOutput = Join-Path $run 'legacy-removed.log'
-    & cmd.exe /d /c ('"' + (Join-Path $mainCopy '启动个人工作台.bat') + '" -Legacy') *> $legacyOutput
-    $legacyExit = $LASTEXITCODE
-    $legacyText = [IO.File]::ReadAllText($legacyOutput, [Text.Encoding]::Default)
+    $legacyCap = Invoke-BatCapture (Join-Path $mainCopy '启动个人工作台.bat') @('-Legacy')
+    [IO.File]::WriteAllText($legacyOutput, $legacyCap.Output, (New-Object Text.UTF8Encoding($false)))
+    $legacyExit = $legacyCap.ExitCode
+    $legacyText = $legacyCap.Output
     $legacyPass = ($legacyExit -eq 6 -and $legacyText -match 'WinForms.*已移除')
     $script:rows += [pscustomobject]@{ Case = 'legacy-removed'; ExitCode = $legacyExit; Passed = $legacyPass; Failures = $(if ($legacyPass) { @() } else { @('未返回已移除提示或退出码错误') }); Form = ''; Directory = $run }
 
@@ -69,9 +91,10 @@ try {
     [IO.File]::WriteAllText($xaml, ($text -replace '</Window>', '<Broken>'), (New-Object Text.UTF8Encoding($false)))
     $brokenBat = Join-Path $brokenCopy '启动个人工作台.bat'
     $brokenOutput = Join-Path $run 'wpf-init-failed.log'
-    & cmd.exe /d /c ('"' + $brokenBat + '" -AutoCloseSeconds 2') *> $brokenOutput
-    $brokenExit = $LASTEXITCODE
-    $brokenText = [IO.File]::ReadAllText($brokenOutput, [Text.Encoding]::Default)
+    $brokenCap = Invoke-BatCapture $brokenBat @('-AutoCloseSeconds', '2')
+    [IO.File]::WriteAllText($brokenOutput, $brokenCap.Output, (New-Object Text.UTF8Encoding($false)))
+    $brokenExit = $brokenCap.ExitCode
+    $brokenText = $brokenCap.Output
     $brokenPass = ($brokenExit -eq 4 -and $brokenText -match 'WPF 初始化失败' -and $brokenText -notmatch 'Workbench\.ps1')
     $script:rows += [pscustomobject]@{ Case = 'wpf-init-failure'; ExitCode = $brokenExit; Passed = $brokenPass; Failures = $(if ($brokenPass) { @() } else { @('初始化失败未返回明确 WPF 错误提示') }); Form = ''; Directory = $run }
 } finally {

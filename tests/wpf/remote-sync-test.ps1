@@ -417,7 +417,7 @@ try {
     $strictPlan = Join-Path $strictRoot 'Provisional.json'
     Copy-Item -LiteralPath $provisionalPlan -Destination $strictPlan -Force
     $strictOtherPlan = Join-Path $rejectDir 'Provisional.json'
-    Write-TestFile $strictOtherPlan ((Get-Content -LiteralPath $strictPlan -Raw) -replace 'Provisional ETA', 'Provisional ETA Other')
+    Write-TestFile $strictOtherPlan ((Get-Content -LiteralPath $strictPlan -Raw -Encoding UTF8) -replace 'Provisional ETA', 'Provisional ETA Other')
     $strictInitial = Join-Path $strictRoot 'session500000.dat'
     Write-TestFile $strictInitial ("<Script> $strictPlan`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n[20261203-101020]program_01 <block> 100 <cycle> 100`r`n")
     $strictPlanObj = New-WbPlan $strictPlan

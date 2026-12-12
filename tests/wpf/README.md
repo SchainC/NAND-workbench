@@ -29,6 +29,9 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\theme-test.ps1') -Re
 
 # 检查标题和正文的实际字形是否来自工作台随附的 Medium 和 Regular 字体文件
 powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\font-test.ps1') -Repo $repo
+
+# 编码静态检查（Windows PowerShell 5.1 陷阱：裸 Get-Content/重定向、[Encoding]::Default、无 BOM 中文脚本）；规则见仓库根 AGENTS.md
+powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\encoding-lint.ps1') -Repo $repo
 ```
 
 每个脚本都会打印证据目录，并在同目录写入 `results.json`、`ui-results.json` 或 `bat-results.json`；失败时退出码为 `1`。

@@ -1,0 +1,10 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+
+# Windows PowerShell 5.1 parses a .ps1 without BOM as ANSI; keep the BOM.
+[*.ps1]
+charset = utf-8-bom

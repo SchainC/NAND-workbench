@@ -101,7 +101,7 @@ Run-Case 'drift-update' {
     Assert ($r['Ok']) '更新部署失败'
     $scan2 = Get-SmTargetSkills $agentDir $state 'agent' 'test-agent' $lib
     Assert (-not $scan2[0]['drift']) '更新后 drift 应消除'
-    Assert ((Get-Content (Join-Path $agentDir 'hello-skill\SKILL.md') -Raw) -match 'updated line') '目标内容未更新'
+    Assert ((Get-Content (Join-Path $agentDir 'hello-skill\SKILL.md') -Raw -Encoding UTF8) -match 'updated line') '目标内容未更新'
 }
 
 # 5. 非 tracked 目标冲突
@@ -115,10 +115,10 @@ Run-Case 'target-conflict' {
     $state = New-SmState
     $r = Deploy-SmSkill $lib 'hello-skill' $agentDir $state 'agent' 'test-agent'
     Assert (-not $r['Ok'] -and $r['Code'] -eq 'TARGET_CONFLICT') '外部同名目录应返回 TARGET_CONFLICT'
-    Assert ((Get-Content (Join-Path $ext 'SKILL.md') -Raw) -match 'external body') '冲突时不应改动外部内容'
+    Assert ((Get-Content (Join-Path $ext 'SKILL.md') -Raw -Encoding UTF8) -match 'external body') '冲突时不应改动外部内容'
     $r2 = Deploy-SmSkill $lib 'hello-skill' $agentDir $state 'agent' 'test-agent' -Force
     Assert ($r2['Ok']) 'Force 覆盖失败'
-    Assert ((Get-Content (Join-Path $ext 'SKILL.md') -Raw) -match 'tiny test skill') 'Force 后内容应为库版本'
+    Assert ((Get-Content (Join-Path $ext 'SKILL.md') -Raw -Encoding UTF8) -match 'tiny test skill') 'Force 后内容应为库版本'
 }
 
 # 6. 移除部署

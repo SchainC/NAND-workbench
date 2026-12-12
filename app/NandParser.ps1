@@ -282,7 +282,7 @@ function ConvertFrom-WbSessionHeader([string]$Path, [byte[]]$Buffer, [int]$Count
     if ($firstAscii.Success) { $headCount = $firstAscii.Index }
     elseif ($Truncated) { $headCount = $asciiHead.LastIndexOf("`n") + 1 }
     try { $headText = [System.Text.UTF8Encoding]::new($false, $true).GetString($Buffer, $off, $headCount) }
-    catch { $headText = [System.Text.Encoding]::Default.GetString($Buffer, $off, $headCount) }
+    catch { $headText = [System.Text.Encoding]::Default.GetString($Buffer, $off, $headCount) } # encoding-lint: allow (deliberate ANSI fallback for legacy session files)
     $firstTime = $null
     if ($firstAscii.Success) {
         # 未换行末条可能是不完整的时间记录，不能用它把候选永久筛除。

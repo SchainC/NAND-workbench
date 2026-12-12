@@ -17,7 +17,7 @@ $app = Join-Path $Repo 'app\WorkbenchWpf.ps1'
 $env:PERSONAL_WORKBENCH_STATE_DIR = $state
 $env:WB_WPF_DIAG = $diag
 $env:WB_SMOKE = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' + (Join-Path $fixtures 'multi-session120000.dat') + '|' + (Join-Path $fixtures 'QA PE Multi.json')
-& powershell.exe -NoProfile -STA -File $app -ThemeRegressionDir $shots *> (Join-Path $run 'stdout.log')
+& powershell.exe -NoProfile -STA -File $app -ThemeRegressionDir $shots *> (Join-Path $run 'stdout.log') # encoding-lint: allow (evidence log, never parsed)
 $exit = $LASTEXITCODE
 
 $failures = New-Object System.Collections.Generic.List[string]

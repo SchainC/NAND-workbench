@@ -57,7 +57,7 @@ foreach ($case in $cases) {
     $env:SM_STATE_DIR = $state
     $env:SM_WPF_DIAG = $diag
     $env:SM_SMOKE = $case
-    & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log
+    & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log # encoding-lint: allow (evidence log, never parsed)
     $exit = $LASTEXITCODE
 
     $fail = New-Object System.Collections.Generic.List[string]

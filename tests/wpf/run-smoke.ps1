@@ -43,7 +43,7 @@ foreach ($case in $cases) {
     $env:WB_WPF_DIAG = $diag
     $env:WB_SMOKE = $spec.Smoke
     $log = Join-Path $dir 'stdout.log'
-    & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log
+    & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds $AutoCloseSeconds -MarkerPath $marker *> $log # encoding-lint: allow (evidence log, never parsed)
     $exit = $LASTEXITCODE
     $fail = New-Object System.Collections.Generic.List[string]
     if ($exit -ne 0) { $fail.Add("退出码 $exit") }

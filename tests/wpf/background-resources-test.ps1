@@ -24,7 +24,7 @@ $bomHeader = Read-WbSessionHeader $base
 Assert-True ($bomHeader.Script -eq $planPath -and $bomHeader.Die -eq '85' -and $bomHeader.FirstEventTime -eq $session.FirstEventTime) 'UTF-8 BOM header screening must agree with full parsing'
 $ansiPath = Join-Path $root 'session-ansi.dat'
 $ansiText = "<Script> $planPath`r`n<Die> 85`r`n[20261203-100000]program_01 <block> 100 <cycle> 0`r`n"
-[IO.File]::WriteAllBytes($ansiPath, [Text.Encoding]::Default.GetBytes($ansiText))
+[IO.File]::WriteAllBytes($ansiPath, [Text.Encoding]::Default.GetBytes($ansiText)) # encoding-lint: allow (ANSI fixture mirrors the parser's ANSI fallback)
 $ansiHeader = Read-WbSessionHeader $ansiPath; $ansiFull = Read-WbSession $ansiPath
 Assert-True ($ansiHeader.Script -eq $ansiFull.Script -and $ansiHeader.Die -eq $ansiFull.Die -and $ansiHeader.FirstEventTime -eq $ansiFull.FirstEventTime) 'ANSI header screening must agree with full parsing'
 $longHeadPath = Join-Path $root 'session-long-head.dat'
