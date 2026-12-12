@@ -1401,14 +1401,11 @@ function Show-CloseConfirmDialog {
     return $win.Tag
 }
 function Set-CloseDialogPreference([string]$Choice, [bool]$DontAsk) {
-    if ($Choice -notin @('Tray', 'Exit')) { return $false }
-    if ($DontAsk) {
-        $script:State.settings.confirmClose = $false
-        $script:State.settings.closeToTray = ($Choice -eq 'Tray')
-        Save-State
-        Sync-TraySettingsUi
-    }
-    return $true
+    if ($Choice -notin @('Tray', 'Exit')) { return }
+    $script:State.settings.closeToTray = ($Choice -eq 'Tray')
+    if ($DontAsk) { $script:State.settings.confirmClose = $false }
+    Save-State
+    Sync-TraySettingsUi
 }
 function New-PanelWindow([string]$PanelName, [string]$Title) {
     Write-Diag "New-PanelWindow $PanelName"
@@ -3400,8 +3397,12 @@ function Update-Settings {
     }
     $script:UpdatingSettings = $true
     try {
-        $u.SettingsCloseToTray.IsChecked = [bool]$script:State.settings.closeToTray
-        if ($u.SettingsConfirmClose) { $u.SettingsConfirmClose.IsChecked = [bool]$script:State.settings.confirmClose }
+        if ($u.SettingsCloseBehavior) {
+            $closeMode = if ([bool]$script:State.settings.confirmClose) { 'Ask' } elseif ([bool]$script:State.settings.closeToTray) { 'Tray' } else { 'Exit' }
+            foreach ($item in @($u.SettingsCloseBehavior.Items)) {
+                if ([string]$item.Tag -eq $closeMode) { $u.SettingsCloseBehavior.SelectedItem = $item; break }
+            }
+        }
         $u.SettingsNotifyPopup.IsChecked = [bool]$script:State.settings.notifyPopup
         $u.SettingsNotifyFlash.IsChecked = [bool]$script:State.settings.notifyFlash
         $u.SettingsNotifyBalloon.IsChecked = [bool]$script:State.settings.notifyBalloon
@@ -3497,7 +3498,7 @@ function Initialize-Settings {
         $u.SettingsAutoArchiveOnDone.Add_Unchecked($saveAutoArchive)
     }
     foreach ($pair in @(
-            @('closeToTray', $u.SettingsCloseToTray), @('confirmClose', $u.SettingsConfirmClose), @('notifyPopup', $u.SettingsNotifyPopup),
+            @('notifyPopup', $u.SettingsNotifyPopup),
             @('notifyFlash', $u.SettingsNotifyFlash), @('notifyBalloon', $u.SettingsNotifyBalloon)
         )) {
         $pair[1].Tag = $pair[0]
@@ -3510,6 +3511,16 @@ function Initialize-Settings {
         $pair[1].Add_Checked($handler)
         $pair[1].Add_Unchecked($handler)
     }
+    $u.SettingsCloseBehavior.Add_SelectionChanged({
+            param($s, $e)
+            if ($script:UpdatingSettings -or $null -eq $s.SelectedItem) { return }
+            switch (Get-ComboSelectedTag $s 'Ask') {
+                'Ask' { $script:State.settings.confirmClose = $true }
+                'Tray' { $script:State.settings.confirmClose = $false; $script:State.settings.closeToTray = $true }
+                'Exit' { $script:State.settings.confirmClose = $false; $script:State.settings.closeToTray = $false }
+            }
+            Save-State
+        })
     $u.SettingsTestNotify.Add_Click({
             Initialize-Notifications
             if (Get-Command Show-CompletionPopup -ErrorAction SilentlyContinue) {
@@ -3954,7 +3965,7 @@ $script:UiNamesByPage = @{
         'SettingsRootGrid', 'SettingsRootAdd', 'SettingsRootRemove', 'SettingsOpen', 'SettingsLast', 'SettingsSave',
         'SettingsTest', 'SettingsMessages', 'SettingsRecovery', 'SettingsDataPath', 'SettingsOpenData', 'SettingsCopyPath',
         'SettingsPlanRoot', 'SettingsPlanBrowse', 'SettingsPlanSave', 'SettingsPlanHint', 'SettingsAutoArchiveOnDone',
-        'SettingsCloseToTray', 'SettingsConfirmClose', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
+        'SettingsCloseBehavior', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon', 'SettingsTestNotify',
         'SettingsSyncMinutes', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
@@ -4552,9 +4563,8 @@ try {
                     try {
                         $decision = Show-CloseConfirmDialog
                         if ($decision.Choice -eq 'Cancel') { return }
-                        [void](Set-CloseDialogPreference ([string]$decision.Choice) ([bool]$decision.DontAsk))
+                        Set-CloseDialogPreference ([string]$decision.Choice) ([bool]$decision.DontAsk)
                         if ($decision.Choice -eq 'Tray') {
-                            Initialize-Notifications
                             if ($global:WbNotify -and $global:WbNotify.TrayIcon) { $script:Window.Hide() }
                             else { Request-WorkbenchExit }
                         } else { Request-WorkbenchExit }

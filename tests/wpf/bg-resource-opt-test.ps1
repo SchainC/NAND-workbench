@@ -176,8 +176,9 @@ try {
     }
     function New-UiStub { [pscustomobject]@{ Text = ''; Visibility = ''; Background = $null; Content = ''; FontWeight = ''; ToolTip = ''; IsChecked = $false } }
     $script:Ui = @{}
-    foreach ($key in @('StatusText', 'NavTodoBadge', 'NavTodoBadgeText', 'OverviewTitle', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar', 'OverviewSort', 'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty', 'TodoStatusFilter', 'TodoTagFilter', 'TodoSearch', 'TodoSort', 'TodoGrid', 'TodoEmpty', 'TodoListTitle', 'TodoArchiveToggle', 'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoArchiveBanner', 'SettingsPlanRoot', 'SettingsSyncMinutes', 'SettingsRootGrid', 'SettingsSourceGrid', 'SettingsSourceHint', 'SettingsPlanHint', 'SettingsLast', 'SettingsMessages', 'SettingsTest', 'SettingsRecovery', 'SettingsDataPath', 'SettingsAutoArchiveOnDone', 'SettingsCloseToTray', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon')) {
+    foreach ($key in @('StatusText', 'NavTodoBadge', 'NavTodoBadgeText', 'OverviewTitle', 'KpiToday', 'KpiWeek', 'KpiOverdue', 'KpiOverdueBar', 'OverviewSort', 'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty', 'TodoStatusFilter', 'TodoTagFilter', 'TodoSearch', 'TodoSort', 'TodoGrid', 'TodoEmpty', 'TodoListTitle', 'TodoArchiveToggle', 'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoArchiveBanner', 'SettingsPlanRoot', 'SettingsSyncMinutes', 'SettingsRootGrid', 'SettingsSourceGrid', 'SettingsSourceHint', 'SettingsPlanHint', 'SettingsLast', 'SettingsMessages', 'SettingsTest', 'SettingsRecovery', 'SettingsDataPath', 'SettingsAutoArchiveOnDone', 'SettingsCloseBehavior', 'SettingsNotifyPopup', 'SettingsNotifyFlash', 'SettingsNotifyBalloon')) {
         $script:Ui[$key] = New-UiStub
+        if ($key -eq 'SettingsCloseBehavior') { $script:Ui[$key] | Add-Member NoteProperty Items @(); $script:Ui[$key] | Add-Member NoteProperty SelectedItem $null }
     }
     function Get-WeekdayCn($Date) { '周六' }
     function Set-DynamicForeground($Control, [string]$Key) { }

@@ -1091,15 +1091,28 @@ function Run-Prop1UxTest {
 
         # 7. 设置页 autoArchiveOnDone 开关 + 自动归档 + 撤销恢复
         Show-Page 'Settings'
-        $closeAsk = $script:Ui.SettingsConfirmClose
-        Add-FtCheck '设置页显示关闭确认默认状态' ([bool]$closeAsk.IsChecked -and [bool]$script:State.settings.confirmClose)
-        [void](Set-CloseDialogPreference 'Exit' $true)
-        Add-FtCheck '不再询问并退出会关闭确认且更新关闭偏好' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and -not [bool]$closeAsk.IsChecked -and -not [bool]$script:Ui.SettingsCloseToTray.IsChecked)
-        [void](Set-CloseDialogPreference 'Tray' $false)
-        Add-FtCheck '未勾不再询问时保留当前关闭偏好' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray)
-        $closeAsk.IsChecked = $true
+        $closeMode = $script:Ui.SettingsCloseBehavior
+        Add-FtCheck '设置页默认选择每次询问' ((Get-ComboSelectedTag $closeMode) -eq 'Ask' -and [bool]$script:State.settings.confirmClose)
+        $exitItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Exit' })[0]
+        $closeMode.SelectedItem = $exitItem
         $script:Window.UpdateLayout(); Pump-Ui
-        Add-FtCheck '设置页重新启用关闭确认并保存' ([bool]$script:State.settings.confirmClose)
+        Add-FtCheck '选择退出应用会保存直接退出模式' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Exit')
+        $trayItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Tray' })[0]
+        $closeMode.SelectedItem = $trayItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '选择最小化到托盘会保存托盘模式' (-not [bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Tray')
+        $askItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Ask' })[0]
+        $closeMode.SelectedItem = $askItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '选择每次询问会保留上次动作' ([bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Ask')
+        Set-CloseDialogPreference 'Exit' $true
+        Add-FtCheck '不再询问并退出保存为退出应用' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Exit')
+        Set-CloseDialogPreference 'Tray' $false
+        Add-FtCheck '询问模式下仍记住最后选择的托盘动作' (-not [bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Tray')
+        $askItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Ask' })[0]
+        $closeMode.SelectedItem = $askItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '设置选择每次询问后启用确认' ([bool]$script:State.settings.confirmClose -and (Get-ComboSelectedTag $closeMode) -eq 'Ask')
         $chk = $script:Ui.SettingsAutoArchiveOnDone
         Add-FtCheck '设置页 autoArchiveOnDone 默认未勾选' (-not [bool]$chk.IsChecked -and -not [bool]$script:State.settings.autoArchiveOnDone)
         $chk.IsChecked = $true
