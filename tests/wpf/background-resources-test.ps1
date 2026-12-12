@@ -113,18 +113,20 @@ Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pending
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WindowReadyForRefresh','Request-BackgroundUiRefresh','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
 foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
 $syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
 . ([scriptblock]::Create($syncAssignment.Extent.Text))
 $script:AppDir = $app; $script:StateDir = Join-Path $run 'state'; $script:State = $state
-$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{ PageOverview = @{Visibility='Visible'}; PageSettings = @{Visibility='Visible'} }; $script:PagesLoaded = @{Todo=$true}
+$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{}; $script:PagesLoaded = @{Todo=$true}
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage = 'Overview'
 $script:Window = @{ IsVisible=$false; WindowState='Minimized' }; $script:ContentRendered = $true
 $script:redraws = 0; $script:failSave = $true; $script:saves = 0; $script:notifications = @()
 function Ensure-ModuleLoaded($Names) { }
-function Update-StatusBar { }
-function Update-Overview { $script:redraws++ }
-function Update-Todo { $script:redraws++ }
+function Update-StatusBar { $script:UiDirty.Status=$false }
+function Update-NavBadge { $script:UiDirty.NavBadge=$false }
+function Update-Overview { $script:redraws++; $script:UiDirty.NavBadge=$false; $script:UiDirty.Status=$false }
+function Update-Todo { $script:redraws++; $script:UiDirty.NavBadge=$false; $script:UiDirty.Status=$false }
 function Update-Settings { $script:redraws++ }
 function Write-AppLog($Text) { }
 function Save-CurrentState {
@@ -165,11 +167,21 @@ Assert-True ($script:Sync.Cache.Count -gt 0 -and -not $script:Sync.SaveFailed) '
 $afterFirstAcceptedSave = $script:saves
 Start-SyncScan $false; Finish-TestScan
 Assert-True ($script:saves -eq $afterFirstAcceptedSave) 'an unchanged scan rewrote state.json'
-Assert-True ($script:redraws -eq 0 -and $script:BackgroundUiDirty) 'hidden/minimized sync redrew pages'
+Assert-True ($script:redraws -eq 0 -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings) 'hidden/minimized sync redrew pages instead of queuing refresh'
 $script:Window.IsVisible=$true; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
-Assert-True ($script:redraws -eq 3 -and -not $script:BackgroundUiDirty -and $script:UiTimer.Enabled) 'window restore did not flush dirty pages'
-$script:Window.WindowState='Minimized'; Update-VisibleUiTimer
-Assert-True (-not $script:UiTimer.Enabled -and $script:BackgroundUiDirty) 'minimize left the UI timer running'
+Assert-True ($script:redraws -eq 1 -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and $script:UiTimer.Enabled) 'window restore did not flush the active page and shared controls'
+$script:CurrentPage='Todo'; Invoke-WbFlushUiDirty
+Assert-True ($script:redraws -eq 2 -and -not $script:UiDirty.Todo -and $script:UiDirty.Settings) 'page activation did not flush queued todo refresh'
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Overview'
+$script:Window.IsVisible=$true; $script:Window.WindowState='Minimized'; Update-VisibleUiTimer
+Assert-True (-not $script:UiTimer.Enabled -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and $script:UiDirty.NavBadge -and $script:UiDirty.Status) 'minimize did not stop the timer and dirty visible content'
+$script:Window.WindowState='Normal'; Update-VisibleUiTimer
+Assert-True ($script:redraws -eq 3 -and $script:UiTimer.Enabled -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'minimize restore did not redraw the active page and defer background pages'
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Todo'
+$script:Window.IsVisible=$false; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
+Assert-True (-not $script:UiTimer.Enabled -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and $script:UiDirty.NavBadge -and $script:UiDirty.Status) 'tray hide did not stop the timer and dirty visible content'
+$script:Window.IsVisible=$true; Update-VisibleUiTimer
+Assert-True ($script:redraws -eq 4 -and $script:UiTimer.Enabled -and -not $script:UiDirty.Todo -and $script:UiDirty.Overview -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'tray restore did not redraw the active page and defer background pages'
 
 # Completion dispatch is transactional: failed saves do not notify or retain the dedupe key;
 # a successful retry writes it before dispatch, and restoring that file suppresses duplicates.
@@ -184,7 +196,7 @@ $script:failSave = $false
 $key = Set-NandCompletionSeen $notifyTask.id 'LikelyDone' '2026-12-03T10:10:00+08:00'
 Save-CurrentState
 Publish-NandCompletionNotification $notifyTask.id $notifyTask.title 'LikelyDone' '2026-12-03T10:10:00+08:00'
-$savedState = Get-Content -LiteralPath (Join-Path $script:StateDir 'state.json') -Raw | ConvertFrom-Json
+$savedState = [System.IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 Assert-True ($script:notifications.Count -eq 1 -and $savedState.shown.PSObject.Properties.Name -contains $key) 'completion notification was not persisted before publish'
 $state.shown[$key] = $savedState.shown.$key
 $duplicate = Set-NandCompletionSeen $notifyTask.id 'LikelyDone' '2026-12-03T10:10:00+08:00'
