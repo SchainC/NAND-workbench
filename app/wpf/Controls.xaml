@@ -234,6 +234,11 @@
   <Style x:Key="Button.Danger" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
     <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Red}"/>
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+      </Trigger>
+    </Style.Triggers>
   </Style>
   <Style x:Key="Button.Subtle" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
     <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
@@ -905,6 +910,197 @@
     <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
     <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
+  </Style>
+
+  <!-- ============================ DPPM 页面组件 ============================ -->
+  <!-- 颜色全部走 DynamicResource：主题切换时由 Apply-Theme 复制到窗口资源根，
+       新增样式不引入硬编码色值，主题回归仍然有效。 -->
+
+  <!-- 卡片标题 -->
+  <Style x:Key="Dppm.CardTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.H2}">
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+
+  <!-- 底部一体化浅灰 KPI 指标条：左右双卡共用同一高度，保证底边齐平。 -->
+  <Style x:Key="Dppm.KpiStrip" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="Padding" Value="14,8"/>
+    <Setter Property="Height" Value="58"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+  </Style>
+  <Style x:Key="Dppm.KpiDivider" TargetType="{x:Type Rectangle}">
+    <Setter Property="Width" Value="1"/>
+    <Setter Property="Fill" Value="{DynamicResource Brush.Line}"/>
+    <Setter Property="Margin" Value="12,2"/>
+  </Style>
+
+  <!-- 语义胶囊徽标：代码写入 Tag = Pass / Fail / Warn（缺省为中性）。 -->
+  <Style x:Key="Dppm.StatusPill" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+    <Setter Property="CornerRadius" Value="10"/>
+    <Setter Property="Padding" Value="9,3"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Style.Triggers>
+      <Trigger Property="Tag" Value="Pass">
+        <Setter Property="Background" Value="{DynamicResource Brush.GreenSoft}"/>
+      </Trigger>
+      <Trigger Property="Tag" Value="Fail">
+        <Setter Property="Background" Value="{DynamicResource Brush.RedSoft}"/>
+      </Trigger>
+      <Trigger Property="Tag" Value="Warn">
+        <Setter Property="Background" Value="{DynamicResource Brush.OrangeSoft}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <!-- 徽标内文字与图标按最近一层 Border 的 Tag 取语义色，不依赖字体里的符号字形。 -->
+  <Style x:Key="Dppm.PillText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Pass">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Fail">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Warn">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.PillPassIcon" TargetType="{x:Type Path}">
+    <Setter Property="Visibility" Value="Collapsed"/>
+    <Setter Property="Data" Value="M 0,4 L 3,7 L 8,1"/>
+    <Setter Property="Stroke" Value="{DynamicResource Brush.Green}"/>
+    <Setter Property="StrokeThickness" Value="1.6"/>
+    <Setter Property="StrokeStartLineCap" Value="Round"/>
+    <Setter Property="StrokeEndLineCap" Value="Round"/>
+    <Setter Property="StrokeLineJoin" Value="Round"/>
+    <Setter Property="Width" Value="9"/>
+    <Setter Property="Height" Value="9"/>
+    <Setter Property="Stretch" Value="Uniform"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Pass">
+        <Setter Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.PillWarnIcon" TargetType="{x:Type Path}">
+    <Setter Property="Visibility" Value="Collapsed"/>
+    <Setter Property="Data" Value="M 4,0 L 8,7 L 0,7 Z M 4,2.2 L 4,4.4 M 4,5.3 L 4,5.7"/>
+    <Setter Property="Stroke" Value="{DynamicResource Brush.Orange}"/>
+    <Setter Property="StrokeThickness" Value="1.3"/>
+    <Setter Property="StrokeStartLineCap" Value="Round"/>
+    <Setter Property="StrokeEndLineCap" Value="Round"/>
+    <Setter Property="StrokeLineJoin" Value="Round"/>
+    <Setter Property="Width" Value="10"/>
+    <Setter Property="Height" Value="9"/>
+    <Setter Property="Stretch" Value="Uniform"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Warn">
+        <Setter Property="Visibility" Value="Visible"/>
+        <Setter Property="Stroke" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Fail">
+        <Setter Property="Visibility" Value="Visible"/>
+        <Setter Property="Stroke" Value="{DynamicResource Brush.Red}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <!-- 置信度快捷 Chip：Tag = Active 时高亮，由代码与输入框双向联动。 -->
+  <Style x:Key="Dppm.PresetChip" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Compact}">
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="MinWidth" Value="46"/>
+    <Setter Property="Padding" Value="10,0"/>
+    <Setter Property="Margin" Value="0,0,6,0"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              RecognizesAccessKey="True"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Active">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+              <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 浅蓝信息提示条与蓝色引导提示 -->
+  <Style x:Key="Dppm.InfoBar" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+    <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="Padding" Value="10,6"/>
+  </Style>
+  <Style x:Key="Dppm.InfoText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Dppm.Prompt" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="15"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+  </Style>
+
+  <!-- 上标签输入区 -->
+  <Style x:Key="Dppm.FieldLabel" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Caption}">
+    <Setter Property="Margin" Value="0,0,0,5"/>
+  </Style>
+  <!-- 内置单位后缀的输入框外框 -->
+  <Style x:Key="Dppm.UnitField" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="7"/>
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="Width" Value="124"/>
+    <Style.Triggers>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.UnitTextBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource TextBox.Base}">
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Padding" Value="8,4"/>
   </Style>
 
   <!-- ============================ 其他 ============================ -->

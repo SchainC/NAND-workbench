@@ -1707,11 +1707,75 @@ function Invoke-DppmBatchInput($Total, $Defective, $Confidence, $Target, [switch
     Get-DppmBatch @batch
 }
 
+# 语义状态：驱动胶囊徽标的底色、图标与文字颜色（样式读取最近一层 Border 的 Tag）。
+function Get-DppmVerdictState([string]$Verdict) {
+    if ($Verdict -eq '达标' -or $Verdict -eq '有把握达标') { return 'Pass' }
+    if ($Verdict -eq '未达标' -or $Verdict -eq '无法证明达标') { return 'Fail' }
+    if ($Verdict -eq '临界，需复核') { return 'Warn' }
+    return 'None'
+}
+
+function Set-DppmVerdictPill([string]$State) {
+    $pill = $script:Ui.DppmVerdictPill
+    if ($pill) { $pill.Tag = $State }
+}
+
+# 手输值与 60/90/95/99 等价时高亮对应快捷按钮，其他值或非法值清除高亮。
+function Update-DppmConfidencePresets {
+    $u = $script:Ui
+    $value = $null
+    $text = $u.DppmConfidence.Text
+    if (-not [string]::IsNullOrWhiteSpace($text)) {
+        try { $value = ConvertTo-DppmDecimal $text.Trim().TrimEnd('%') '置信水平' } catch { $value = $null }
+    }
+    foreach ($preset in @(60, 90, 95, 99)) {
+        $button = $u[('DppmConfidencePreset' + $preset)]
+        if (-not $button) { continue }
+        $button.Tag = $(if ($null -ne $value -and $value -eq [decimal]$preset) { 'Active' } else { $null })
+    }
+}
+
+# F2 只在可编辑单元格进入编辑，只读列不响应。
+function Invoke-DppmEditKey {
+    $grid = $script:Ui.DppmGrid
+    if ($null -eq $grid -or $grid.IsReadOnly) { return $false }
+    $column = $grid.CurrentCell.Column
+    $item = $grid.CurrentCell.Item
+    if ($null -eq $column -or $null -eq $item -or $column.IsReadOnly) { return $false }
+    $grid.CurrentCell = [System.Windows.Controls.DataGridCellInfo]::new($item, $column)
+    return [bool]$grid.BeginEdit()
+}
+
+# PSCustomObject 不会通知 WPF：只刷新已实现单元格里的绑定目标（含徽标 Tag 与其文字）。
+function Update-DppmBoundTargets($Element) {
+    if ($null -eq $Element) { return }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Element)
+    while ($stack.Count -gt 0) {
+        $current = $stack.Pop()
+        if ($current -is [System.Windows.FrameworkElement]) {
+            $tagBinding = $current.GetBindingExpression([System.Windows.FrameworkElement]::TagProperty)
+            if ($tagBinding) { $tagBinding.UpdateTarget() }
+            if ($current -is [System.Windows.Controls.TextBlock]) {
+                $textBinding = $current.GetBindingExpression([System.Windows.Controls.TextBlock]::TextProperty)
+                if ($textBinding -and $textBinding.ParentBinding -and $textBinding.ParentBinding.Path) { $textBinding.UpdateTarget() }
+            }
+        }
+        if ($current -is [System.Windows.Media.Visual]) {
+            $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($current)
+            for ($index = 0; $index -lt $count; $index++) {
+                $stack.Push([System.Windows.Media.VisualTreeHelper]::GetChild($current, $index))
+            }
+        }
+    }
+}
+
 function Update-DppmCalculator {
     if ($script:Dppm.FillingExample) { return }
     $u = $script:Ui
     $u.DppmEstimate.Text = ''; $u.DppmIntervals.Text = ''; $u.DppmVerdicts.Text = ''
     foreach ($metric in @($u.DppmRateValue, $u.DppmValue, $u.DppmUpperValue, $u.DppmVerdictValue)) { if ($metric) { $metric.Text = '—' } }
+    Set-DppmVerdictPill 'None'
     $u.DppmBatchError.Text = ''; $u.DppmModelWarning.Text = ''; $u.DppmAddToBatch.IsEnabled = $false
     $total = $u.DppmTotal.Text; $defective = $u.DppmDefective.Text; $target = $u.DppmTarget.Text
     try {
@@ -1736,12 +1800,15 @@ function Update-DppmCalculator {
             $u.DppmModelWarning.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。'
         }
         $u.DppmAddToBatch.IsEnabled = $true
-        if ($u.DppmVerdictValue) { $u.DppmVerdictValue.Text = if ($null -eq $limit) { '未设置目标' } else { $result.ConfidenceVerdict } }
+        $verdict = if ($null -eq $limit) { '未设置目标' } else { $result.ConfidenceVerdict }
+        if ($u.DppmVerdictValue) { $u.DppmVerdictValue.Text = $verdict }
+        Set-DppmVerdictPill (Get-DppmVerdictState $verdict)
     } catch {
         if ($u.DppmRateValue) { $u.DppmRateValue.Text = '—' }
         if ($u.DppmValue) { $u.DppmValue.Text = '—' }
         if ($u.DppmUpperValue) { $u.DppmUpperValue.Text = '—' }
         if ($u.DppmVerdictValue) { $u.DppmVerdictValue.Text = '—' }
+        Set-DppmVerdictPill 'None'
         $u.DppmBatchError.Text = $_.Exception.Message
     }
 }
@@ -1752,11 +1819,13 @@ function Update-DppmSampling {
     $u.DppmSample.Text = '—'; $u.DppmSampleError.Text = ''
     if ($u.DppmSampleCountValue) { $u.DppmSampleCountValue.Text = '—' }
     if ($u.DppmSampleTargetValue) { $u.DppmSampleTargetValue.Text = if ($u.DppmTarget.Text.Trim()) { $u.DppmTarget.Text.Trim() } else { '—' } }
-    if ($u.DppmSampleCriterion) { $u.DppmSampleCriterion.Text = '零不良' }
+    $hasTarget = -not [string]::IsNullOrWhiteSpace($u.DppmTarget.Text)
+    if ($u.DppmZeroPromptText) { $u.DppmZeroPromptText.Visibility = if ($hasTarget) { 'Collapsed' } else { 'Visible' } }
+    # 普通说明留在 DppmSampleInfo，异常只写 DppmSampleError：抽样卡内不会出现两条重复错误。
     if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = '' }
     try {
         $confidence = ConvertFrom-DppmPercent $u.DppmConfidence.Text
-        if ([string]::IsNullOrWhiteSpace($u.DppmTarget.Text)) {
+        if (-not $hasTarget) {
             $u.DppmSample.Text = '请填写抽样目标'
             if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = '填写目标 DPPM 后计算零不良抽样数。' }
             return
@@ -1766,14 +1835,17 @@ function Update-DppmSampling {
         if ($u.DppmSampleCountValue) { $u.DppmSampleCountValue.Text = '{0:N0}' -f $count }
         if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = '在此样本量中观察到 0 件不良时，单侧上限不高于目标。' }
     } catch {
-        if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = $_.Exception.Message }
+        # 抽样校验失败：清除旧抽样值，错误只在抽样卡显示一次。
+        $u.DppmSample.Text = '—'
+        if ($u.DppmSampleCountValue) { $u.DppmSampleCountValue.Text = '—' }
+        if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = '' }
         $u.DppmSampleError.Text = $_.Exception.Message
     }
 }
 
 function Update-DppmDisplayedMetrics {
-    $u = $script:Ui; $d = $script:Dppm
-    if ($u.DppmRecordCount) { $u.DppmRecordCount.Text = [string]$d.Rows.Count }
+    $u = $script:Ui
+    # 批次计数只由 DppmRecordCount 的 XAML 绑定驱动（Items.Count + StringFormat），这里不再直接写 Text。
     if ($u.DppmRateValue -and $u.DppmRateValue.Text -eq '') { $u.DppmRateValue.Text = '—' }
 }
 
@@ -1784,15 +1856,11 @@ function Set-DppmSelectedRows([bool]$Selected) {
 }
 
 function Update-DppmSelectionState {
-    $u = $script:Ui; $grid = $u.DppmGrid
+    $u = $script:Ui
     $selected = @($script:Dppm.Rows | Where-Object { $_.Selected }).Count
-    if ($u.DppmRemoveRow) {
-        $u.DppmRemoveRow.IsEnabled = if ($u.DppmSelectAll) { $selected -gt 0 } else { $null -ne $grid.SelectedItem }
-    }
-    if ($u.DppmSelectAll) {
-        $u.DppmSelectAll.IsChecked = ($script:Dppm.Rows.Count -gt 0 -and $selected -eq $script:Dppm.Rows.Count)
-        $u.DppmSelectAll.IsEnabled = $script:Dppm.Rows.Count -gt 0
-    }
+    # 删除只作用于勾选记录；全选框的 IsEnabled 由 XAML 的 HasItems 绑定维护，这里只同步 IsChecked。
+    if ($u.DppmRemoveRow) { $u.DppmRemoveRow.IsEnabled = $selected -gt 0 }
+    if ($u.DppmSelectAll) { $u.DppmSelectAll.IsChecked = ($script:Dppm.Rows.Count -gt 0 -and $selected -eq $script:Dppm.Rows.Count) }
 }
 
 function Remove-DppmRows($Rows) {
@@ -1837,18 +1905,19 @@ function Set-DppmExample {
         $u.DppmTotal.Text = '301566'; $u.DppmDefective.Text = '48'
         $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '60'
     } finally { $script:Dppm.FillingExample = $false }
-    Update-DppmCalculator; Update-DppmSampling
+    Update-DppmCalculator; Update-DppmSampling; Update-DppmConfidencePresets
 }
 
 function Set-DppmConfidencePreset([int]$Percent) {
     if ($Percent -notin @(60, 90, 95, 99)) { return }
     $script:Ui.DppmConfidence.Text = [string]$Percent
+    Update-DppmConfidencePresets
 }
 
 function Update-DppmRecordRow($Row, $Confidence) {
     if (-not $Row.PSObject.Properties['Selected']) { Add-Member -InputObject $Row -NotePropertyName Selected -NotePropertyValue $false }
     $Row.Rate = $null; $Row.Dppm = $null; $Row.UpperOne = $null; $Row.PointVerdict = $null
-    $display = $null; $errorText = $null
+    $display = $null; $errorText = $null; $state = 'None'; $verdictText = '—'
     try {
         if (-not [string]::IsNullOrWhiteSpace($Row.Date)) {
             $date = [datetime]::MinValue
@@ -1861,6 +1930,11 @@ function Update-DppmRecordRow($Row, $Confidence) {
             $Row.Rate = $result.Rate; $Row.Dppm = $result.Dppm; $Row.UpperOne = $result.UpperOne; $Row.PointVerdict = $result.PointVerdict
             $limit = if (-not [string]::IsNullOrWhiteSpace([string]$Row.Target)) { [decimal]$Row.Target }
             $display = Format-DppmDisplay $result.Dppm $limit (([decimal]$Row.Defective * 1000000d) / [decimal]$Row.Total)
+            # 点估计徽标既要语义状态，也要可读文本。
+            if (-not [string]::IsNullOrWhiteSpace([string]$Row.PointVerdict)) {
+                $verdictText = [string]$Row.PointVerdict
+                $state = Get-DppmVerdictState $verdictText
+            }
         }
     } catch { $errorText = $_.Exception.Message }
     # Workbook rows do not include UI-only properties. Augment the same object, not a view copy.
@@ -1869,10 +1943,16 @@ function Update-DppmRecordRow($Row, $Confidence) {
     } else {
         $Row.DppmDisplay = $display; $Row.Error = $errorText
     }
+    if (-not $Row.PSObject.Properties['VerdictState']) {
+        Add-Member -InputObject $Row -NotePropertyMembers @{ VerdictState = $state; VerdictText = $verdictText }
+    } else {
+        $Row.VerdictState = $state; $Row.VerdictText = $verdictText
+    }
 }
 
 function Get-DppmRecordSummary($Rows, $Confidence) {
-    $summary = @{ Total = 0L; Defective = 0L; Dppm = $null; UpperOne = $null; PassRate = $null; Error = ''; ModelWarning = $false }
+    $summary = @{ Total = 0L; Defective = 0L; Dppm = $null; Rate = $null; UpperOne = $null; PassRate = $null
+        Batches = 0; Rated = 0; Passed = 0; Error = ''; ModelWarning = $false }
     $index = 0; $rated = 0; $passed = 0
     foreach ($row in $Rows) {
         $index++
@@ -1884,8 +1964,11 @@ function Get-DppmRecordSummary($Rows, $Confidence) {
         if ($row.UpperOne -gt 1000000) { $summary.ModelWarning = $true }
     }
     if ($index -eq 0) { return $summary }
+    $summary.Batches = $index; $summary.Rated = $rated; $summary.Passed = $passed
     if ($rated -gt 0) { $summary.PassRate = $passed / [double]$rated }
-    $summary.Dppm = $summary.Defective / [double]$summary.Total * 1000000.0
+    # 累计不良率与整体 DPPM 都用总不良数 ÷ 总检验数；达标率分母是已判定批次。
+    $summary.Rate = $summary.Defective / [double]$summary.Total
+    $summary.Dppm = $summary.Rate * 1000000.0
     if ($summary.Total -le 1000000000000L) {
         try {
             $summary.UpperOne = (Get-DppmBatch -Total $summary.Total -Defective $summary.Defective -Confidence $Confidence -OneSidedOnly).UpperOne
@@ -1895,11 +1978,20 @@ function Get-DppmRecordSummary($Rows, $Confidence) {
     return $summary
 }
 
+function Reset-DppmSummarySegments {
+    $u = $script:Ui
+    foreach ($name in @('DppmSummaryBatches', 'DppmSummaryTotal', 'DppmSummaryDefective', 'DppmSummaryRate',
+            'DppmSummaryDppm', 'DppmSummaryUpper', 'DppmSummaryPass')) {
+        if ($u[$name]) { $u[$name].Text = '—' }
+    }
+    $u.DppmSummary.Text = '累计汇总：—'
+}
+
 function Update-DppmSummary {
     $d = $script:Dppm; $u = $script:Ui
     if ($d.ConfidenceError) {
         $d.Summary = $null
-        $u.DppmSummary.Text = '累计汇总：—'
+        Reset-DppmSummarySegments
         $u.DppmRecordMessage.Text = $d.ConfidenceError
         Set-DynamicForeground $u.DppmRecordMessage 'Brush.Red'
         return
@@ -1913,18 +2005,41 @@ function Show-DppmSummary {
     $s = $d.Summary
     $u.DppmRecordMessage.Text = $s.Error
     Set-DynamicForeground $u.DppmRecordMessage $(if ($s.Error) { 'Brush.Red' } else { 'Brush.TextMuted' })
-    if ($s.Error -or $d.Rows.Count -eq 0) { $u.DppmSummary.Text = '累计汇总：—'; return }
-    $upper = if ($null -eq $s.UpperOne) { '—（累计总数超过 10¹²）' } else { '{0:G8}' -f $s.UpperOne }
-    $passRate = if ($null -eq $s.PassRate) { '—' } else { '{0:0.##%}' -f $s.PassRate }
-    $u.DppmSummary.Text = '合计 {0:N0} 件 / 不良 {1:N0} 件    整体 DPPM {2:G8}    单侧上限 {3}    批次达标率 {4}' -f $s.Total, $s.Defective, $s.Dppm, $upper, $passRate
+    if ($s.Error -or $d.Rows.Count -eq 0) { Reset-DppmSummarySegments; return }
+    $upper = if ($null -eq $s.UpperOne) { '—（超过 10¹²）' } else { '{0:G8}' -f $s.UpperOne }
+    $rate = '{0:0.########%}' -f $s.Rate
+    $dppm = '{0:G8}' -f $s.Dppm
+    $pass = if ($null -eq $s.PassRate) { '—（无已判定批次）' } else { '{0:0.0%}（{1}/{2}）' -f $s.PassRate, $s.Passed, $s.Rated }
+    if ($u.DppmSummaryBatches) { $u.DppmSummaryBatches.Text = '{0:N0} 个' -f $s.Batches }
+    if ($u.DppmSummaryTotal) { $u.DppmSummaryTotal.Text = '{0:N0}' -f $s.Total }
+    if ($u.DppmSummaryDefective) { $u.DppmSummaryDefective.Text = '{0:N0}' -f $s.Defective }
+    if ($u.DppmSummaryRate) { $u.DppmSummaryRate.Text = $rate }
+    if ($u.DppmSummaryDppm) { $u.DppmSummaryDppm.Text = $dppm }
+    if ($u.DppmSummaryUpper) { $u.DppmSummaryUpper.Text = $upper }
+    if ($u.DppmSummaryPass) { $u.DppmSummaryPass.Text = $pass }
+    $u.DppmSummary.Text = '累计汇总：{0:N0} 个批次    合计 {1:N0} 件 / 不良 {2:N0} 件    累计不良率 {3}    整体 DPPM {4}    单侧上限 {5}    批次达标率 {6}' -f
+        $s.Batches, $s.Total, $s.Defective, $rate, $dppm, $upper, $pass
     if ($s.ModelWarning) { $u.DppmRecordMessage.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。' }
+}
+
+# 文件状态独立一行：绑定路径、待保存路径和未保存标记都在这里拼，长路径由界面省略并用提示显示全量。
+function Get-DppmFileStatusText {
+    $d = $script:Dppm
+    $text = if ($d.Path) { $d.Path } else { '尚未选定保存文件' }
+    if ($d.PendingPath) { $text += "　待保存：$($d.PendingPath)" }
+    if ($d.Dirty) { $text += ' · 未保存' }
+    return $text
+}
+
+function Update-DppmFileStatus {
+    $file = $script:Ui.DppmFile
+    if ($file) { $file.Text = Get-DppmFileStatusText }
 }
 
 function Set-DppmDirty([bool]$Dirty) {
     $d = $script:Dppm; $u = $script:Ui
     $d.Dirty = $Dirty
-    $path = if ($d.Path) { $d.Path } else { '尚未选定保存文件' }
-    $u.DppmFile.Text = $path + $(if ($Dirty) { ' · 未保存' } else { '' })
+    Update-DppmFileStatus
     $u.DppmFileMessage.Text = ''
 }
 
@@ -1953,6 +2068,23 @@ function Select-DppmWorkbookPath([bool]$Save) {
 
 function Confirm-DppmDiscard {
     return ([System.Windows.MessageBox]::Show($script:Window, '当前批次记录有未保存的修改。加载文件将替换当前记录，是否继续？', '加载批次记录', 'YesNo', 'Warning', 'No') -eq 'Yes')
+}
+
+# 「选择文件」只记录待保存的新 .xlsx 路径，显式保存成功后才绑定为可更新的专用工作簿。
+function Choose-DppmSavePath {
+    $d = $script:Dppm; $u = $script:Ui
+    try {
+        $path = Select-DppmWorkbookPath $true
+        if (-not $path) { return } # 取消：保留原绑定和未保存状态
+        if ([IO.File]::Exists($path)) { throw '该文件已存在，请选择新的保存文件名。' }
+        $d.PendingPath = $path
+        Update-DppmFileStatus
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
+        $u.DppmFileMessage.Text = '已记录待保存路径；点击「保存批次记录」成功后才绑定该工作簿。'
+    } catch {
+        Set-DynamicForeground $u.DppmFileMessage 'Brush.Red'
+        $u.DppmFileMessage.Text = '无法选择保存文件：' + $_.Exception.Message
+    }
 }
 
 function Update-DppmRecordConfidence {
@@ -1984,6 +2116,7 @@ function Open-DppmRecords {
         $d.ConfidenceText = ($confidence * 100d).ToString('0.##########################', [Globalization.CultureInfo]::InvariantCulture)
         $d.Rows = $book.Rows; $d.Summary = $summary
         $d.Path = if ($book.IsOwned) { $path } else { '' }
+        $d.PendingPath = ''
         $u.DppmBatchConfidence.Text = $d.ConfidenceText
         $u.DppmGrid.ItemsSource = $d.Rows
         Show-DppmSummary
@@ -2003,12 +2136,12 @@ function Save-DppmRecords {
         if (-not (Complete-DppmEdit)) { throw '请先提交当前单元格。' }
         Update-DppmRecordConfidence
         if ($d.ConfidenceError -or $d.Summary.Error) { throw '请先修正表格下方提示中的输入。' }
-        $replace = [bool]$d.Path
-        $path = if ($replace) { $d.Path } else { Select-DppmWorkbookPath $true }
+        $replace = [bool]$d.Path -and -not $d.PendingPath
+        $path = if ($d.PendingPath) { $d.PendingPath } elseif ($d.Path) { $d.Path } else { Select-DppmWorkbookPath $true }
         if (-not $path) { return }
         Ensure-ModuleLoaded @('DppmWorkbook')
         Write-DppmWorkbook -Path $path -Confidence $d.Confidence -Rows $d.Rows -Summary $d.Summary -Replace:$replace
-        $d.Path = $path
+        $d.Path = $path; $d.PendingPath = ''
         Set-DppmDirty $false
         Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
         $u.DppmFileMessage.Text = '已保存批次记录。'
@@ -2049,12 +2182,13 @@ function Add-DppmRecord {
 function Initialize-Dppm {
     $u = $script:Ui; $grid = $u.DppmGrid
     $script:Dppm = @{
-        Rows = [System.Collections.ObjectModel.ObservableCollection[object]]::new(); Path = ''; Dirty = $false
+        Rows = [System.Collections.ObjectModel.ObservableCollection[object]]::new(); Path = ''; PendingPath = ''; Dirty = $false
         Confidence = 0.95d; ConfidenceText = '95'; ConfidenceError = ''; FillingExample = $false; Summary = $null
     }
     $grid.ItemsSource = $script:Dppm.Rows
     foreach ($c in @($u.DppmTotal, $u.DppmDefective)) { $c.Add_TextChanged({ Update-DppmCalculator }) }
     foreach ($c in @($u.DppmTarget, $u.DppmConfidence)) { $c.Add_TextChanged({ Update-DppmCalculator; Update-DppmSampling }) }
+    $u.DppmConfidence.Add_TextChanged({ Update-DppmConfidencePresets })
     foreach ($preset in @(60, 90, 95, 99)) {
         $button = $u[('DppmConfidencePreset' + $preset)]
         if ($button) {
@@ -2065,12 +2199,12 @@ function Initialize-Dppm {
     }
     $u.DppmExample.Add_Click({ Set-DppmExample })
     $u.DppmLoad.Add_Click({ Open-DppmRecords }); $u.DppmSave.Add_Click({ Save-DppmRecords })
+    if ($u.DppmChooseFile) { $u.DppmChooseFile.Add_Click({ Choose-DppmSavePath }) }
     $u.DppmAddToBatch.Add_Click({ Add-DppmRecord })
+    # 批量操作只删除勾选记录，没有勾选时不回退到高亮行。
     $u.DppmRemoveRow.Add_Click({
-        $g = $script:Ui.DppmGrid
         $selected = @($script:Dppm.Rows | Where-Object { $_.Selected })
         if ($selected.Count) { Remove-DppmRows $selected }
-        elseif ($g.SelectedItem) { Remove-DppmRows @($g.SelectedItem) }
     })
     if ($u.DppmSelectAll) { $u.DppmSelectAll.Add_Click({ param($s, $e) Set-DppmSelectedRows ([bool]$s.IsChecked) }) }
     $grid.Add_SelectionChanged({ Update-DppmSelectionState })
@@ -2078,7 +2212,8 @@ function Initialize-Dppm {
         param($s, $e)
         if ($e.OriginalSource -is [System.Windows.Controls.CheckBox]) { Update-DppmSelectionState }
     }, $true)
-    $grid.Add_PreviewKeyDown({ param($s, $e) if (Test-DppmEditKey $e.Key) { $e.Handled = $true } })
+    # F2 只在可编辑单元格进入编辑；只读列不响应。
+    $grid.Add_PreviewKeyDown({ param($s, $e) if ((Test-DppmEditKey $e.Key) -and (Invoke-DppmEditKey)) { $e.Handled = $true } })
     $grid.Add_MouseDoubleClick({
         param($s, $e)
         $source = $e.OriginalSource
@@ -2111,13 +2246,10 @@ function Initialize-Dppm {
         # PSCustomObject doesn't notify WPF. Refresh the realized derived cells of this row only.
         foreach ($column in $s.Columns) {
             if (-not $column.IsReadOnly) { continue }
-            $cell = $column.GetCellContent($e.Row)
-            if ($cell -is [System.Windows.Controls.TextBlock]) {
-                $textBinding = $cell.GetBindingExpression([System.Windows.Controls.TextBlock]::TextProperty)
-                if ($textBinding -and $textBinding.ParentBinding -and $textBinding.ParentBinding.Path) { $textBinding.UpdateTarget() }
-            }
+            Update-DppmBoundTargets $column.GetCellContent($e.Row)
         }
-        $e.Row.GetBindingExpression([System.Windows.FrameworkElement]::ToolTipProperty).UpdateTarget()
+        $rowToolTip = $e.Row.GetBindingExpression([System.Windows.FrameworkElement]::ToolTipProperty)
+        if ($rowToolTip) { $rowToolTip.UpdateTarget() }
         Set-DppmDirty $true; Update-DppmSummary
     })
     $u.DppmBatchConfidence.Add_LostKeyboardFocus({ Update-DppmRecordConfidence })
@@ -2126,7 +2258,7 @@ function Initialize-Dppm {
         if ($e.Key -eq 'Enter') { Update-DppmRecordConfidence; $e.Handled = $true }
     })
     Set-DppmDirty $false; Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
-    Update-DppmCalculator; Update-DppmSampling
+    Update-DppmCalculator; Update-DppmSampling; Update-DppmConfidencePresets
 }
 
 # ------------------------------ Bake 取样 ------------------------------
@@ -3899,7 +4031,11 @@ $script:UiNamesByPage = @{
         'DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
         'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmVerdictValue',
         'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo',
-        'DppmRecordCount', 'DppmSelectAll'
+        'DppmRecordCount', 'DppmSelectAll', 'DppmSplitProbe',
+        'DppmHeaderRightSlot', 'DppmChooseFile', 'DppmZeroPromptText', 'DppmVerdictPill',
+        'DppmSingleCard', 'DppmZeroCard', 'DppmSingleKpiStrip', 'DppmZeroKpiStrip',
+        'DppmSummaryBatches', 'DppmSummaryTotal', 'DppmSummaryDefective', 'DppmSummaryRate',
+        'DppmSummaryDppm', 'DppmSummaryUpper', 'DppmSummaryPass'
     )
     Todo = @(
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
@@ -4332,7 +4468,7 @@ function Write-Marker {
             NandSelectionDies = @($script:SmokeSelectionDies); ArchiveTest = $script:SmokeArchive
             EstimateTest = $script:SmokeEstimate
             RemoteSourceTest = $script:SmokeRemote
-            DppmTest = $script:SmokeDppm
+            DppmTest = $script:SmokeDppm; DppmDetail = $script:SmokeDppmDetail
             NandMultiChecks = $script:NandMultiChecks
             Theme = $script:Theme
             ErrorLog = $(if ([System.IO.File]::Exists($errPath)) { [System.IO.File]::ReadAllText($errPath) } else { '' })
