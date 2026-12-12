@@ -21,7 +21,47 @@
                  Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,4"/>
       <TextBlock Text="退出应用会停止后台检查和正在进行的工作。"
                  Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap"/>
-      <CheckBox x:Name="CloseConfirmDontAsk" Content="不再询问" Style="{StaticResource CheckBox.Base}" Margin="0,16,0,0"/>
+      <CheckBox x:Name="CloseConfirmDontAsk" Content="不再询问" Style="{StaticResource CheckBox.Base}"
+                Foreground="{DynamicResource Brush.TextMuted}" VerticalContentAlignment="Center" Margin="0,16,0,0">
+        <CheckBox.Template>
+          <ControlTemplate TargetType="{x:Type CheckBox}">
+            <Grid Background="Transparent" SnapsToDevicePixels="True">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border x:Name="Box" Grid.Column="0" Width="16" Height="16" CornerRadius="3" BorderThickness="1"
+                      Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.TextMuted}"/>
+              <Border x:Name="FocusRing" Grid.Column="0" Width="22" Height="22" CornerRadius="5" BorderThickness="1"
+                      BorderBrush="{DynamicResource Brush.Accent}" Visibility="Collapsed" IsHitTestVisible="False"/>
+              <Path x:Name="Check" Grid.Column="0" Data="M 1,4 L 4,7 L 9,1" Width="9" Height="8" Stretch="Uniform"
+                    StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                    Stroke="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Visibility="Collapsed" IsHitTestVisible="False"/>
+              <ContentPresenter Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                RecognizesAccessKey="True" Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}" ContentStringFormat="{TemplateBinding ContentStringFormat}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Text}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Text}"/>
+                <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.5"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </CheckBox.Template>
+      </CheckBox>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
         <Button x:Name="CloseConfirmCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="58" Margin="0,0,8,0" IsCancel="True"/>
         <Button x:Name="CloseConfirmExit" Content="退出应用" Style="{StaticResource Button.Danger}" MinWidth="78" Margin="0,0,8,0"/>
