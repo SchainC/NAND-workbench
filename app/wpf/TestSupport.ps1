@@ -295,8 +295,14 @@ function Run-DppmSmoke {
     $notice = $u.DppmZeroCard.FindName('DppmSampleNotice')
     $sampleBounds = Get-ElementRectInRoot $u.DppmZeroKpiStrip $u.DppmZeroCard
     $noticeBounds = Get-ElementRectInRoot $notice $u.DppmZeroCard
+    $buttonBounds = Get-ElementRectInRoot $u.DppmAddToBatch $u.DppmSingleCard
+    $inputBounds = Get-ElementRectInRoot $u.DppmDefective $u.DppmSingleCard
+    $resultBounds = Get-ElementRectInRoot $u.DppmSingleKpiStrip $u.DppmSingleCard
+    $metricColumns = @($u.DppmSingleKpiStrip.Child.ColumnDefinitions | Where-Object { $_.Width.IsStar })
     $checks.KpiStripAligned = [math]::Abs($leftBottom - $rightBottom) -lt 0.5 -and ($sampleBounds.Y + $sampleBounds.H) -le $noticeBounds.Y -and
-        $u.DppmAddToBatch.IsDescendantOf($u.DppmSingleKpiStrip)
+        $buttonBounds.Y -ge ($inputBounds.Y + $inputBounds.H) -and ($buttonBounds.Y + $buttonBounds.H) -le $resultBounds.Y -and
+        [math]::Abs(($buttonBounds.X + $buttonBounds.W) - ($inputBounds.X + $inputBounds.W)) -le 1 -and
+        $metricColumns.Count -eq 4 -and @($metricColumns | Where-Object { $_.Width.Value -ne 1 }).Count -eq 0
     Add-DppmDetail 'Layout' ("probe={0};spanL={1};colR={2};rowR={3};leftH={4};rightH={5};leftBottom={6};rightBottom={7};win={8}x{9}" -f
         $u.DppmSplitProbe.ActualWidth, [System.Windows.Controls.Grid]::GetColumnSpan($u.DppmSingleCard),
         [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard), [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard),
