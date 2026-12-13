@@ -300,16 +300,18 @@ function Run-DppmSmoke {
         [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard), [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard),
         $leftStrip.ActualHeight, $rightStrip.ActualHeight, $leftBottom, $rightBottom,
         [int]$script:Window.ActualWidth, [int]$script:Window.ActualHeight)
-    $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.16914' -and $u.DppmIntervals.Text -match '139\.58253–181\.62969.+167\.30966' -and
+    $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.17$' -and $u.DppmIntervals.Text -match '^双侧区间 139\.58–181\.63    单侧上限 167\.3 DPPM$' -and
         $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
-    if ($u.DppmRateValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -match '0\.0159' }
-    if ($u.DppmValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmValue.Text -match '159\.16914' }
-    if ($u.DppmUpperValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmUpperValue.Text -match '167\.30966' }
+    $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -eq '0.0159%' -and
+        $u.DppmValue.Text -eq '159.17' -and $u.DppmUpperValue.Text -eq '167.3' -and
+        $u.DppmValue.FontFamily.Source -eq $script:Window.FontFamily.Source
     if ($u.DppmVerdictValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -match '有把握达标' }
     if ($u.DppmSampleCountValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmSampleCountValue.Text -match '1[,\.]?833' }
     $checks.SampleMatches = $checks.SampleMatches -and $checks.ConfidencePresets
     # 判定徽标语义状态：有把握达标为 Pass，无法证明达标为 Fail。
     $checks.VerdictPillState = $u.DppmVerdictPill.Tag -eq 'Pass' -and $u.DppmVerdictValue.Text -match '有把握达标'
+    $u.DppmTarget.Text = '167.30'
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmUpperValue.Text -eq '167.3' -and $u.DppmVerdictPill.Tag -eq 'Fail'
     $u.DppmTotal.Text = '10000'; $u.DppmDefective.Text = '18'
     $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Fail' -and $u.DppmVerdictValue.Text -match '无法证明达标'
     Invoke-FtClick $u.DppmExample
@@ -347,7 +349,8 @@ function Run-DppmSmoke {
         $u.DppmFile.Text -match '未保存' -and $u.DppmFile.ToolTip -eq $u.DppmFile.Text
     # 结构化汇总：累计不良率与整体 DPPM 用总不良数 ÷ 总检验数，达标率分母是已判定批次。
     $checks.SummaryStructured = $u.DppmSummaryBatches.Text -eq '2 个' -and $u.DppmSummaryTotal.Text -match '40[,\.]?000' -and
-        $u.DppmSummaryDefective.Text -eq '18' -and $u.DppmSummaryRate.Text -eq '0.045%' -and $u.DppmSummaryDppm.Text -match '^450' -and
+        $u.DppmSummaryDefective.Text -eq '18' -and $u.DppmSummaryRate.Text -eq '0.0450%' -and
+        $u.DppmSummaryDppm.Text -eq '450.00' -and $u.DppmSummaryUpper.Text -eq '667.3' -and
         $u.DppmSummaryPass.Text -match '100\.0%' -and $u.DppmSummaryPass.Text -match '1/1' -and
         $u.DppmSummary.Text -match '累计汇总'
     Add-DppmDetail 'Summary' ("batches={0};total={1};defective={2};rate={3};dppm={4};upper={5};pass={6}" -f
@@ -433,8 +436,12 @@ function Run-DppmSmoke {
     $script:Window.UpdateLayout(); Pump-Ui
     $firstContainer = $grid.ItemContainerGenerator.ContainerFromIndex(0)
     if ($firstContainer) {
+        $boundRate = $grid.Columns[5].GetCellContent($firstContainer)
+        $boundDppm = $grid.Columns[6].GetCellContent($firstContainer)
         $boundUpper = $grid.Columns[7].GetCellContent($firstContainer)
-        $checks.BatchMatches = $checks.BatchMatches -and $boundUpper.Text -match '299\.57323'
+        $checks.BatchMatches = $checks.BatchMatches -and $boundRate.Text -eq '0.0000%' -and
+            $boundDppm.Text -eq '0.00' -and $boundUpper.Text -eq '299.6' -and
+            $boundDppm.FontFamily.Source -eq $script:Window.FontFamily.Source
     } else { $checks.BatchMatches = $false }
     $checks.Virtualized = [object]::ReferenceEquals($grid.ItemsSource, $d.Rows) -and $grid.EnableRowVirtualization -and
         [System.Windows.Controls.VirtualizingPanel]::GetVirtualizationMode($grid) -eq 'Recycling' -and

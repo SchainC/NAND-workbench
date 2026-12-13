@@ -11,6 +11,7 @@
         <Setter Property="Padding" Value="5,1"/>
       </Style>
       <Style x:Key="Dppm.Number" TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Number}">
+        <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
         <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
         <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </Style>
@@ -18,6 +19,7 @@
         <Setter Property="ToolTip" Value="{Binding Error}"/>
       </Style>
       <Style x:Key="Dppm.MetricValue" TargetType="TextBlock" BasedOn="{StaticResource Text.Metric}">
+        <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
         <Setter Property="FontSize" Value="14"/>
         <Setter Property="Margin" Value="0,3,0,0"/>
         <Setter Property="Text" Value="—"/>
@@ -25,9 +27,7 @@
         <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
         <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </Style>
-      <!-- 指标条里的中文结论值：沿用指标字号，字体换成界面字体。 -->
       <Style x:Key="Dppm.MetricText" TargetType="TextBlock" BasedOn="{StaticResource Dppm.MetricValue}">
-        <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
         <Setter Property="FontSize" Value="13"/>
       </Style>
       <Style x:Key="Dppm.Status" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
@@ -393,9 +393,9 @@
               <DataGridTextColumn Header="产品 / 料号" Width="*" MinWidth="84" Binding="{Binding Product, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource DataGrid.Text}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
               <DataGridTextColumn Header="检验总数" Width="112" MinWidth="112" Binding="{Binding Total, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
               <DataGridTextColumn Header="不良数" Width="112" MinWidth="112" Binding="{Binding Defective, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
-              <DataGridTextColumn Header="不良率" Width="98" MinWidth="98" IsReadOnly="True" Binding="{Binding Rate, StringFormat={}{0:0.########%}}" ElementStyle="{StaticResource Dppm.Number}"/>
-              <DataGridTextColumn Header="DPPM" Width="98" MinWidth="98" IsReadOnly="True" Binding="{Binding DppmDisplay}" ElementStyle="{StaticResource Dppm.Number}"/>
-              <DataGridTextColumn Header="单侧上限" Width="90" MinWidth="88" IsReadOnly="True" Binding="{Binding UpperOne, StringFormat={}{0:G8}}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="不良率" Width="98" MinWidth="98" IsReadOnly="True" Binding="{Binding Rate, StringFormat={}{0:0.0000%}}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="DPPM" Width="98" MinWidth="98" IsReadOnly="True" Binding="{Binding Dppm, StringFormat={}{0:F2}}" ElementStyle="{StaticResource Dppm.Number}"/>
+              <DataGridTextColumn Header="单侧上限" Width="90" MinWidth="88" IsReadOnly="True" Binding="{Binding UpperOne, StringFormat={}{0:F1}}" ElementStyle="{StaticResource Dppm.Number}"/>
               <DataGridTextColumn Header="目标 DPPM" Width="90" MinWidth="84" Binding="{Binding Target, Mode=TwoWay, UpdateSourceTrigger=Explicit}" ElementStyle="{StaticResource Dppm.Number}" EditingElementStyle="{StaticResource Dppm.Editor}"/>
               <DataGridTemplateColumn Header="点估计判定" Width="96" MinWidth="84" IsReadOnly="True">
                 <DataGridTemplateColumn.CellTemplate>

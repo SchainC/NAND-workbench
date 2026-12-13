@@ -1689,16 +1689,6 @@ function ConvertFrom-DppmPercent([string]$Text) {
     return ($percent / 100d)
 }
 
-function Format-DppmDisplay([double]$Value, $Target, $ExactPoint = $null) {
-    $culture = [Globalization.CultureInfo]::InvariantCulture
-    $text = $Value.ToString('G8', $culture)
-    if ($null -ne $Target -and $text -ceq ([double]$Target).ToString('G8', $culture)) {
-        if ($null -ne $ExactPoint) { return $ExactPoint.ToString('G', $culture) }
-        return $Value.ToString('G17', $culture)
-    }
-    return $text
-}
-
 function Invoke-DppmBatchInput($Total, $Defective, $Confidence, $Target, [switch]$OneSidedOnly) {
     if ([string]::IsNullOrWhiteSpace([string]$Total)) { throw '请填写检验总数。' }
     if ([string]::IsNullOrWhiteSpace([string]$Defective)) { throw '请填写不良件数。' }
@@ -1786,13 +1776,14 @@ function Update-DppmCalculator {
         }
         $result = Invoke-DppmBatchInput $total $defective $confidence $target
         $limit = if ($target.Trim()) { [decimal]$target }
-        $point = Format-DppmDisplay $result.Dppm $limit (([decimal]$defective * 1000000d) / [decimal]$total)
-        $one = Format-DppmDisplay $result.UpperOne $limit
-        if ($u.DppmRateValue) { $u.DppmRateValue.Text = '{0:0.##########%}' -f $result.Rate }
+        $rate = '{0:0.0000%}' -f $result.Rate
+        $point = '{0:F2}' -f $result.Dppm
+        $one = '{0:F1}' -f $result.UpperOne
+        if ($u.DppmRateValue) { $u.DppmRateValue.Text = $rate }
         if ($u.DppmValue) { $u.DppmValue.Text = $point }
         if ($u.DppmUpperValue) { $u.DppmUpperValue.Text = $one }
-        $u.DppmEstimate.Text = '不良率 {0:0.##########%}    DPPM 点估计 {1}' -f $result.Rate, $point
-        $u.DppmIntervals.Text = '双侧区间 {0:G8}–{1:G8}    单侧上限 {2} DPPM' -f $result.Lower, $result.Upper, $one
+        $u.DppmEstimate.Text = '不良率 {0}    DPPM 点估计 {1}' -f $rate, $point
+        $u.DppmIntervals.Text = '双侧区间 {0:F2}–{1:F2}    单侧上限 {2} DPPM' -f $result.Lower, $result.Upper, $one
         $u.DppmVerdicts.Text = if ($null -eq $limit) { '未填目标，不作达标判定。' } else {
             '按点估计：{0}    按单侧上限：{1}' -f $result.PointVerdict, $result.ConfidenceVerdict
         }
@@ -1917,7 +1908,7 @@ function Set-DppmConfidencePreset([int]$Percent) {
 function Update-DppmRecordRow($Row, $Confidence) {
     if (-not $Row.PSObject.Properties['Selected']) { Add-Member -InputObject $Row -NotePropertyName Selected -NotePropertyValue $false }
     $Row.Rate = $null; $Row.Dppm = $null; $Row.UpperOne = $null; $Row.PointVerdict = $null
-    $display = $null; $errorText = $null; $state = 'None'; $verdictText = '—'
+    $errorText = $null; $state = 'None'; $verdictText = '—'
     try {
         if (-not [string]::IsNullOrWhiteSpace($Row.Date)) {
             $date = [datetime]::MinValue
@@ -1928,8 +1919,6 @@ function Update-DppmRecordRow($Row, $Confidence) {
         if ($null -ne $Confidence) {
             $result = Invoke-DppmBatchInput $Row.Total $Row.Defective $Confidence $Row.Target -OneSidedOnly
             $Row.Rate = $result.Rate; $Row.Dppm = $result.Dppm; $Row.UpperOne = $result.UpperOne; $Row.PointVerdict = $result.PointVerdict
-            $limit = if (-not [string]::IsNullOrWhiteSpace([string]$Row.Target)) { [decimal]$Row.Target }
-            $display = Format-DppmDisplay $result.Dppm $limit (([decimal]$Row.Defective * 1000000d) / [decimal]$Row.Total)
             # 点估计徽标既要语义状态，也要可读文本。
             if (-not [string]::IsNullOrWhiteSpace([string]$Row.PointVerdict)) {
                 $verdictText = [string]$Row.PointVerdict
@@ -1938,10 +1927,10 @@ function Update-DppmRecordRow($Row, $Confidence) {
         }
     } catch { $errorText = $_.Exception.Message }
     # Workbook rows do not include UI-only properties. Augment the same object, not a view copy.
-    if (-not $Row.PSObject.Properties['DppmDisplay']) {
-        Add-Member -InputObject $Row -NotePropertyMembers @{ DppmDisplay = $display; Error = $errorText }
+    if (-not $Row.PSObject.Properties['Error']) {
+        Add-Member -InputObject $Row -NotePropertyName Error -NotePropertyValue $errorText
     } else {
-        $Row.DppmDisplay = $display; $Row.Error = $errorText
+        $Row.Error = $errorText
     }
     if (-not $Row.PSObject.Properties['VerdictState']) {
         Add-Member -InputObject $Row -NotePropertyMembers @{ VerdictState = $state; VerdictText = $verdictText }
@@ -2006,9 +1995,9 @@ function Show-DppmSummary {
     $u.DppmRecordMessage.Text = $s.Error
     Set-DynamicForeground $u.DppmRecordMessage $(if ($s.Error) { 'Brush.Red' } else { 'Brush.TextMuted' })
     if ($s.Error -or $d.Rows.Count -eq 0) { Reset-DppmSummarySegments; return }
-    $upper = if ($null -eq $s.UpperOne) { '—（超过 10¹²）' } else { '{0:G8}' -f $s.UpperOne }
-    $rate = '{0:0.########%}' -f $s.Rate
-    $dppm = '{0:G8}' -f $s.Dppm
+    $upper = if ($null -eq $s.UpperOne) { '—（超过 10¹²）' } else { '{0:F1}' -f $s.UpperOne }
+    $rate = '{0:0.0000%}' -f $s.Rate
+    $dppm = '{0:F2}' -f $s.Dppm
     $pass = if ($null -eq $s.PassRate) { '—（无已判定批次）' } else { '{0:0.0%}（{1}/{2}）' -f $s.PassRate, $s.Passed, $s.Rated }
     if ($u.DppmSummaryBatches) { $u.DppmSummaryBatches.Text = '{0:N0} 个' -f $s.Batches }
     if ($u.DppmSummaryTotal) { $u.DppmSummaryTotal.Text = '{0:N0}' -f $s.Total }
