@@ -143,35 +143,48 @@ function Update-WbStateDefaults($State) {
 
 function Load-WbState([string]$Dir) {
     $errors = @()
+    $found = $false
     foreach ($cand in @(@{ File = (Join-Path $Dir 'state.json'); Backup = $false }, @{ File = (Join-Path $Dir 'state.backup.json'); Backup = $true })) {
         $p = $cand.File
-        if (-not [System.IO.File]::Exists($p)) { continue }
+        try { [void][System.IO.File]::GetAttributes($p); $found = $true }
+        catch [System.IO.FileNotFoundException] { continue }
+        catch [System.IO.DirectoryNotFoundException] { continue }
+        catch { $found = $true; $errors += "$p：$($_.Exception.Message)"; continue }
         try {
             $raw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
             if ($raw.Trim() -eq '') { throw '文件为空' }
             $obj = $raw | ConvertFrom-Json
-            $state = Update-WbStateDefaults (ConvertTo-WbHashtable $obj)
-            return @{ State = $state; Recovered = $cand.Backup; Source = $p; Errors = $errors }
+            $state = ConvertTo-WbHashtable $obj
+            if ($state -isnot [System.Collections.IDictionary] -or -not $state.Contains('tasks') -or $null -eq $state['tasks'] -or $state['tasks'] -isnot [array]) { throw '状态文件缺少有效的 tasks 数组' }
+            $state = Update-WbStateDefaults $state
+            return @{ State = $state; Recovered = $cand.Backup; RecoveryRequired = $false; RecoveryNotice = $(if ($cand.Backup) { 'Recovered' } else { '' }); Source = $p; Errors = $errors }
         } catch { $errors += "$p：$($_.Exception.Message)" }
     }
-    return @{ State = (New-WbState); Recovered = $false; Source = $null; Errors = $errors }
+    return @{ State = (New-WbState); Recovered = $false; RecoveryRequired = $found; RecoveryNotice = $(if ($found) { 'RecoveryRequired' } elseif ($errors.Count -gt 0) { 'CorruptNoBackup' } else { '' }); Source = $null; Errors = $errors }
 }
 
-function Save-WbState([string]$Dir, $State) {
+function Save-WbState([string]$Dir, $State, [switch]$PreserveBackup, [switch]$RecoveryRequired) {
+    if ($RecoveryRequired) { throw '状态文件和备份均无法读取。为保护原始数据，已暂停自动保存；请先备份并手动修复数据文件。' }
     [void][System.IO.Directory]::CreateDirectory($Dir)
     $main = Join-Path $Dir 'state.json'
     $tmp = Join-Path $Dir 'state.json.tmp'
     $bak = Join-Path $Dir 'state.backup.json'
     $json = ConvertTo-Json -InputObject $State -Depth 10
-    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) }
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $stream = New-Object System.IO.FileStream($tmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $writer = New-Object System.IO.StreamWriter($stream, $encoding)
+        try { $writer.Write($json); $writer.Flush(); $stream.Flush($true) } finally { $writer.Dispose() }
+    } finally { $stream.Dispose() }
+
     if ([System.IO.File]::Exists($main)) {
-        try { [System.IO.File]::Replace($tmp, $main, $bak, $true) }
-        catch {
-            Copy-Item -LiteralPath $main -Destination $bak -Force
-            [System.IO.File]::Delete($main)
-        }
+        $backupTarget = $bak
+        if ($PreserveBackup) { $backupTarget = Join-Path $Dir ('state.recovery-' + [guid]::NewGuid().ToString('N') + '.json') }
+        [System.IO.File]::Replace($tmp, $main, $backupTarget, $true)
+    } else {
+        [System.IO.File]::Move($tmp, $main)
     }
-    if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Move($tmp, $main) }
 }
 
 function Get-WbTaskDue($Task) {

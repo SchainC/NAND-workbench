@@ -55,7 +55,7 @@ $script:NandDetailState = 'Normal'
 $script:Nand = @{
     Segments = @(); Estimates = @{}; Plan = $null; Timing = $null; Results = @(); ItemTexts = @()
     UpdatingList = $false; Generation = 0; Jobs = @(); Pool = $null; Busy = $false; SelectedChain = $null
-    ManualJson = $false; ScanJob = $null; ScanGen = 0
+    ManualJson = $false; InputVersion = 0; ScanJob = $null; ScanGen = 0
 }
 $script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; CacheLoaded = $false; Generation = 0; Round = $null; Busy = $false }
 $script:Ui = @{}
@@ -121,15 +121,21 @@ function Format-WbTimeShort([datetime]$T) {
 
 function Save-CurrentState {
     $script:StateNeedsSave = $true
-    Save-WbState $script:StateDir $script:State
+    Save-WbState -Dir $script:StateDir -State $script:State -PreserveBackup:$script:Load.Recovered -RecoveryRequired:$script:Load.RecoveryRequired
     $script:StateNeedsSave = $false
-    try { Request-ReminderSchedule } catch { Write-AppLog ('安排下次提醒失败：' + $_.Exception.Message) }
+    if ($script:Load) {
+        $script:Load.Recovered = $false
+        $script:Load.RecoveryRequired = $false
+        $script:Load.Source = Join-Path $script:StateDir 'state.json'
+    }
+    try { [void](Request-ReminderSchedule) } catch { Write-AppLog ('安排下次提醒失败：' + $_.Exception.Message) }
 }
 function Save-State {
-    try { Save-CurrentState }
+    try { Save-CurrentState; return $true }
     catch {
         Write-AppLog ('状态保存失败：' + $_.Exception.Message)
         if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $_.Exception.Message }
+        return $false
     }
 }
 
@@ -783,13 +789,41 @@ function Confirm-TasksDelete([string]$Prompt) {
 function Remove-TasksWithConfirm($Tasks) {
     $list = @($Tasks | Where-Object { $null -ne $_ })
     if ($list.Count -eq 0) { return $false }
-    $prompt = $(if ($list.Count -eq 1) { "删除待办「$($list[0].title)」？" } else { "删除选中的 $($list.Count) 项待办？" })
+    $titles = @($list | Select-Object -First 3 | ForEach-Object {
+        $title = [string]$_.title
+        if ($title.Length -gt 48) { $title = $title.Substring(0, 48) + '…' }
+        '  · ' + $title
+    })
+    $prompt = "删除选中的 $($list.Count) 项待办？`r`n$($titles -join "`r`n")"
+    if ($list.Count -gt $titles.Count) { $prompt += "`r`n  · 其余 $($list.Count - $titles.Count) 项" }
     if (-not (Confirm-TasksDelete $prompt)) { return $false }
     $ids = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($t in $list) { [void]$ids.Add([string]$t.id) }
+    foreach ($t in $list) { if ($t.id) { [void]$ids.Add([string]$t.id) } }
+    $beforeTasks = $script:State.tasks
+    $beforeShown = $script:State.shown.Clone()
+    $dirtyBefore = [bool]$script:StateNeedsSave
+    $deleted = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $beforeTasks.Count; $i++) {
+        if ($ids.Contains([string]$beforeTasks[$i].id)) { [void]$deleted.Add(@{ Task = $beforeTasks[$i]; Index = $i }) }
+    }
+    $shown = New-Object System.Collections.Generic.List[object]
+    foreach ($key in @($script:State.shown.Keys)) {
+        $text = [string]$key; $boundary = $text.IndexOf('|')
+        if ($boundary -gt 0 -and $ids.Contains($text.Substring(0, $boundary))) { [void]$shown.Add(@{ Key = $key; Value = $script:State.shown[$key] }) }
+    }
     $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
     Remove-WbShownForDeletedTasks $script:State @($ids)
-    Save-State
+    if (-not (Save-State)) {
+        $saveError = [string]$script:Ui.StatusText.Text
+        $script:State.tasks = $beforeTasks
+        $script:State.shown = $beforeShown
+        $script:StateNeedsSave = $dirtyBefore
+        Request-TaskUiRefresh
+        if ($saveError -like '状态保存失败：*') { $script:Ui.StatusText.Text = $saveError }
+        return $false
+    }
+    $title = $(if ($list.Count -eq 1) { '已删除 1 项待办' } else { "已删除 $($list.Count) 项待办" })
+    Show-UndoToast @{ Kind = 'Delete'; Deleted = $deleted.ToArray(); Shown = $shown.ToArray(); CanQuickArchive = $false; Message = $title }
     Request-TaskUiRefresh
     return $true
 }
@@ -881,6 +915,34 @@ function Show-UndoToast([hashtable]$State) {
 function Invoke-UndoAction {
     $st = $script:UndoState
     if ($null -eq $st) { return }
+    if ($st.Kind -eq 'Delete') {
+        $beforeTasks = $script:State.tasks
+        $beforeShown = $script:State.shown.Clone()
+        $dirtyBefore = [bool]$script:StateNeedsSave
+        $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($t in @($script:State.tasks)) { [void]$ids.Add([string]$t.id) }
+        $tasks = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($t in @($script:State.tasks)) { [void]$tasks.Add($t) }
+        foreach ($snap in @($st.Deleted | Sort-Object Index)) {
+            if ($ids.Contains([string]$snap.Task.id)) { continue }
+            $index = [Math]::Min([int]$snap.Index, $tasks.Count)
+            $tasks.Insert($index, $snap.Task)
+            [void]$ids.Add([string]$snap.Task.id)
+        }
+        $script:State.tasks = $tasks.ToArray()
+        foreach ($entry in @($st.Shown)) {
+            if (-not $script:State.shown.ContainsKey($entry.Key)) { $script:State.shown[$entry.Key] = $entry.Value }
+        }
+        if (-not (Save-State)) {
+            $script:State.tasks = $beforeTasks
+            $script:State.shown = $beforeShown
+            $script:StateNeedsSave = $dirtyBefore
+            return
+        }
+        Hide-UndoToast
+        Request-TaskUiRefresh
+        return
+    }
     foreach ($snap in @($st.Tasks)) {
         $t = $snap.Task
         if ($null -eq $t) { continue }
@@ -2587,12 +2649,26 @@ function Update-NandBindActions($Timing = $script:Nand.Timing) {
     $u.NandBindConfirm.ToolTip = $(if (Test-ProvisionalTiming $Timing) { '先保存为临时待办（不写截止时间）；数据补齐后自动写入' } else { '将当前计算结果保存到待办' })
     $u.NandBindConfirm.IsEnabled = [bool](($Timing -and $Timing.Complete -and $Timing.Eta) -or (Test-ProvisionalTiming $Timing))
 }
-function Invalidate-NandWork([string]$Message = '输入已更改，请重新计算。') {
-    if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
-    if ($script:Nand.Results.Count -gt 0 -or $null -ne $script:Nand.Timing) {
+function Invalidate-NandInput {
+    $script:Nand.InputVersion++
+    if ($null -eq $script:Nand.ScanJob) { return }
+    Stop-NandFolderScan
+    if ($script:NandDetailState -eq 'Loading') {
+        $script:Ui.NandDetail.Text = '输入已更改，已取消文件夹扫描。'
+        Set-NandDetailState 'Warning'
+    }
+}
+function Invalidate-NandWork {
+    Invalidate-NandInput
+    $wasBusy = $script:Nand.Busy
+    if ($wasBusy) { $script:Nand.Generation++; Stop-NandJobs }
+    $hadResults = $script:Nand.Results.Count -gt 0 -or $null -ne $script:Nand.Timing
+    if ($hadResults) {
         $script:Nand.Results = @(); $script:Nand.Timing = $null
-        Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
-        $script:Ui.NandDetail.Text = $Message
+        Clear-NandResultView; Update-NandSessionRows; Update-NandResultSummary
+    }
+    if ($wasBusy -or $hadResults) {
+        $script:Ui.NandDetail.Text = '输入已更改，请重新计算。'
         Set-NandDetailState 'Warning'
     }
 }
@@ -2832,6 +2908,7 @@ function Get-NandInputSnapshot {
 }
 function Start-NandRecalc {
     Ensure-PageLoaded 'Nand'
+    Stop-NandFolderScan
     $n = $script:Nand
     try { $snap = Get-NandInputSnapshot } catch {
         $script:Ui.NandDetail.Text = $_.Exception.Message
@@ -3033,6 +3110,7 @@ function Bind-EtaTask([switch]$ConfirmOptions) {
 function Open-Binding($Task) {
     Ensure-PageLoaded 'Nand'
     $b = $Task.binding
+    Invalidate-NandInput
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
     $script:Nand.Segments = @(); $script:Nand.Timing = $null; $script:Nand.Results = @(); $script:Nand.Estimates = @{}
     $externalWaitMinutes = 0.0
@@ -3047,8 +3125,12 @@ function Open-Binding($Task) {
     Show-Page 'Nand'
     Start-NandRecalc
 }
-function New-NandSegment([string]$Path, [string]$Relation, [string]$Json, [string]$ChainId) {
+function New-NandSegment([string]$Path, [string]$Relation, [string]$Json, [string]$ChainId, [hashtable]$Prepared = $null) {
     $seg = @{ SessionPath = $Path; Relation = $Relation; Json = $Json; ChainId = $ChainId; Die = $null; ScriptName = $null; HeaderError = $null }
+    if ($null -ne $Prepared) {
+        $seg.Die = $Prepared.Die; $seg.ScriptName = $Prepared.ScriptName; $seg.HeaderError = $Prepared.HeaderError
+        return $seg
+    }
     try {
         $h = Read-WbSessionHeader $Path
         if ($h.Die) { $seg.Die = [string]$h.Die }
@@ -3093,6 +3175,34 @@ function Find-NandSessionFilesInFolder([string]$FolderPath) {
 function Get-NandSessionFilesFromFolder([string]$FolderPath) {
     return @((Find-NandSessionFilesInFolder $FolderPath).Files)
 }
+function Prepare-NandFolderImports([string]$FolderPath, [string[]]$ExistingPaths, [string]$SelectedJson, [string]$PlanRoot) {
+    $scan = Find-NandSessionFilesInFolder $FolderPath
+    $known = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in @($ExistingPaths)) { try { [void]$known.Add([System.IO.Path]::GetFullPath($path)) } catch { } }
+    $items = New-Object System.Collections.Generic.List[object]
+    $lookups = @{}
+    $firstJson = $(if ($SelectedJson -and [System.IO.File]::Exists($SelectedJson)) { $SelectedJson } else { '' })
+    $skipped = 0
+    foreach ($path in @($scan.Files)) {
+        if (-not $known.Add([System.IO.Path]::GetFullPath($path))) { $skipped++; continue }
+        $header = $null; $headerError = ''
+        try { $header = Read-WbSessionHeader $path } catch { $headerError = [string]$_.Exception.Message }
+        if (-not $firstJson -and $header -and $header.Script) {
+            $lookupKey = ConvertTo-Json -InputObject @([string]$header.Script, [string]$header.Dir, $SelectedJson, $PlanRoot) -Compress
+            if (-not $lookups.ContainsKey($lookupKey)) {
+                $lookups[$lookupKey] = ''
+                try { $lookups[$lookupKey] = [string](Find-WbSessionPlanPath $header $SelectedJson $PlanRoot) } catch { }
+            }
+            if ($lookups[$lookupKey]) { $firstJson = $lookups[$lookupKey] }
+        }
+        [void]$items.Add(@{
+            Path = $path; Die = $(if ($header) { [string]$header.Die } else { $null })
+            ScriptName = $(if ($header -and $header.Script) { [System.IO.Path]::GetFileName([string]$header.Script) } else { $null })
+            HeaderError = $headerError
+        })
+    }
+    return @{ Files = @($scan.Files); Items = @($items.ToArray()); SkippedDirs = @($scan.SkippedDirs); Skipped = $skipped; FirstJson = $firstJson }
+}
 function Set-NandAddMenuState([bool]$Scanning) {
     $u = $script:Ui
     if (-not $u.NandAdd) { return }
@@ -3110,112 +3220,153 @@ function Set-NandAddMenuState([bool]$Scanning) {
     }
     $u.NandAdd.Content = $(if ($Scanning) { '取消扫描 ▾' } else { '添加 session ▾' })
 }
-function Stop-NandFolderScan {
-    $job = $script:Nand.ScanJob
-    $script:Nand.ScanJob = $null
-    if ($job) {
-        if ($job.Timer) { try { $job.Timer.Stop() } catch { } }
-        if ($job.Ps) { try { $job.Ps.Stop() } catch { }; try { $job.Ps.Dispose() } catch { } }
+function Clear-NandFolderScanJob($Job, [switch]$ReleaseCurrent) {
+    if ($null -eq $Job) { return }
+    $ownsSlot = $ReleaseCurrent -and [object]::ReferenceEquals($script:Nand.ScanJob, $Job)
+    if ($ownsSlot) { $script:Nand.ScanJob = $null }
+    if (-not $Job.Released) {
+        $Job.Released = $true
+        if ($Job.Timer) {
+            try { $Job.Timer.Stop() } catch { }
+            if ($Job.Tick) { try { $Job.Timer.Remove_Tick($Job.Tick) } catch { } }
+            $Job.Timer.Tag = $null
+        }
+        if ($Job.Ps) {
+            if ($Job.Async -and -not $Job.Async.IsCompleted) { [WbFastSessionParser]::StopAndDispose($Job.Ps) }
+            else { try { $Job.Ps.Dispose() } catch { } }
+        }
+        $Job.Timer = $null; $Job.Tick = $null; $Job.Ps = $null; $Job.Async = $null
     }
-    Set-NandAddMenuState $false
+    if ($ownsSlot -and -not $script:Closed -and $null -eq $script:Nand.ScanJob) { Set-NandAddMenuState $false }
+}
+function Stop-NandFolderScan {
+    $script:Nand.ScanGen++
+    Clear-NandFolderScanJob $script:Nand.ScanJob -ReleaseCurrent
+}
+function Test-NandFolderScanContext($Job) {
+    $n = $script:Nand
+    return (-not $script:Closed -and $Job.Gen -eq $n.ScanGen -and
+        $Job.InputVersion -eq $n.InputVersion -and $Job.RecalcGen -eq $n.Generation)
+}
+function Test-NandFolderScanCurrent($Job) {
+    return ($null -ne $Job -and -not $Job.Released -and
+        [object]::ReferenceEquals($script:Nand.ScanJob, $Job) -and (Test-NandFolderScanContext $Job))
+}
+function Complete-NandFolderScanIfReady($Job) {
+    if (-not (Test-NandFolderScanCurrent $Job)) {
+        # 过期回调只释放自己持有的资源，不更新共享状态或 UI。
+        Clear-NandFolderScanJob $Job
+        return
+    }
+    if (-not $Job.Async -or -not $Job.Async.IsCompleted) { return }
+    $res = $null; $scanError = $null; $apply = $false
+    try {
+        $out = $Job.Ps.EndInvoke($Job.Async)
+        if (@($out).Count -gt 0) { $res = @($out)[0] }
+    } catch {
+        $scanError = $_.Exception.Message
+    } finally {
+        $apply = Test-NandFolderScanCurrent $Job
+        Clear-NandFolderScanJob $Job -ReleaseCurrent:$apply
+    }
+    # 清理已释放槽位；应用结果或错误前再确认没有出现新任务或输入变化。
+    if (-not $apply -or $null -ne $script:Nand.ScanJob -or -not (Test-NandFolderScanContext $Job)) { return }
+    if ($null -ne $scanError) {
+        Set-NandDetailState 'Error'
+        $script:Ui.NandDetail.Text = '扫描文件夹失败：' + $scanError
+        return
+    }
+    $files = $(if ($res -and $res.Files) { @($res.Files) } else { @() })
+    $skippedDirs = $(if ($res -and $res.SkippedDirs) { @($res.SkippedDirs) } else { @() })
+    if ($files.Count -eq 0) {
+        Set-NandDetailState 'Warning'
+        $warn = $(if ($skippedDirs.Count -gt 0) { "（另有 $($skippedDirs.Count) 个子目录不可访问已跳过）" } else { '' })
+        $script:Ui.NandDetail.Text = "所选文件夹及子目录中没有找到 session*.dat。$warn"
+    } else {
+        Add-NandSessions @($res.Items | ForEach-Object { [string]$_.Path }) 'Continue' '' -Prepared @($res.Items) -ResolvedJson ([string]$res.FirstJson) -InitialSkipped ([int]$res.Skipped)
+        if ($skippedDirs.Count -gt 0) {
+            Set-NandDetailState 'Warning'
+            $script:Ui.NandDetail.Text += " 警告：有 $($skippedDirs.Count) 个子目录无权限或路径过长已跳过。"
+        }
+    }
+}
+function Invoke-NandScanStartCheckpoint([string]$Stage, $Job) {
+    # 仅 WPF 回归测试设置此回调，用于在各个资源创建边界注入异常。
+    if ($script:NandScanStartCheckpoint) { $null = & $script:NandScanStartCheckpoint $Stage $Job }
 }
 function Start-NandFolderScan([string]$FolderPath) {
+    if ($script:Closed) { return }
     Stop-NandFolderScan
-    $script:Nand.ScanGen++
-    $gen = $script:Nand.ScanGen
-    Set-NandAddMenuState $true
-    Set-NandDetailState 'Loading'
-    $script:Ui.NandDetail.Text = "正在扫描文件夹及其子目录中的 session*.dat：$FolderPath"
-    $ps = [powershell]::Create()
-    [void]$ps.AddScript({
-            param([string]$Root)
-            $files = New-Object System.Collections.Generic.List[string]
-            $skipped = New-Object System.Collections.Generic.List[string]
-            if ($Root -and [System.IO.Directory]::Exists($Root)) {
-                $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-                $stack = New-Object System.Collections.Generic.Stack[string]
-                $rootFull = [System.IO.Path]::GetFullPath($Root)
-                [void]$visited.Add($rootFull)
-                $stack.Push($rootFull)
-                while ($stack.Count -gt 0) {
-                    $d = $stack.Pop()
-                    try { foreach ($f in [System.IO.Directory]::GetFiles($d, 'session*.dat')) { [void]$files.Add([System.IO.Path]::GetFullPath($f)) } } catch { [void]$skipped.Add($d) }
-                    try {
-                        foreach ($c in [System.IO.Directory]::GetDirectories($d)) {
-                            try {
-                                $a = [System.IO.File]::GetAttributes($c)
-                                if (($a -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-                                $cf = [System.IO.Path]::GetFullPath($c)
-                                if ($visited.Add($cf)) { $stack.Push($cf) }
-                            } catch { [void]$skipped.Add($c) }
-                        }
-                    } catch { [void]$skipped.Add($d) }
-                }
-            }
-            return @{ Files = @($files | Sort-Object { $_.ToLowerInvariant() }); SkippedDirs = @($skipped | Select-Object -Unique) }
-        }).AddArgument($FolderPath)
-    $async = $ps.BeginInvoke()
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(80)
-    $timer.Add_Tick({
-            param($s, $e)
-            $job = $script:Nand.ScanJob
-            if (-not $job -or -not $job.Async.IsCompleted) { return }
-            if ($s) { $s.Stop() } else { $timer.Stop() }
-            $script:Nand.ScanJob = $null
-            Set-NandAddMenuState $false
-            $res = $null
-            try {
-                $out = $job.Ps.EndInvoke($job.Async)
-                if (@($out).Count -gt 0) { $res = @($out)[0] }
-            } catch {
-                Set-NandDetailState 'Error'
-                $script:Ui.NandDetail.Text = '扫描文件夹失败：' + $_.Exception.Message
-                return
-            } finally {
-                try { $job.Ps.Dispose() } catch { }
-            }
-            if ($job.Gen -ne $script:Nand.ScanGen) { return }
-            $files = $(if ($res -and $res.Files) { @($res.Files) } else { @() })
-            $skippedDirs = $(if ($res -and $res.SkippedDirs) { @($res.SkippedDirs) } else { @() })
-            if ($files.Count -eq 0) {
-                Set-NandDetailState 'Warning'
-                $warn = $(if ($skippedDirs.Count -gt 0) { "（另有 $($skippedDirs.Count) 个子目录不可访问已跳过）" } else { '' })
-                $script:Ui.NandDetail.Text = "所选文件夹及子目录中没有找到 session*.dat。$warn"
-            } else {
-                Add-NandSessions $files 'Continue' ''
-                if ($skippedDirs.Count -gt 0) {
-                    Set-NandDetailState 'Warning'
-                    $script:Ui.NandDetail.Text += " 警告：有 $($skippedDirs.Count) 个子目录无权限或路径过长已跳过。"
-                }
-            }
-        })
-    $script:Nand.ScanJob = @{ Ps = $ps; Async = $async; Timer = $timer; Gen = $gen }
-    $timer.Start()
+    $n = $script:Nand
+    $job = @{
+        Gen = $n.ScanGen; InputVersion = $n.InputVersion; RecalcGen = $n.Generation
+        SelectedJson = [string]$script:Ui.NandJson.Text; PlanRoot = [string]$script:State.settings.planRoot
+        ExistingPaths = @($n.Segments | ForEach-Object { [string]$_.SessionPath })
+        Ps = $null; Async = $null; Timer = $null; Tick = $null; Released = $false
+    }
+    $n.ScanJob = $job
+    $started = $false
+    try {
+        Set-NandAddMenuState $true
+        Set-NandDetailState 'Loading'
+        $script:Ui.NandDetail.Text = "正在扫描文件夹并识别 session*.dat：$FolderPath"
+        Invoke-NandScanStartCheckpoint 'CreatePowerShell' $job
+        $job.Ps = [powershell]::Create()
+        Invoke-NandScanStartCheckpoint 'AddScript' $job
+        $workerScript = "param([string]`$FolderPath, [string[]]`$ExistingPaths, [string]`$SelectedJson, [string]`$PlanRoot)"
+        foreach ($name in @('ConvertTo-WbLogTime', 'Read-WbSessionPrefix', 'ConvertFrom-WbSessionHeader', 'Read-WbSessionHeader', 'Find-WbSessionPlanPath', 'Find-NandSessionFilesInFolder', 'Prepare-NandFolderImports')) {
+            $body = (Get-Command $name -CommandType Function).Definition
+            $workerScript += "`r`nfunction $name {`r`n$body`r`n}"
+        }
+        $workerScript += "`r`n`$script:WbFirstRx = [regex]'(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+'`r`nPrepare-NandFolderImports `$FolderPath `$ExistingPaths `$SelectedJson `$PlanRoot"
+        $existingPaths = [string[]]$job.ExistingPaths
+        [void]$job.Ps.AddScript($workerScript).AddArgument($FolderPath).AddArgument($existingPaths).AddArgument($job.SelectedJson).AddArgument($job.PlanRoot)
+        Invoke-NandScanStartCheckpoint 'BeginInvoke' $job
+        $job.Async = $job.Ps.BeginInvoke()
+        Invoke-NandScanStartCheckpoint 'CreateTimer' $job
+        $job.Timer = New-Object System.Windows.Threading.DispatcherTimer
+        $job.Timer.Interval = [TimeSpan]::FromMilliseconds(80)
+        $job.Timer.Tag = $job
+        $job.Tick = [EventHandler]{
+            param($sender, $e)
+            # 只从触发 Tick 的 Timer 取所属 job；不能改用当前全局 job。
+            Complete-NandFolderScanIfReady $sender.Tag
+        }
+        $job.Timer.Add_Tick($job.Tick)
+        Invoke-NandScanStartCheckpoint 'StartTimer' $job
+        $job.Timer.Start()
+        Invoke-NandScanStartCheckpoint 'TimerStarted' $job
+        $started = $true
+    } catch {
+        if (Test-NandFolderScanCurrent $job) {
+            Set-NandDetailState 'Error'
+            $script:Ui.NandDetail.Text = '无法启动文件夹扫描：' + $_.Exception.Message
+        }
+    } finally {
+        if (-not $started) { Clear-NandFolderScanJob $job -ReleaseCurrent }
+    }
 }
 
-function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [string]$ChainId = '', [switch]$RefreshJson) {
+function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [string]$ChainId = '', [switch]$RefreshJson, [object[]]$Prepared = @(), [string]$ResolvedJson = '', [int]$InitialSkipped = 0) {
     Ensure-PageLoaded 'Nand'
     $known = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($old in @($script:Nand.Segments)) { try { [void]$known.Add([System.IO.Path]::GetFullPath([string]$old.SessionPath)) } catch { } }
-    $explicitJson = $(if ($Json -and [System.IO.File]::Exists($Json)) { $Json } else { '' })
-    $added = 0; $skipped = 0; $firstJson = ''
+    $isPrepared = $PSBoundParameters.ContainsKey('Prepared')
+    $explicitJson = $(if ($isPrepared) { $Json } elseif ($Json -and [System.IO.File]::Exists($Json)) { $Json } else { '' })
+    $entries = $(if ($isPrepared) { @($Prepared) } else { @($Paths | ForEach-Object { @{ Path = $_ } }) })
+    $added = 0; $skipped = $InitialSkipped
+    $firstJson = if ($isPrepared) { $(if ($ResolvedJson) { $ResolvedJson } else { $explicitJson }) } else { $(if ($ResolvedJson -and [System.IO.File]::Exists($ResolvedJson)) { $ResolvedJson } else { $explicitJson }) }
     $newSegs = New-Object System.Collections.Generic.List[object]
-    foreach ($p in @($Paths)) {
+    foreach ($entry in @($entries)) {
+        $p = [string]$entry.Path
         if (-not $p) { continue }
         try { $full = [System.IO.Path]::GetFullPath($p) } catch { $full = $p }
         if (-not $known.Add($full)) { $skipped++; continue }
         $id = $(if ($ChainId) { $ChainId } else { [guid]::NewGuid().ToString('N') })
-        if (-not $firstJson) {
-            if ($explicitJson) { $firstJson = $explicitJson }
-            else {
-                try {
-                    $found = Find-WbSessionPlanPath (Read-WbSessionHeader $full) ([string]$script:Ui.NandJson.Text) ([string]$script:State.settings.planRoot)
-                    if ($found) { $firstJson = $found }
-                } catch { }
-            }
+        if (-not $firstJson -and -not $isPrepared) {
+            try { $firstJson = [string](Find-WbSessionPlanPath (Read-WbSessionHeader $full) ([string]$script:Ui.NandJson.Text) ([string]$script:State.settings.planRoot)) } catch { }
         }
-        [void]$newSegs.Add((New-NandSegment $full $Relation $explicitJson $id))
+        [void]$newSegs.Add((New-NandSegment $full $Relation $explicitJson $id $(if ($isPrepared) { $entry } else { $null })))
         $added++
     }
     if ($added -eq 0) {
@@ -3226,6 +3377,7 @@ function Add-NandSessions([string[]]$Paths, [string]$Relation, [string]$Json, [s
         }
         return
     }
+    Invalidate-NandInput
     if ($script:Nand.Busy) { $script:Nand.Generation++; Stop-NandJobs }
     $script:Nand.ManualJson = $false
     $script:Nand.Segments = @($script:Nand.Segments) + @($newSegs.ToArray())
@@ -3266,6 +3418,7 @@ function Select-SettingsSourceRow($Row) {
     $script:Ui.SettingsSourceUnc.Text = [string]$source.uncRoot
     $script:Ui.SettingsSourceUser.Text = [string]$source.user
     $script:Ui.SettingsSourcePassword.Password = ''
+    $script:Ui.SettingsSourceNoPassword.IsChecked = $false
     $script:Ui.SettingsSourceEnabled.IsChecked = [bool]$source.enabled
     $script:Ui.SettingsSourceJson.IsChecked = [bool]$source.sameDirJson
 }
@@ -3274,51 +3427,126 @@ function Clear-SettingsSourceEditor {
     $script:Ui.SettingsSourceUnc.Text = ''
     $script:Ui.SettingsSourceUser.Text = ''
     $script:Ui.SettingsSourcePassword.Password = ''
+    $script:Ui.SettingsSourceNoPassword.IsChecked = $false
     $script:Ui.SettingsSourceEnabled.IsChecked = $true
     $script:Ui.SettingsSourceJson.IsChecked = $true
     $script:Ui.SettingsSourceGrid.SelectedItem = $null
 }
-function Save-SettingsSource([switch]$CheckNow) {
-    $name = $script:Ui.SettingsSourceName.Text.Trim()
-    $unc = $script:Ui.SettingsSourceUnc.Text.Trim()
-    if (-not $name) { [void][System.Windows.MessageBox]::Show('请填写测试机名称。', '个人工作台'); return }
-    if ($unc -notmatch '^\\\\[^\\]+\\[^\\]+') { [void][System.Windows.MessageBox]::Show('UNC 根目录格式应为 \\服务器\共享名\路径。', '个人工作台'); return }
+function Get-SettingsSourceEditorInput {
     $selected = $script:Ui.SettingsSourceGrid.SelectedItem
-    $source = $null
-    if ($null -ne $selected) { $source = @($script:State.settings.sessionSources | Where-Object { $_.id -eq $selected.Id })[0] }
-    if ($null -eq $source) {
-        # 未选中行时按名称+UNC 匹配已有来源，避免重复点击保存产生重复条目
-        $source = @($script:State.settings.sessionSources | Where-Object { [string]$_.name -eq $name -and [string]$_.uncRoot -eq $unc })[0]
+    return @{
+        Name = [string]$script:Ui.SettingsSourceName.Text
+        UncRoot = [string]$script:Ui.SettingsSourceUnc.Text
+        User = [string]$script:Ui.SettingsSourceUser.Text
+        Enabled = [bool]$script:Ui.SettingsSourceEnabled.IsChecked
+        SameDirJson = [bool]$script:Ui.SettingsSourceJson.IsChecked
+        SelectedId = $(if ($null -ne $selected) { [string]$selected.Id } else { '' })
     }
-    if ($null -eq $source) {
-        $source = @{ id = ('src_' + [guid]::NewGuid().ToString('N').Substring(0, 8)); name = $name; uncRoot = $unc; enabled = $true; sameDirJson = $true }
-        $script:State.settings.sessionSources = @($script:State.settings.sessionSources) + @($source)
-    } else {
-        $source.name = $name; $source.uncRoot = $unc
-    }
-    $source.enabled = [bool]$script:Ui.SettingsSourceEnabled.IsChecked
-    $source.sameDirJson = [bool]$script:Ui.SettingsSourceJson.IsChecked
-    $source.user = $script:Ui.SettingsSourceUser.Text.Trim()
-    $script:Ui.SettingsSourcePassword.Password = ''
-    Reset-SyncCache
-    Save-State
-    Update-Settings
-    if ($CheckNow) { Start-SyncScan $true }
 }
-# 「设置凭据并测试」：保存来源 → 写 Windows 凭据（cmdkey）→ 断旧会话 → 验证端口/共享/日志数量，全程结果写入下方提示。
+function Save-SettingsSource([switch]$CheckNow, [switch]$KeepPassword, [hashtable]$EditorValues) {
+    if ($null -eq $EditorValues) { $EditorValues = Get-SettingsSourceEditorInput }
+    $name = ([string]$EditorValues.Name).Trim()
+    $unc = ([string]$EditorValues.UncRoot).Trim()
+    if (-not $name) {
+        [void][System.Windows.MessageBox]::Show('请填写测试机名称。', '个人工作台')
+        return @{ Ok = $false; Error = '未填写测试机名称' }
+    }
+    if ($unc -notmatch '^\\\\[^\\]+\\[^\\]+') {
+        [void][System.Windows.MessageBox]::Show('UNC 根目录格式应为 \\服务器\共享名\路径。', '个人工作台')
+        return @{ Ok = $false; Error = 'UNC 根目录格式无效' }
+    }
+
+    $oldSources = @($script:State.settings.sessionSources)
+    $sourceList = @($oldSources)
+    $selectedId = [string]$EditorValues.SelectedId
+    $sourceIndex = -1
+    if ($selectedId) {
+        for ($i = 0; $i -lt $sourceList.Count; $i++) {
+            if ([string]$sourceList[$i].id -eq $selectedId) { $sourceIndex = $i; break }
+        }
+        if ($sourceIndex -lt 0) {
+            [void][System.Windows.MessageBox]::Show('选中的测试机来源已不存在，请重新选择或新建。', '个人工作台')
+            return @{ Ok = $false; Error = '选中的来源已不存在' }
+        }
+    } else {
+        for ($i = 0; $i -lt $sourceList.Count; $i++) {
+            if ([string]$sourceList[$i].name -ceq $name -and [string]$sourceList[$i].uncRoot -ceq $unc) {
+                $sourceIndex = $i
+                break
+            }
+        }
+    }
+
+    $source = $null
+    if ($sourceIndex -ge 0) {
+        $existing = $sourceList[$sourceIndex]
+        $source = @{}
+        if ($existing -is [System.Collections.IDictionary]) {
+            foreach ($key in $existing.Keys) { $source[$key] = $existing[$key] }
+        } else {
+            foreach ($property in $existing.PSObject.Properties) { $source[$property.Name] = $property.Value }
+        }
+        $source.name = $name
+        $source.uncRoot = $unc
+        $sourceList[$sourceIndex] = $source
+    } else {
+        $source = @{ id = ('src_' + [guid]::NewGuid().ToString('N').Substring(0, 8)); name = $name; uncRoot = $unc; enabled = $true; sameDirJson = $true }
+        $sourceList += $source
+    }
+    $source.enabled = [bool]$EditorValues.Enabled
+    $source.sameDirJson = [bool]$EditorValues.SameDirJson
+    $source.user = ([string]$EditorValues.User).Trim()
+
+    $dirtyBefore = [bool]$script:StateNeedsSave
+    $script:State.settings.sessionSources = $sourceList
+    try { Save-CurrentState }
+    catch {
+        $message = [string]$_.Exception.Message
+        $script:State.settings.sessionSources = $oldSources
+        $script:StateNeedsSave = $dirtyBefore
+        Write-AppLog ('状态保存失败：' + $message)
+        if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $message }
+        return @{ Ok = $false; Error = $message }
+    }
+
+    Reset-SyncCache
+    $passwordForRetry = [string]$script:Ui.SettingsSourcePassword.Password
+    $emptyPasswordForRetry = [bool]$script:Ui.SettingsSourceNoPassword.IsChecked
+    if (-not $KeepPassword) {
+        $script:Ui.SettingsSourcePassword.Password = ''
+        $script:Ui.SettingsSourceNoPassword.IsChecked = $false
+    }
+    Update-Settings
+    $savedRow = @($script:Ui.SettingsSourceGrid.Items | Where-Object { [string]$_.Id -eq [string]$source.id })[0]
+    if ($null -ne $savedRow) {
+        $script:Ui.SettingsSourceGrid.SelectedItem = $savedRow
+        if ($KeepPassword) {
+            $script:Ui.SettingsSourcePassword.Password = $passwordForRetry
+            $script:Ui.SettingsSourceNoPassword.IsChecked = $emptyPasswordForRetry
+        }
+    }
+    if ($CheckNow) { Start-SyncScan $true }
+    return @{ Ok = $true; Source = $source; SourceId = [string]$source.id }
+}
+# 「设置凭据并测试」：先保存来源，再按快照写入凭据、断旧会话并验证共享；密码不进入状态、日志或命令行。
 function Set-SettingsSourceCredential {
     Ensure-ModuleLoaded @('SessionRemote')
     $u = $script:Ui
-    [void](Save-SettingsSource)
-    $name = $u.SettingsSourceName.Text.Trim()
-    $unc = $u.SettingsSourceUnc.Text.Trim()
-    $source = @($script:State.settings.sessionSources | Where-Object { [string]$_.name -eq $name -and [string]$_.uncRoot -eq $unc })[0]
-    if ($null -eq $source) { return }
+
+    # 在保存和 Update-Settings 可能清空 PasswordBox 之前复制所有输入。
+    $editorValues = Get-SettingsSourceEditorInput
+    $password = [string]$u.SettingsSourcePassword.Password
+    $allowEmptyPassword = ([bool]$u.SettingsSourceNoPassword.IsChecked -and [string]::IsNullOrEmpty($password))
+    $save = Save-SettingsSource -KeepPassword -EditorValues $editorValues
+    if ($null -eq $save -or -not $save.Ok -or $null -eq $save.Source) { return }
+
+    $source = $save.Source
     $hostName = Get-WbRemoteHostName ([string]$source.uncRoot)
-    $account = $u.SettingsSourceUser.Text.Trim()
-    $password = $u.SettingsSourcePassword.Password
+    $account = ([string]$editorValues.User).Trim()
+    $action = Get-WbRemoteCredentialAction -User $account -Password $password -AllowEmptyPassword $allowEmptyPassword
     $steps = New-Object System.Collections.ArrayList
-    if ($account) {
+
+    if ($action -eq 'Write') {
         $cred = Set-WbRemoteCredential -Target $hostName -User $account -Password $password
         if (-not $cred.Ok) {
             $u.SettingsSourceHint.Text = "凭据写入失败（$hostName → $account）：$($cred.Message)"
@@ -3326,12 +3554,24 @@ function Set-SettingsSourceCredential {
             return
         }
         $u.SettingsSourcePassword.Password = ''
-        [void]$steps.Add("凭据已写入 Windows：$hostName → $account$(if ($password) { '' } else { '（无密码）' })")
+        $u.SettingsSourceNoPassword.IsChecked = $false
+        if ($password.Length -gt 0) { [void]$steps.Add("凭据已写入 Windows：$hostName → $account") }
+        else { [void]$steps.Add("无密码凭据已写入 Windows：$hostName → $account") }
+        Clear-WbRemoteSession $hostName
+        [void]$steps.Add('已断开旧 SMB 会话')
+    } elseif ($action -eq 'ReuseSaved') {
+        [void]$steps.Add('密码留空：沿用 Windows 中已保存的凭据')
         Clear-WbRemoteSession $hostName
         [void]$steps.Add('已断开旧 SMB 会话')
     } else {
         [void]$steps.Add('未填写账号：使用当前 Windows 登录身份')
+        if ($password.Length -gt 0 -or $allowEmptyPassword) {
+            [void]$steps.Add('未填写账号：没有写入输入的账号凭据')
+            $u.SettingsSourcePassword.Password = ''
+            $u.SettingsSourceNoPassword.IsChecked = $false
+        }
     }
+
     $test = Test-WbRemoteSource $source
     if (-not $test.Ok) {
         $u.SettingsSourceHint.Text = (($steps -join '；') + "；共享仍不可访问：$($test.Message)")
@@ -3518,9 +3758,12 @@ function Update-Settings {
     if ($roots.Count -eq 0) { $u.SettingsTest.Text = '尚未设置；只扫描已选目录及其子目录中的 session*.dat。'; Set-DynamicForeground $u.SettingsTest 'Brush.TextMuted' }
     elseif ($accessibleRoots -eq $roots.Count) { $u.SettingsTest.Text = "$($roots.Count) 个日志目录均可访问"; Set-DynamicForeground $u.SettingsTest 'Brush.Green' }
     else { $u.SettingsTest.Text = "$($roots.Count) 个日志目录，$accessibleRoots 个可访问；无法访问的目录已保留上次 ETA"; Set-DynamicForeground $u.SettingsTest 'Brush.Orange' }
-    $rec = ''
-    if ($script:Load.Recovered) { $rec = '主状态文件无法读取，已从上一份备份恢复。' }
-    elseif ($script:Load.Errors.Count -gt 0) { $rec = '状态文件无法读取且没有可用备份，已新建空状态。' }
+    $rec = switch ([string]$script:Load.RecoveryNotice) {
+        'Recovered' { '主状态文件曾无法读取，当前数据已从备份恢复。' }
+        'RecoveryRequired' { '状态文件和备份均无法读取。自动保存已暂停，请先备份并手动修复数据文件。' }
+        'CorruptNoBackup' { '状态文件无法读取且没有可用备份，已新建空状态。' }
+        default { '' }
+    }
     $u.SettingsRecovery.Text = $rec
     $u.SettingsRecovery.Visibility = $(if ($rec) { 'Visible' } else { 'Collapsed' })
     $u.SettingsDataPath.Text = '数据位置：' + $script:StateDir
@@ -3553,7 +3796,9 @@ function Save-SettingsRoot {
     Start-SyncScan $true
 }
 function Save-SettingsPlanRoot {
-    $script:State.settings.planRoot = $script:Ui.SettingsPlanRoot.Text.Trim()
+    $planRoot = $script:Ui.SettingsPlanRoot.Text.Trim()
+    if ([string]$script:State.settings.planRoot -cne $planRoot) { Invalidate-NandInput }
+    $script:State.settings.planRoot = $planRoot
     Save-State
     Update-Settings
 }
@@ -3586,9 +3831,9 @@ function Initialize-Settings {
         })
     $u.SettingsSourceGrid.Add_SelectionChanged({ param($s, $e) Select-SettingsSourceRow $s.SelectedItem })
     $u.SettingsSourceNew.Add_Click({ Clear-SettingsSourceEditor; $u.SettingsSourceName.Focus() })
-    $u.SettingsSourceSave.Add_Click({ Save-SettingsSource })
-    $u.SettingsSourceCheck.Add_Click({ Save-SettingsSource -CheckNow })
-    $u.SettingsSourceTest.Add_Click({ Save-SettingsSource -CheckNow })
+    $u.SettingsSourceSave.Add_Click({ [void](Save-SettingsSource) })
+    $u.SettingsSourceCheck.Add_Click({ [void](Save-SettingsSource -CheckNow) })
+    $u.SettingsSourceTest.Add_Click({ [void](Save-SettingsSource -CheckNow) })
     $u.SettingsSourceDelete.Add_Click({ Remove-SettingsSource })
     $u.SettingsSourceCred.Add_Click({ Set-SettingsSourceCredential })
     $u.SettingsRdpHost.Add_TextChanged({ Update-SettingsRdpHint })
@@ -4014,8 +4259,9 @@ function Update-Reminders {
     $names = @($due | ForEach-Object { $_.title + '（' + (Get-WbTaskDue $_).LocalDateTime.ToString('MM-dd HH:mm') + '）' })
     $text = '到期提醒（' + $due.Count + '）：' + ($names -join '、')
     $prefix = ''
-    if ($script:Load.Recovered) { $prefix = '状态文件主文件无法读取，已从上一份备份恢复。' }
-    elseif ($script:Load.Errors.Count -gt 0) { $prefix = '状态文件无法读取且没有可用备份，已新建空状态。' }
+    if ($script:Load.RecoveryNotice -eq 'Recovered') { $prefix = '主状态文件曾无法读取，当前数据已从备份恢复。' }
+    elseif ($script:Load.RecoveryNotice -eq 'RecoveryRequired') { $prefix = '状态文件和备份均无法读取，自动保存已暂停。' }
+    elseif ($script:Load.RecoveryNotice -eq 'CorruptNoBackup') { $prefix = '状态文件无法读取且没有可用备份，已新建空状态。' }
     if ($prefix) { $text = $prefix + ' ' + $text }
     $script:Ui.StripText.Text = $text
     $script:Ui.StripPanel.Visibility = 'Visible'
@@ -4107,7 +4353,7 @@ $script:UiNamesByPage = @{
         'SettingsSyncMinutes', 'SettingsSourceGrid', 'SettingsSourceName', 'SettingsSourceUnc',
         'SettingsSourceEnabled', 'SettingsSourceJson', 'SettingsSourceNew', 'SettingsSourceSave',
         'SettingsSourceDelete', 'SettingsSourceTest', 'SettingsSourceCheck', 'SettingsSourceHint',
-        'SettingsSourceUser', 'SettingsSourcePassword', 'SettingsSourceCred',
+        'SettingsSourceUser', 'SettingsSourcePassword', 'SettingsSourceNoPassword', 'SettingsSourceCred',
         'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpOnceCmd', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
     )
 }
@@ -4235,6 +4481,7 @@ function Remove-NandSelectedSessions {
     foreach ($row in @($grid.SelectedItems)) { if ($row -and $row.Segment) { [void]$paths.Add([System.IO.Path]::GetFullPath([string]$row.Segment.SessionPath)) } }
     if ($paths.Count -eq 0 -and $grid.SelectedItem -and $grid.SelectedItem.Segment) { [void]$paths.Add([System.IO.Path]::GetFullPath([string]$grid.SelectedItem.Segment.SessionPath)) }
     if ($paths.Count -gt 0) {
+        Invalidate-NandInput
         $script:Nand.Segments = @($script:Nand.Segments | Where-Object { -not $paths.Contains([System.IO.Path]::GetFullPath([string]$_.SessionPath)) })
         Stop-NandJobs; $script:Nand.Generation++; $script:Nand.Results = @(); $script:Nand.Timing = $null
         $remainingChains = @($script:Nand.Segments | ForEach-Object { [string]$_.ChainId })
@@ -4298,7 +4545,9 @@ function Initialize-Nand {
             $last = [string]$script:State.settings.lastJsonDir
             if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
             if ($dlg.ShowDialog($script:Window)) {
+                $modeChanged = -not $script:Nand.ManualJson
                 $script:Nand.ManualJson = $true
+                if ($modeChanged -and $script:Ui.NandJson.Text -ceq $dlg.FileName) { Invalidate-NandWork }
                 $script:Ui.NandJson.Text = $dlg.FileName
                 $script:State.settings.lastJsonDir = [System.IO.Path]::GetDirectoryName($dlg.FileName); Save-State
             }
@@ -4306,7 +4555,7 @@ function Initialize-Nand {
     $u.NandRecalc.Add_Click({ Start-NandRecalc })
     $u.NandRemove.Add_Click({ Remove-NandSelectedSessions })
     $u.NandClear.Add_Click({
-            Stop-NandFolderScan
+            Invalidate-NandInput
             Stop-NandJobs; $script:Nand.Generation++
             $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.Estimates = @{}
             $script:Nand.SelectedChain = $null; $script:Nand.ManualJson = $false
@@ -4318,6 +4567,7 @@ function Initialize-Nand {
             $r = Show-ResumeDialog
             if ($null -eq $r) { return }
             if ($script:Nand.Segments.Count -eq 0) {
+                Invalidate-NandInput
                 $script:Nand.Segments = @(New-NandSegment $r.SessionPath 'Continue' '' ([guid]::NewGuid().ToString('N')))
                 try {
                     $planRoot = [string]$script:State.settings.planRoot
@@ -4329,7 +4579,10 @@ function Initialize-Nand {
                 $selected = Get-NandSelection
                 if ($selected -lt 0) { $selected = $script:Nand.Segments.Count - 1 }
                 $chainId = [string]$script:Nand.Segments[$selected].ChainId
-                if (-not $chainId) { $chainId = [guid]::NewGuid().ToString('N'); $script:Nand.Segments[$selected].ChainId = $chainId }
+                if (-not $chainId) {
+                    Invalidate-NandInput
+                    $chainId = [guid]::NewGuid().ToString('N'); $script:Nand.Segments[$selected].ChainId = $chainId
+                }
                 Add-NandSessions @($r.SessionPath) $r.Relation $r.Json $chainId
                 if ($r.Json) { $script:Ui.NandJson.Text = $r.Json }
                 Set-NandSelection ($script:Nand.Segments.Count - 1)
@@ -4389,30 +4642,8 @@ function Initialize-Nand {
         })
     $u.NandBind.Add_Click({ Bind-EtaTask })
     $u.NandBindConfirm.Add_Click({ Bind-EtaTask -ConfirmOptions })
-    $u.NandJson.Add_TextChanged({
-            if ($script:Nand.Busy) {
-                $script:Nand.Generation++; Stop-NandJobs
-                $script:Ui.NandDetail.Text = '输入已更改，请重新计算。'
-                Set-NandDetailState 'Warning'
-            }
-            if ($script:Nand.Results.Count -gt 0) {
-                $script:Nand.Results = @(); Clear-NandResultView; Update-NandSessionRows; Update-NandResultSummary
-                $script:Ui.NandDetail.Text = '输入已更改，请重新计算。'
-                Set-NandDetailState 'Warning'
-            }
-        })
-    $u.NandWait.Add_TextChanged({
-            if ($script:Nand.Busy) {
-                $script:Nand.Generation++; Stop-NandJobs
-                $script:Ui.NandDetail.Text = '输入已更改，请重新计算。'
-                Set-NandDetailState 'Warning'
-            }
-            if ($script:Nand.Results.Count -gt 0) {
-                $script:Nand.Results = @(); Clear-NandResultView; Update-NandSessionRows; Update-NandResultSummary
-                $script:Ui.NandDetail.Text = '输入已更改，请重新计算。'
-                Set-NandDetailState 'Warning'
-            }
-        })
+    $u.NandJson.Add_TextChanged({ Invalidate-NandWork })
+    $u.NandWait.Add_TextChanged({ Invalidate-NandWork })
     $u.NandJson.ToolTip = '测试 JSON 路径；session 头中记录的 JSON 优先。'
     $u.NandWait.ToolTip = '外部 Bake、换温等等待时间，不计入机台有效观测。'
     $u.NandEtaSub.ToolTip = ''
@@ -4499,7 +4730,8 @@ function Write-Marker {
         $info = @{
             Pages = 6; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
             Status = $script:Ui.StatusText.Text; StateDir = $script:StateDir
-            Recovered = $script:Load.Recovered; LoadErrors = @($script:Load.Errors)
+            Recovered = $script:Load.Recovered; RecoveryNotice = [string]$script:Load.RecoveryNotice
+            SettingsRecovery = [string]$script:Ui.SettingsRecovery.Text; LoadErrors = @($script:Load.Errors)
             Strip = $script:Ui.StripText.Text; SmokeError = [string]$script:SmokeError
             NandStatus = $script:Ui.NandDetail.Text; NandRows = $script:Ui.NandStageGrid.Items.Count; NandDetail = $script:Ui.NandDetail.Text
             NandSessionRows = $script:Ui.NandSessionGrid.Items.Count
@@ -4521,7 +4753,7 @@ function Write-Marker {
             EstimateTest = $script:SmokeEstimate
             RemoteSourceTest = $script:SmokeRemote
             DppmTest = $script:SmokeDppm; DppmDetail = $script:SmokeDppmDetail
-            NandMultiChecks = $script:NandMultiChecks
+            NandMultiChecks = $(if ($env:WB_NAND_MULTI_TEST) { Get-NandMultiFolderTestResult })
             Theme = $script:Theme
             ErrorLog = $(if ([System.IO.File]::Exists($errPath)) { [System.IO.File]::ReadAllText($errPath) } else { '' })
         }
@@ -4610,9 +4842,11 @@ try {
     Write-Diag 'init: controls'
     Show-Page 'Overview'
     Write-Diag 'init: done'
-    if ($script:Load.Recovered) {
+    if ($script:Load.RecoveryNotice -eq 'Recovered') {
         $script:Ui.StripText.Text = '状态文件主文件无法读取，已从上一份备份恢复。'; $script:Ui.StripPanel.Visibility = 'Visible'
-    } elseif ($script:Load.Errors.Count -gt 0) {
+    } elseif ($script:Load.RecoveryNotice -eq 'RecoveryRequired') {
+        $script:Ui.StripText.Text = '状态文件和备份均无法读取，自动保存已暂停。请先备份并手动修复数据文件。'; $script:Ui.StripPanel.Visibility = 'Visible'
+    } elseif ($script:Load.RecoveryNotice -eq 'CorruptNoBackup') {
         $script:Ui.StripText.Text = '状态文件无法读取且没有可用备份，已新建空状态。'; $script:Ui.StripPanel.Visibility = 'Visible'
     }
 } catch {
@@ -4714,9 +4948,9 @@ try {
             if ($script:Closed) { return }
             $script:Closed = $true
             Write-Diag 'Closed'
+            try { Stop-NandFolderScan } catch { }
             foreach ($timer in @($script:UiTimer, $script:ReminderTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
             Stop-SyncScan
-            try { Stop-NandFolderScan } catch { }
             try { Stop-NandJobs } catch { }
             if (Get-Command Dispose-WbNotifications -ErrorAction SilentlyContinue) { try { Dispose-WbNotifications } catch { } }
             try { Write-Marker } catch { }

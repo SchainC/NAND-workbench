@@ -225,23 +225,25 @@ try {
     Select-ById $win 'NavOverview'
     Start-Sleep -Milliseconds 300
     $before = Read-State
-    $ovGrid = Wait-ById $win 'OverviewGrid'
-    $checks = $ovGrid.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)))
-    $check = @($checks | Where-Object {
-        -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and
-            $_.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off'
-    })[0]
-    if ($check) {
+    $targetTitle = 'WPF-个人待办-1（已编辑）'
+    $target = @($before.tasks | Where-Object { $_.title -eq $targetTitle })[0]
+    $row = Select-DataRow $win 'OverviewGrid' $targetTitle
+    $check = $(if ($row) { $row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox))) } else { $null })
+    if ($target -and $row -and $check -and $check.Current.IsEnabled -and $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
         $win.SetFocus()
         $check.SetFocus()
         $focused = $check.Current.HasKeyboardFocus
         [System.Windows.Forms.SendKeys]::SendWait(' ')
         Start-Sleep -Milliseconds 700
         $after = Read-State
-        $doneBefore = @($before.tasks | Where-Object { $_.done }).Count
-        $doneAfter = @($after.tasks | Where-Object { $_.done }).Count
-        Add-Result '总览勾选完成并持久化' ($doneAfter -eq ($doneBefore + 1)) ("完成数 $doneBefore → $doneAfter；键盘焦点=$focused")
-    } else { Add-Result '总览勾选完成并持久化' $false '没有找到可见的未完成待办勾选框' }
+        $targetAfter = @($after.tasks | Where-Object { $_.id -eq $target.id })[0]
+        $otherDoneStable = $true
+        foreach ($t in @($before.tasks | Where-Object { $_.id -ne $target.id })) {
+            $afterTask = @($after.tasks | Where-Object { $_.id -eq $t.id })[0]
+            if ($null -eq $afterTask -or [bool]$afterTask.done -ne [bool]$t.done) { $otherDoneStable = $false; break }
+        }
+        Add-Result '总览指定待办勾选并持久化' ($targetAfter -and $targetAfter.done -and $otherDoneStable -and $focused) ("目标=$targetTitle；焦点=$focused；其他任务状态不变=$otherDoneStable")
+    } else { Add-Result '总览指定待办勾选并持久化' $false '没有找到目标待办行及其未勾选复选框' }
 
     # 5. 主题切换与偏好持久化
     Select-ById $win 'NavOverview'

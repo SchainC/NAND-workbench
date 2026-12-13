@@ -375,7 +375,7 @@ function Find-WbStepEvents($Session, [string]$Name) {
 # 循环记录：标准顺序为 <block> 后 <cycle>；分组 1 日期、2 时间、3 Block、4 cycle。
 # 顺序不同时退回到逐条解析，返回带 TimeText/Block/Cycle 的对象列表。
 function Find-WbCycleEvents($Session, [string]$Name) {
-    $rx = [regex]::new((Get-WbStepPattern $Name) + '<block>[ \t]*(\d+)[ \t]+<cycle>[ \t]*(\d+)')
+    $rx = [regex]::new((Get-WbStepPattern $Name) + '<block>[ \t]*(\d+)(?=[ \t]+<cycle>)[ \t]+<cycle>[ \t]*(\d+)(?=[ \t<]|$)')
     $ms = $rx.Matches($Session.Text)
     if ($ms.Count -gt 0) { return ,$ms }
     $g = Find-WbStepEvents $Session $Name
@@ -395,8 +395,7 @@ function Find-WbCycleEvents($Session, [string]$Name) {
 # 单次扫描整份 session，同时建立所有阶段的事件与 cycle 索引。
 # 避免“阶段数 × session 数”次全文正则扫描；返回结构与原 Find-Wb* 函数一致。
 $script:WbEventRx = [regex]::new('(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+([^\r\n]*)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:WbCycleFastRx = [regex]::new('(?i)<block>[ \t]*(\d+)[ \t]+<cycle>[ \t]*(\d+)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$script:WbBlockFastRx = [regex]::new('(?i)<block>[ \t]*(\d+)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:WbCycleFastRx = [regex]::new('(?i)<block>[ \t]*(\d+)(?=[ \t]+<cycle>)[ \t]+<cycle>[ \t]*(\d+)(?=[ \t<]|$)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
 # 大量事件在 PowerShell 中逐条写哈希表仍会造成长时间 UI 阻塞，核心聚合由内存编译的 C# 完成。
 if (-not ('WbFastSessionParser' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -405,6 +404,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Management.Automation;
+using System.Threading;
 using System.Text.RegularExpressions;
 
 // Non-owning read-only view, replaying the header in front of the open file stream.
@@ -441,6 +442,16 @@ public sealed class WbSessionPrefixStream : Stream
 
 public static class WbFastSessionParser
 {
+    public static void StopAndDispose(PowerShell worker)
+    {
+        ThreadPool.QueueUserWorkItem(delegate(object state)
+        {
+            PowerShell ps = (PowerShell)state;
+            try { ps.Stop(); } catch { }
+            try { ps.Dispose(); } catch { }
+        }, worker);
+    }
+
     private sealed class Step { public string Key, Folder, Kind; public int Position; }
     private sealed class Alias { public Step Step; public string How; }
     private sealed class Record
@@ -466,21 +477,32 @@ public static class WbFastSessionParser
     }
 
     private static readonly Regex EventRx = new Regex(@"(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+([^\r\n]*)", RegexOptions.Compiled);
-    private static readonly Regex CycleRx = new Regex(@"(?i)<block>[ \t]*(\d+)[ \t]+<cycle>[ \t]*(\d+)", RegexOptions.Compiled);
-    private static readonly Regex BlockRx = new Regex(@"(?i)<block>[ \t]*(\d+)", RegexOptions.Compiled);
+    private static readonly Regex CycleRx = new Regex(@"(?i)<block>[ \t]*(\d+)(?=[ \t]+<cycle>)[ \t]+<cycle>[ \t]*(\d+)(?=[ \t<]|$)", RegexOptions.Compiled);
+    private static readonly Regex BlockTagRx = new Regex(@"(?i)<block>[ \t]*([^<\s]*)", RegexOptions.Compiled);
     private static readonly Regex TagRx = new Regex(@"(?i)<([^>]+)>[ \t]*([^<\s]+)", RegexOptions.Compiled);
 
     private static string Get(IDictionary item, string key)
     {
         return item.Contains(key) && item[key] != null ? Convert.ToString(item[key], CultureInfo.InvariantCulture) : "";
     }
-    private static long Number(string text)
+    private static bool TryNumber(string text, out long value)
     {
-        return long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture);
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
     private static DateTime LogTime(string text)
     {
         return DateTime.SpecifyKind(DateTime.ParseExact(text, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture), DateTimeKind.Local);
+    }
+    private static bool TryLogTime(string text, out DateTime value)
+    {
+        if (!DateTime.TryParseExact(text, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out value)) return false;
+        value = DateTime.SpecifyKind(value, DateTimeKind.Local);
+        return true;
+    }
+    private static void AddDiagnostic(List<string> diagnostics, ref int invalidCount, int offset, string field, string reason)
+    {
+        invalidCount++;
+        if (diagnostics.Count < 20) diagnostics.Add("偏移 " + offset.ToString(CultureInfo.InvariantCulture) + " 的 " + field + " 字段无效：" + reason);
     }
     private static string[] Keys(Dictionary<string, bool> values)
     {
@@ -533,6 +555,8 @@ public static class WbFastSessionParser
 
         var records = new Dictionary<string, Record>(StringComparer.OrdinalIgnoreCase);
         var cycles = new Dictionary<string, Cycle>(StringComparer.OrdinalIgnoreCase);
+        var diagnostics = new List<string>();
+        int invalidCount = 0;
         Match match = EventRx.Match(text ?? "");
         int cursor = 0;
         while (match.Success)
@@ -545,46 +569,68 @@ public static class WbFastSessionParser
                 foreach (Alias candidate in candidates)
                     if (candidate.Step.Position >= cursor) { alias = candidate; break; }
                 Step step = alias.Step;
-                cursor = step.Position;
                 string timeText = match.Groups[1].Value + "-" + match.Groups[2].Value;
-                Record record;
-                if (!records.TryGetValue(step.Key, out record))
-                {
-                    record = new Record { FirstText = timeText, How = alias.How, Name = name };
-                    records[step.Key] = record;
-                }
-                record.Count++;
-                record.LastText = timeText;
+                DateTime eventTime;
+                bool valid = TryLogTime(timeText, out eventTime);
+                if (!valid) AddDiagnostic(diagnostics, ref invalidCount, match.Index, "时间", "日期或时间超出有效范围");
                 string payload = match.Groups[4].Value;
-                Match percent = Regex.Match(payload, @"\bProgress:(\d+(?:\.\d+)?)");
-                if (percent.Success)
+                Match percent = Regex.Match(payload, @"\bProgress:([^\s<]*)");
+                double progressValue = 0;
+                if (valid && percent.Success && (!double.TryParse(percent.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out progressValue) || double.IsNaN(progressValue) || double.IsInfinity(progressValue) || progressValue < 0 || progressValue > 100))
                 {
-                    double progress = double.Parse(percent.Groups[1].Value, CultureInfo.InvariantCulture);
-                    if (record.FirstProgress == 0) record.FirstProgress = progress;
-                    record.LastProgress = progress;
+                    valid = false;
+                    AddDiagnostic(diagnostics, ref invalidCount, match.Index, "Progress", "必须是 0 到 100 之间的有限数值");
                 }
-                if (step.Kind == "Cycle")
+
+                long blockNumber = 0, cycleNumber = 0;
+                bool hasBlock = false, hasCycle = false;
+                if (valid && step.Kind == "Cycle")
                 {
                     Match cm = CycleRx.Match(payload);
                     string blockValue = null, cycleValue = null;
-                    if (cm.Success)
+                    if (cm.Success) { blockValue = cm.Groups[1].Value; cycleValue = cm.Groups[2].Value; }
+                    else foreach (Match tag in TagRx.Matches(payload))
                     {
-                        blockValue = cm.Groups[1].Value;
-                        cycleValue = cm.Groups[2].Value;
+                        if (tag.Groups[1].Value.Equals("block", StringComparison.OrdinalIgnoreCase)) blockValue = tag.Groups[2].Value;
+                        else if (tag.Groups[1].Value.Equals("cycle", StringComparison.OrdinalIgnoreCase)) cycleValue = tag.Groups[2].Value;
                     }
-                    else
+                    hasBlock = blockValue != null && TryNumber(blockValue, out blockNumber);
+                    hasCycle = cycleValue != null && TryNumber(cycleValue, out cycleNumber);
+                    if (!hasBlock || !hasCycle)
                     {
-                        foreach (Match tag in TagRx.Matches(payload))
-                        {
-                            string tagName = tag.Groups[1].Value;
-                            if (tagName.Equals("block", StringComparison.OrdinalIgnoreCase)) blockValue = tag.Groups[2].Value;
-                            else if (tagName.Equals("cycle", StringComparison.OrdinalIgnoreCase)) cycleValue = tag.Groups[2].Value;
-                        }
+                        valid = false;
+                        AddDiagnostic(diagnostics, ref invalidCount, match.Index, "block/cycle", "缺少字段或数值超出 Int64 范围");
                     }
-                    if (blockValue != null && cycleValue != null)
+                }
+                else if (valid)
+                {
+                    Match bm = BlockTagRx.Match(payload);
+                    if (bm.Success)
                     {
-                        string blockName = Number(blockValue).ToString(CultureInfo.InvariantCulture);
-                        long cycleNumber = Number(cycleValue);
+                        hasBlock = TryNumber(bm.Groups[1].Value, out blockNumber);
+                        if (!hasBlock) { valid = false; AddDiagnostic(diagnostics, ref invalidCount, match.Index, "block", "字段缺少完整有效的 Int64 数值"); }
+                    }
+                }
+
+                if (valid)
+                {
+                    cursor = step.Position;
+                    Record record;
+                    if (!records.TryGetValue(step.Key, out record))
+                    {
+                        record = new Record { FirstText = timeText, How = alias.How, Name = name };
+                        records[step.Key] = record;
+                    }
+                    record.Count++;
+                    record.LastText = timeText;
+                    if (percent.Success)
+                    {
+                        if (record.FirstProgress == 0) record.FirstProgress = progressValue;
+                        record.LastProgress = progressValue;
+                    }
+                    if (step.Kind == "Cycle")
+                    {
+                        string blockName = blockNumber.ToString(CultureInfo.InvariantCulture);
                         record.Blocks[blockName] = true;
                         Cycle progress;
                         if (!cycles.TryGetValue(step.Key, out progress))
@@ -623,11 +669,7 @@ public static class WbFastSessionParser
                         if (cycleNumber < progress.SegMin) progress.SegMin = cycleNumber;
                         if (cycleNumber > progress.SegMax) progress.SegMax = cycleNumber;
                     }
-                }
-                else
-                {
-                    Match bm = BlockRx.Match(payload);
-                    if (bm.Success) record.Blocks[Number(bm.Groups[1].Value).ToString(CultureInfo.InvariantCulture)] = true;
+                    else if (hasBlock) record.Blocks[blockNumber.ToString(CultureInfo.InvariantCulture)] = true;
                 }
             }
             match = match.NextMatch();
@@ -667,7 +709,8 @@ public static class WbFastSessionParser
                 { "SegMin", value.SegMin }, { "SegMax", value.SegMax }, { "OutOfOrder", value.OutOfOrder }
             };
         }
-        return new Hashtable { { "Records", recordOutput }, { "Cycles", cycleOutput } };
+        if (invalidCount > diagnostics.Count) diagnostics.Add("另有 " + (invalidCount - diagnostics.Count).ToString(CultureInfo.InvariantCulture) + " 条无效记录未列出");
+        return new Hashtable { { "Records", recordOutput }, { "Cycles", cycleOutput }, { "Trusted", invalidCount == 0 }, { "Diagnostics", diagnostics.ToArray() } };
     }
 }
 '@
@@ -695,11 +738,17 @@ function Get-WbCycleCheckpoint($Session, [string]$Name, $CycleProgress, [int]$In
                 }
             }
             if ($null -ne $blockValue -and $null -ne $cycleValue) {
-                $block = [string][long]$blockValue
-                if ($states.ContainsKey($block)) {
-                    $state = $states[$block]; $cycle = [long]$cycleValue
+                $blockNumber = 0L; $cycle = 0L
+                $validNumbers = [long]::TryParse([string]$blockValue, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$blockNumber) -and
+                    [long]::TryParse([string]$cycleValue, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$cycle)
+                $timeText = $m.Groups[1].Value + '-' + $m.Groups[2].Value
+                $validTime = $false
+                try { $null = ConvertTo-WbLogTime $timeText; $validTime = $true } catch { }
+                $block = [string]$blockNumber
+                if ($validNumbers -and $validTime -and $states.ContainsKey($block)) {
+                    $state = $states[$block]
                     if ($state.Seen.Add($cycle)) {
-                        if ($state.Count -eq $Index) { $found[$block] = @{ Cycle = $cycle; TimeText = ($m.Groups[1].Value + '-' + $m.Groups[2].Value) } }
+                        if ($state.Count -eq $Index) { $found[$block] = @{ Cycle = $cycle; TimeText = $timeText } }
                         $state.Count++
                     }
                 }

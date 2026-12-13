@@ -23,6 +23,7 @@ function Get-WbSyncInputFingerprint($State, [string[]]$Roots, [string]$StateDir)
         if ($task.kind -ne 'NandEta' -or $null -eq $task.binding) { continue }
         $b = $task.binding
         $segments = @(foreach ($seg in @($b.segments)) {
+            if ($null -eq $seg) { [ordered]@{ invalid = $true }; continue }
             [ordered]@{ sessionPath = [string]$seg.sessionPath; relation = [string]$seg.relation; json = [string]$seg.json }
         })
         [ordered]@{
@@ -138,6 +139,7 @@ function Test-WbContinuationCandidate {
         $trialSegments += @{ Session = $Session; Relation = 'Continue'; Plan = $candidatePlan }
         $timing = Get-WbTiming -Plan $candidatePlan -Segments $trialSegments -Now $Now.LocalDateTime -ExternalWaitMinutes (Get-WbBindingExternalWaitMinutes $binding)
         Remove-WbSyncTimingText $timing
+        if ($timing.ParseTrusted -eq $false) { $result.Reason = '候选 session 含无效日志字段'; return $result }
     }
     catch { $result.Reason = '候选 session 试算失败：' + $_.Exception.Message; return $result }
 
@@ -176,13 +178,20 @@ function Invoke-WbSyncScan {
     foreach ($task in @($State['tasks'])) {
         if ($task['kind'] -ne 'NandEta' -or $null -eq $task['binding']) { continue }
         $b = $task['binding']
+        $invalidSegment = $false
         foreach ($seg in @($b['segments'])) {
+            if ($null -eq $seg -or [string]::IsNullOrWhiteSpace([string]$seg['sessionPath'])) { $invalidSegment = $true; continue }
             $key = Get-WbPathKey ([string]$seg['sessionPath'])
             if (-not $key) { continue }
             $boundPaths[$key] = $true
             if (-not $task['done']) { $activePaths[$key] = $true }
         }
         if ($task['done']) { continue }
+        if ($invalidSegment) {
+            $b['pending'] = 'needsConfirm'
+            $res.Notes += "《$([string]$task['title'])》：绑定 session 记录无效，已保留原 ETA并待确认"
+            continue
+        }
         $activeTasks.Add($task)
         if ($b.lastEventTime) {
             try { $chainTails[[string]$task.id] = [datetimeoffset]::Parse([string]$b.lastEventTime, [System.Globalization.CultureInfo]::InvariantCulture).LocalDateTime } catch { }
@@ -323,11 +332,16 @@ function Invoke-WbSyncScan {
         $b = $task['binding']
         $taskId = [string]$task['id']
         $title = [string]$task['title']
-        # 临时 ETA 不写截止时间：历史遗留的临时截止时间在同步时清空，等数据补齐后再由 final 分支写入。
-        if ((Test-WbProvisionalBinding $b) -and -not [string]::IsNullOrWhiteSpace([string]$task['due'])) {
-            $task['due'] = $null; $b['eta'] = $null; $b['provisionalEta'] = $null
-            if (@($res.Updated) -notcontains $taskId) { $res.Updated += $taskId }
-            $res.Notes += "《$title》：临时 ETA 不写入截止时间，已清空原临时时间"
+        $prevLast = [datetime]::MinValue
+        $lastEventText = [string]$b['lastEventTime']
+        if (-not [string]::IsNullOrWhiteSpace($lastEventText)) {
+            $prevLastOffset = [datetimeoffset]::MinValue
+            if (-not [datetimeoffset]::TryParse($lastEventText, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$prevLastOffset)) {
+                $b['pending'] = 'needsConfirm'
+                $res.Notes += "《$title》：原绑定的最后记录时间无效，已保留原任务并待确认"
+                continue
+            }
+            $prevLast = $prevLastOffset.LocalDateTime
         }
         $candidatePaths = @()
         if ($taskCandidates.ContainsKey($taskId)) { $candidatePaths = @($taskCandidates[$taskId].Values) }
@@ -353,6 +367,7 @@ function Invoke-WbSyncScan {
         }
 
         $segments = @($b['segments'])
+        $originalSegments = @($segments)
         if ($b['pendingSession'] -and $boundPaths.ContainsKey((Get-WbPathKey ([string]$b['pendingSession'])))) { $b['pendingSession'] = $null }
         if (-not $candidateCoverageComplete -and ($b['pendingConflict'] -or $b['pending'] -eq 'needsConfirm')) {
             # 目录或日志头暂不可读，不能据此把已知歧义降成唯一候选；重启后也依赖持久标记。
@@ -429,11 +444,25 @@ function Invoke-WbSyncScan {
             }
             finally { $s = $null; $timingSegments = $null }
         }
+        if ($timing.ParseTrusted -eq $false) {
+            $b['segments'] = $originalSegments
+            $b['pending'] = 'needsConfirm'
+            if ($candidatePaths.Count -eq 1) { $b['pendingSession'] = [string]$candidatePaths[0] }
+            $res.AutoMerged = @($res.AutoMerged | Where-Object { [string]$_.TaskId -ne $taskId })
+            foreach ($d in @($timing.ParseDiagnostics)) { $res.Notes += "《$title》：日志字段无效，已保留原 ETA（$d）" }
+            if (@($timing.ParseDiagnostics).Count -eq 0) { $res.Notes += "《$title》：日志字段无效，已保留原 ETA并待确认" }
+            continue
+        }
         foreach ($key in $taskChanged) { $retry[$key]-- }
         if ($b['pending'] -in @('planChanged', 'missing')) { $b['pending'] = $null }
+        if ($b['pending'] -eq 'needsConfirm' -and -not $b['pendingSession'] -and -not $b['pendingConflict']) { $b['pending'] = $null }
 
-        $prevLast = [datetime]::MinValue
-        if ($b['lastEventTime']) { $prevLast = [datetime]::Parse([string]$b['lastEventTime'], [System.Globalization.CultureInfo]::InvariantCulture) }
+        # 临时 ETA 不写截止时间：仅在这轮日志解析可信后清理历史遗留值。
+        if ((Test-WbProvisionalBinding $b) -and -not [string]::IsNullOrWhiteSpace([string]$task['due'])) {
+            $task['due'] = $null; $b['eta'] = $null; $b['provisionalEta'] = $null
+            if (@($res.Updated) -notcontains $taskId) { $res.Updated += $taskId }
+            $res.Notes += "《$title》：临时 ETA 不写入截止时间，已清空原临时时间"
+        }
         if ($null -eq $timing.LastEventTime -or $timing.LastEventTime -le $prevLast) {
             $res.Notes += "《$title》：没有新的有效进度，已保留原 ETA"
             continue
@@ -521,7 +550,7 @@ function Save-WbSyncCache {
     $hasHeaders = ($headers -is [System.Collections.IDictionary])
     if (-not $hasAnalyzed -and -not $hasHeaders) { return $false }
     $data = [ordered]@{
-        version       = 1
+        version       = 2
         scope         = [string]$Scope
         rootsDomain   = [string]$Cache['rootsDomain']
         bindingDomain = [string]$Cache['bindingDomain']
@@ -569,7 +598,7 @@ function Load-WbSyncCache {
     if ($null -eq $data) { return $null }
     $version = 0
     try { $version = [int]$data.version } catch { $version = 0 }
-    if ($version -ne 1) { return $null }
+    if ($version -ne 2) { return $null }
     $analyzed = @{}
     if ($null -ne $data.analyzed) {
         foreach ($p in $data.analyzed.PSObject.Properties) { $analyzed[[string]$p.Name] = [string]$p.Value }

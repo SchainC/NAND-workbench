@@ -37,6 +37,81 @@ $plan.Extra = $session
 $t = Get-WbTiming -Plan $plan -Segments @($inputSegment, $inputSegment) -Now $now.LocalDateTime
 Assert-True ($session.Text -and $plan.Extra -and -not $t.Chain[0].Session.ContainsKey('Text') -and -not $t.Plan.ContainsKey('Extra') -and -not $t.Chain[0].ContainsKey('Anything')) 'timing must snapshot, not mutate or retain the input'
 Assert-True ($t.PreviousSegments[0].Session.Path -eq $base -and $t.Chain[0].Session.Script -eq $planPath -and $t.Chain[0].Plan.Path -eq $planPath -and $t.Chain[0].BasePlan.Path -eq $planPath -and $t.Chain[0].Relation -eq 'NewSegment') 'timing snapshot lost binding metadata'
+$malformedPath = Join-Path $root 'session-malformed.dat'
+Write-Fixture $malformedPath ("<Script> $planPath`n<Die> 85`n" +
+    "[20261203-100000]program_01 <block> 100 <cycle> 0`n" +
+    "[20260230-100100]program_01 <block> 100 <cycle> 20`n" +
+    "[20261203-100200]program_01 <block> 100 <cycle> 9223372036854775808`n" +
+    "[20261203-100300]program_01 <block> 100 <cycle> 1 Progress:999`n" +
+    "[20261203-100400]program_01 <block> 100 <cycle> 100oops`n" +
+    "[20261203-100500]program_01 <block> 100 <cycle> 2 Progress:-10`n" +
+    "[20261203-100600]program_01 <block> 100 <cycle> 3 Progress:NaN`n")
+$malformedSession = Read-WbSession $malformedPath
+$malformedSegment = @{ Session = $malformedSession; Relation = 'NewSegment'; Plan = $plan; BasePlan = $plan }
+$malformedIndex = Get-WbSessionRecords $malformedSession $plan
+Assert-True (-not $malformedIndex.Trusted -and $malformedIndex.Records['program_01'].Count -eq 1 -and $malformedIndex.Diagnostics.Count -eq 6) 'partial cycle and invalid Progress tokens must be rejected before changing record totals'
+$malformedTiming = Get-WbTiming -Plan $plan -Segments @($malformedSegment) -Now $now.LocalDateTime
+Assert-True (-not $malformedTiming.ParseTrusted -and $null -eq $malformedTiming.Eta -and $malformedTiming.Status -eq 'Unknown' -and @($malformedTiming.Stages | Where-Object { $_.Status -ne 'NeedsConfirm' }).Count -eq 0) 'untrusted log evidence must not produce a final ETA'
+$validTiming = Get-WbTiming -Plan $plan -Segments @(@{ Session = $session; Relation = 'NewSegment'; Plan = $plan }) -Now $now.LocalDateTime
+Assert-True ($validTiming.ParseTrusted -and @($validTiming.ParseDiagnostics).Count -eq 0) 'valid independent session remains trusted'
+$rawPlanPath = Join-Path $root 'raw-plan.json'; $rawSessionPath = Join-Path $root 'session-raw.dat'
+Write-Fixture $rawPlanPath '{"root":{"readrawdata_01":{"folder":"readrawdata","specifiedblock":["100"],"duplication":1}}}'
+$rawPlan = New-WbPlan $rawPlanPath
+Write-Fixture $rawSessionPath "<Script> $rawPlanPath`n<Die> 85`n[20261203-100000]readrawdata_01 <block> 100`n[20261203-100100]readrawdata_01 <block> 999oops`n"
+$rawSession = Read-WbSession $rawSessionPath
+$rawIndex = Get-WbSessionRecords $rawSession $rawPlan
+$rawTiming = Get-WbTiming -Plan $rawPlan -Segments @(@{ Session = $rawSession; Relation = 'NewSegment'; Plan = $rawPlan }) -Now $now.LocalDateTime
+Assert-True (-not $rawIndex.Trusted -and $rawIndex.Records['readrawdata_01'].Count -eq 1 -and $rawIndex.Diagnostics.Count -eq 1 -and -not $rawTiming.ParseTrusted -and $rawTiming.Stages[0].Status -eq 'NeedsConfirm') 'malformed explicit block in readrawdata must not mark the planned block complete'
+$isolationRoot = Join-Path $run 'sync-isolation'; [void][IO.Directory]::CreateDirectory($isolationRoot)
+$badPlanPath = Join-Path $isolationRoot 'bad-plan.json'; $goodPlanPath = Join-Path $isolationRoot 'good-plan.json'
+Write-Fixture $badPlanPath $planText; Write-Fixture $goodPlanPath $planText
+$badBasePath = Join-Path $isolationRoot 'session-bad001.dat'; $goodBasePath = Join-Path $isolationRoot 'session-good001.dat'; $goodNextPath = Join-Path $isolationRoot 'session-good002.dat'
+Write-Fixture $badBasePath "<Script> $badPlanPath`n<Die> 85`n[20261203-100000]program_01 <block> 100 <cycle> 0`n[20261203-100100]program_01 <block> 100 <cycle> 50`n"
+Write-Fixture $goodBasePath "<Script> $goodPlanPath`n<Die> 85`n[20261203-100000]program_01 <block> 100 <cycle> 0`n[20261203-100100]program_01 <block> 100 <cycle> 50`n"
+Write-Fixture $goodNextPath "<Script> $goodPlanPath`n<Die> 85`n[20261203-100200]program_01 <block> 100 <cycle> 100`n"
+$badPlan = New-WbPlan $badPlanPath; $goodPlan = New-WbPlan $goodPlanPath
+$badBaseSession = Read-WbSession $badBasePath; $goodBaseSession = Read-WbSession $goodBasePath
+$badDue = $now.AddHours(1).ToString('o')
+$badBindingTask = New-WbTask -Title 'bad binding' -Kind 'NandEta' -Due $now.AddHours(1) -AutoSync $true -Binding @{
+    die='85'; script=$badPlanPath; planPath=$badPlanPath; planHash=$badPlan.Sha256; eta=$badDue; etaKind='final'
+    lastEventTime='not-a-time'; segments=@(@{sessionPath=$badBasePath;relation='NewSegment';json=$badPlanPath})
+}
+$goodBindingTask = New-WbTask -Title 'good binding' -Kind 'NandEta' -Due $now.AddHours(1) -AutoSync $true -Binding @{
+    die='85'; script=$goodPlanPath; planPath=$goodPlanPath; planHash=$goodPlan.Sha256; eta=$now.AddHours(1).ToString('o'); etaKind='final'
+    lastEventTime=$goodBaseSession.LastEventTime.ToString('o'); segments=@(@{sessionPath=$goodBasePath;relation='NewSegment';json=$goodPlanPath})
+}
+$nullSegmentDue = $now.AddHours(2).ToString('o')
+$nullSegmentTask = New-WbTask -Title 'null segment binding' -Kind 'NandEta' -Due $nullSegmentDue -AutoSync $true -Binding @{
+    die='85'; script=$goodPlanPath; planPath=$goodPlanPath; planHash=$goodPlan.Sha256; eta=$nullSegmentDue; etaKind='final'; segments=@($null)
+}
+$isolatedState = New-WbState; $isolatedState.tasks = @($badBindingTask, $nullSegmentTask, $goodBindingTask); [void](Set-WbLogRoots $isolatedState @($isolationRoot))
+$isolationCache = @{}
+$isolatedScan = Invoke-WbSyncScan -Roots @($isolationRoot) -State $isolatedState -Now $now -Cache $isolationCache
+Assert-True ($badBindingTask.binding.lastEventTime -eq 'not-a-time' -and $badBindingTask.due -eq $badDue -and $badBindingTask.binding.segments.Count -eq 1 -and $badBindingTask.binding.pending -eq 'needsConfirm') 'invalid chain time must preserve its binding and ETA and mark only that task for confirmation'
+Assert-True (@($isolatedScan.Notes | Where-Object { $_ -like '*原绑定的最后记录时间无效*' }).Count -eq 1 -and $goodBindingTask.binding.segments.Count -eq 2) ('bad binding must not stop an independent valid binding from auto-merging: ' + (ConvertTo-Json -InputObject @{ Notes=$isolatedScan.Notes; Segments=@($goodBindingTask.binding.segments).Count; Candidates=$isolatedScan.Candidates; AutoMerged=$isolatedScan.AutoMerged } -Depth 5 -Compress))
+Assert-True ($nullSegmentTask.binding.pending -eq 'needsConfirm' -and $nullSegmentTask.due -eq $nullSegmentDue -and $isolatedScan.Updated -notcontains $nullSegmentTask.id -and @($isolatedScan.Notes | Where-Object { $_ -like '*绑定 session 记录无效*' }).Count -eq 1) 'a null persisted segment must only mark its task and leave other ETA updates running'
+$repairRoot = Join-Path $run 'sync-parse-repair'; [void][IO.Directory]::CreateDirectory($repairRoot)
+$repairPlanPath = Join-Path $repairRoot 'repair-plan.json'; $repairSessionPath = Join-Path $repairRoot 'session-repair001.dat'
+Write-Fixture $repairPlanPath $planText
+Write-Fixture $repairSessionPath "<Script> $repairPlanPath`n<Die> 85`n[20261203-100000]program_01 <block> 100 <cycle> 0`n[20261203-100100]program_01 <block> 100 <cycle> 50`n"
+$repairPlan = New-WbPlan $repairPlanPath; $repairSession = Read-WbSession $repairSessionPath
+$repairDue = $now.AddHours(1).ToString('o')
+$repairTask = New-WbTask -Title 'parse repair' -Kind 'NandEta' -Due $repairDue -AutoSync $true -Binding @{
+    die='85'; script=$repairPlanPath; planPath=$repairPlanPath; planHash=$repairPlan.Sha256; eta=$repairDue; etaKind='final'
+    lastEventTime=$repairSession.LastEventTime.ToString('o'); segments=@(@{sessionPath=$repairSessionPath;relation='NewSegment';json=$repairPlanPath})
+}
+$repairState = New-WbState; $repairState.tasks = @($repairTask); [void](Set-WbLogRoots $repairState @($repairRoot)); $repairCache = @{}
+[void](Invoke-WbSyncScan -Roots @($repairRoot) -State $repairState -Now $now -Cache $repairCache)
+$corruptText = [IO.File]::ReadAllText($repairSessionPath, [Text.Encoding]::UTF8).Replace('[20261203-100100]', "[20261203-100030]program_01 <block> 100 <cycle> 25 Progress:NaN`n[20261203-100100]")
+[IO.File]::WriteAllText($repairSessionPath, $corruptText, [Text.UTF8Encoding]::new($true))
+$corruptScan = Invoke-WbSyncScan -Roots @($repairRoot) -State $repairState -Now $now -Cache $repairCache
+[IO.File]::WriteAllText($repairSessionPath, $corruptText.Replace('Progress:NaN', 'Progress:25'), [Text.UTF8Encoding]::new($true))
+$repairedScan = Invoke-WbSyncScan -Roots @($repairRoot) -State $repairState -Now $now -Cache $repairCache
+Assert-True ($repairTask.binding.pending -eq $null -and $repairTask.binding.lastEventTime -eq $repairSession.LastEventTime.ToString('o') -and $repairedScan.Updated -notcontains $repairTask.id -and @($corruptScan.Notes | Where-Object { $_ -like '*日志字段无效*' }).Count -gt 0) 'a trusted reparse clears only a resolved parse warning even when the final timestamp is unchanged'
+$badBaseWriter = [IO.File]::AppendText($badBasePath); $badBaseWriter.WriteLine('[20261203-100130]program_01 <block> 100 <cycle> 75'); $badBaseWriter.Dispose()
+$badBindingTask.binding.lastEventTime = $badBaseSession.LastEventTime.ToString('o')
+$fixedScan = Invoke-WbSyncScan -Roots @($isolationRoot) -State $isolatedState -Now $now -Cache $isolationCache
+Assert-True ($badBindingTask.binding.lastEventTime -ne 'not-a-time' -and $badBindingTask.binding.lastEventTime -match '10:01:30' -and $fixedScan.Updated -contains $badBindingTask.id) 'corrected chain time and changed session must be reanalyzed on the next scan'
 $state = New-WbState
 [void](Set-WbLogRoots $state @($root))
 $script:headReads = @{}; $script:fullReads = @{}

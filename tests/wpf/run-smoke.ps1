@@ -89,11 +89,16 @@ foreach ($case in $cases) {
             if (-not $r -or $r.SourceCount -ne 1 -or $r.SourceName -ne '隔离测试机' -or $r.SourceUnc -ne '\\test-host\NandLogs' -or $r.SyncMinutes -ne 5 -or $r.GridRows -ne 1) { $fail.Add('远程来源设置页回归失败：' + ($r | ConvertTo-Json -Compress)) }
             if ($r.RootCount -ne 2 -or $r.RootGridRows -ne 2 -or -not $r.RootAddVisible) { $fail.Add('多日志目录添加回归失败：' + ($r | ConvertTo-Json -Compress)) }
             if ((@($r.TestComputerColumnCounts) -join ',') -ne '1' -or (@($r.TestComputers) -join ',') -ne 'test-host,10.0.0.20,本机') { $fail.Add('测试电脑列回归失败：' + ($r | ConvertTo-Json -Compress)) }
-            if (-not $r.CredButtonVisible -or -not $r.UserPersisted -or -not $r.PasswordCleared -or $r.PasswordLeaked) { $fail.Add('凭据字段回归失败：' + ($r | ConvertTo-Json -Compress)) }
+            if (-not $r.CredButtonVisible -or -not $r.UserPersisted -or -not $r.PasswordCleared -or $r.PasswordLeaked -or
+                -not $r.CredentialPasswordCaptured -or -not $r.PasswordClearedAfterSuccessfulWrite -or -not $r.WriteThenShareFailureDistinct -or -not $r.EmptyPasswordReusesSaved -or
+                -not $r.ExplicitEmptyPasswordWrites -or -not $r.EmptyUserUsesCurrentIdentity -or
+                -not $r.WriteFailureStopsAndKeepsInput -or -not $r.SaveFailureStopsAndKeepsInput) {
+                $fail.Add('凭据操作顺序、失败语义或字段持久化回归失败：' + ($r | ConvertTo-Json -Compress))
+            }
         }
         if ($case -eq 'recovery') {
-            if (-not $m.Recovered) { $fail.Add('未标记从备份恢复') }
-            if ([string]$m.Strip -notmatch '备份') { $fail.Add('顶部未提示备份恢复：' + $m.Strip) }
+            if ($m.RecoveryNotice -ne 'Recovered' -or [string]$m.Strip -notmatch '备份') { $fail.Add('顶部或持久恢复状态未提示备份恢复：' + $m.Strip) }
+            if ([string]$m.SettingsRecovery -notmatch '已从备份恢复' -or [string]$m.SettingsRecovery -match '新建空状态') { $fail.Add('设置页恢复状态错误：' + $m.SettingsRecovery) }
         }
     }
     $rows += [pscustomobject]@{ Case = $case; ExitCode = $exit; Passed = ($fail.Count -eq 0); Failures = @($fail.ToArray()); Marker = $m; Directory = $dir }

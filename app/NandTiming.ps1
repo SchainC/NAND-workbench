@@ -148,12 +148,18 @@ function Get-WbTiming {
 
     # 新脚本段独立计算进度；旧段只为缺少观测的同类单次步骤提供耗时参考。
     $history = @()
+    $parseDiagnostics = New-Object System.Collections.Generic.List[string]
+    $parseTrusted = $true
     if ($previous.Count -gt 0 -and $dies.Count -eq 1 -and @($Segments | Where-Object { -not $_.Session.Die }).Count -eq 0) {
         $oldPlan = $previous[0].Plan
         if (-not $oldPlan) { $oldPlan = $previous[0].BasePlan }
         if ($oldPlan) {
             $oldTiming = Get-WbTiming -Plan $oldPlan -Segments $previous -Now $Now
             $history = @($oldTiming.Stages)
+            if (-not $oldTiming.ParseTrusted) {
+                $parseTrusted = $false
+                foreach ($d in @($oldTiming.ParseDiagnostics)) { if ($parseDiagnostics.Count -lt 20) { [void]$parseDiagnostics.Add([string]$d) } }
+            }
         }
     }
 
@@ -165,7 +171,14 @@ function Get-WbTiming {
     $stageList = New-Object System.Collections.ArrayList
     $delayS = 0.0
     $indexes = New-Object System.Collections.ArrayList
-    foreach ($seg in $chain) { [void]$indexes.Add((Get-WbSessionRecords $seg.Session $activePlan)) }
+    foreach ($seg in $chain) {
+        $index = Get-WbSessionRecords $seg.Session $activePlan
+        [void]$indexes.Add($index)
+        if (-not $index.Trusted) {
+            $parseTrusted = $false
+            foreach ($d in @($index.Diagnostics)) { if ($parseDiagnostics.Count -lt 20) { [void]$parseDiagnostics.Add("$($seg.Session.Name)：$d") } }
+        }
+    }
     foreach ($step in @($activePlan.Steps)) {
         $delayS = [double]$step.DelayMs / 1000.0
         $infos = New-Object System.Collections.ArrayList
@@ -396,6 +409,15 @@ function Get-WbTiming {
         }
     }
 
+    if (-not $parseTrusted) {
+        foreach ($d in $parseDiagnostics) { [void]$diag.Add($d) }
+        foreach ($st in $stageList) {
+            $st.Status = 'NeedsConfirm'
+            $st.RemainingSeconds = $null
+            $st.Note = '日志关键字段无效；修复日志后重新计算'
+        }
+    }
+
     # 汇总
     $known = 0.0; $unknown = New-Object System.Collections.ArrayList; $allDone = $true
     foreach ($st in $stageList) {
@@ -482,7 +504,7 @@ function Get-WbTiming {
         ObservedSeconds = $observed; WallSeconds = $wall; Gaps = @($gaps)
         ExternalWaitSeconds = $external; ExternalWaitLabel = $ExternalWaitLabel
         FirstEventTime = $firstEvent; LastEventTime = $lastEvent; LatestSessionName = $lastChainSeg.Session.Name; HoursSinceLastEvent = $hours
-        Unknown = $unknownKeys; Diagnostics = @($diag)
+        Unknown = $unknownKeys; Diagnostics = @($diag); ParseTrusted = $parseTrusted; ParseDiagnostics = @($parseDiagnostics)
     }
 }
 

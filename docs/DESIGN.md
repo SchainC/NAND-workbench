@@ -8,7 +8,7 @@
 - 浅色为默认画布，深色为可选主题；两套主题使用同一组资源键，由 `DynamicResource` 即时切换，不重启窗口。
 - 视觉参考 WinUtil 的资源字典、控件模板和交互状态触发器；不复制其页面内容。
 - 所有页面共享导航、标题栏、提醒条、状态栏和表格样式。页面内部只放业务内容。
-- 桌面依赖仅为 Windows PowerShell 5.1 和本机 .NET Framework。WPF 脚本只加载系统程序集，不新增动态编译。
+- 桌面依赖为 Windows PowerShell 5.1 和本机 .NET Framework，不需要额外安装运行时或生成 EXE。NAND 日志聚合器通过 `Add-Type` 在内存中编译一个小型 C# 辅助类；其余界面与业务仍由 PowerShell/WPF 实现。
 
 ## 2. 颜色
 

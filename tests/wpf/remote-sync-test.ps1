@@ -36,6 +36,12 @@ try {
     $fixtureJson = Join-Path $fixturesDir 'QA PE Single.json'
     [void][System.IO.Directory]::CreateDirectory($sourceA)
     [void][System.IO.Directory]::CreateDirectory($sourceB)
+    $cacheDir = Join-Path $run 'cache-version'
+    [void][System.IO.Directory]::CreateDirectory($cacheDir)
+    Write-TestFile (Join-Path $cacheDir 'sync-cache.json') '{"version":1,"analyzed":{"old":"sig"},"headers":{}}'
+    Assert-True ($null -eq (Load-WbSyncCache -Dir $cacheDir)) '旧解析器版本的磁盘缓存必须失效'
+    $newCache = @{ rootsDomain='[]'; bindingDomain='{}'; analyzed=@{ current='sig' }; headers=@{} }
+    Assert-True ((Save-WbSyncCache -Dir $cacheDir -Cache $newCache) -and (Load-WbSyncCache -Dir $cacheDir).Cache.analyzed.current -eq 'sig') '新版本扫描缓存可保存并重新加载'
     Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $sourceA 'session100000.dat') -Force
     Copy-Item -LiteralPath $fixtureJson -Destination (Join-Path $sourceA 'QA PE Single.json') -Force
     Copy-Item -LiteralPath $fixtureSession -Destination (Join-Path $sourceB 'session100000.dat') -Force
@@ -46,6 +52,10 @@ try {
         @{ id = 'src_a'; name = 'A'; uncRoot = (Join-Path $run 'sourceA'); enabled = $true; sameDirJson = $true },
         @{ id = 'src_b'; name = 'B'; uncRoot = (Join-Path $run 'sourceB'); enabled = $true; sameDirJson = $false }
     )
+    Assert-True ((Get-WbRemoteCredentialAction -User 'tester' -Password 'secret') -eq 'Write') '输入非空密码时应写入 Windows 凭据'
+    Assert-True ((Get-WbRemoteCredentialAction -User 'tester' -Password '') -eq 'ReuseSaved') '空密码默认应沿用已保存凭据'
+    Assert-True ((Get-WbRemoteCredentialAction -User 'tester' -Password '' -AllowEmptyPassword $true) -eq 'Write') '显式确认无密码账号后应写入空密码'
+    Assert-True ((Get-WbRemoteCredentialAction -User '' -Password 'ignored') -eq 'CurrentIdentity') '未填写账号时应使用当前 Windows 身份'
     $now = [datetimeoffset]::Now
 
     # 1. 活动写入：源文件保持可写共享，复制后继续追加，再验证增量更新与跳过。

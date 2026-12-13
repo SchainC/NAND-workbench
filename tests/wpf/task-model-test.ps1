@@ -264,6 +264,67 @@ try {
     Assert-True (@($noDueViews['Today'] | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不出现在今日列表'
     Assert-True ($noDueViews['Active'][-1]['id'] -eq $noDue['id']) '空 due 任务排序在最后'
     Assert-True (@(Get-WbDueReminders $noDueBack $nowForNoDue.AddDays(30) | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不触发到期提醒'
+
+    # ---------- 9. 原子替换与损坏状态保护 ----------
+    $atomicDir = Join-Path $tmp 'atomic'
+    $atomicState = New-WbState
+    $atomicState['tasks'] = @((New-WbTask -Title '旧状态' -Now $base))
+    Save-WbState $atomicDir $atomicState
+    $mainPath = Join-Path $atomicDir 'state.json'
+    $mainBefore = [System.IO.File]::ReadAllText($mainPath, [System.Text.Encoding]::UTF8)
+    $atomicState['tasks'] += (New-WbTask -Title '新状态' -Now $base)
+    $locked = New-Object System.IO.FileStream($mainPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    $replaceFailed = $false
+    try { Save-WbState $atomicDir $atomicState } catch { $replaceFailed = $true } finally { $locked.Dispose() }
+    Assert-True $replaceFailed '目标文件被占用时保存明确失败'
+    Assert-Eq $mainBefore ([System.IO.File]::ReadAllText($mainPath, [System.Text.Encoding]::UTF8)) '替换失败保留原主文件'
+    Save-WbState $atomicDir $atomicState
+    Assert-True ([System.IO.File]::Exists((Join-Path $atomicDir 'state.backup.json'))) '成功替换时生成上一份主文件备份'
+    $atomicReload = Load-WbState $atomicDir
+    Assert-Eq 2 (@($atomicReload.State['tasks']).Count) '替换后新状态可重新加载'
+
+    $recoveryDir = Join-Path $tmp 'recovery'
+    [void][System.IO.Directory]::CreateDirectory($recoveryDir)
+    $goodJson = [System.IO.File]::ReadAllText((Join-Path $atomicDir 'state.backup.json'), [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $recoveryDir 'state.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText((Join-Path $recoveryDir 'state.backup.json'), $goodJson, (New-Object System.Text.UTF8Encoding($false)))
+    $recovered = Load-WbState $recoveryDir
+    Assert-True ($recovered.Recovered -and -not $recovered.RecoveryRequired -and $recovered.RecoveryNotice -eq 'Recovered') '主文件损坏时从有效备份恢复'
+    $recovered.State['tasks'] += (New-WbTask -Title '恢复后修改' -Now $base)
+    Save-WbState -Dir $recoveryDir -State $recovered.State -PreserveBackup:$recovered.Recovered
+    Assert-Eq $goodJson ([System.IO.File]::ReadAllText((Join-Path $recoveryDir 'state.backup.json'), [System.Text.Encoding]::UTF8)) '首次保存恢复数据时保留原有效备份'
+    Assert-Eq 1 @(Get-ChildItem -LiteralPath $recoveryDir -Filter 'state.recovery-*.json').Count '损坏主文件保留供追溯'
+    $recoveryReload = Load-WbState $recoveryDir
+    Assert-Eq 2 (@($recoveryReload.State['tasks']).Count) '恢复后的新主文件可重新加载'
+
+    foreach ($badState in @('{}', '{"tasks":null}')) {
+        $shapeDir = Join-Path $tmp ('shape-' + [guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($shapeDir)
+        [System.IO.File]::WriteAllText((Join-Path $shapeDir 'state.json'), $badState, (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText((Join-Path $shapeDir 'state.backup.json'), $goodJson, (New-Object System.Text.UTF8Encoding($false)))
+        $shapeLoad = Load-WbState $shapeDir
+        Assert-True ($shapeLoad.Recovered -and @($shapeLoad.State['tasks']).Count -eq 1) "无效主状态 $badState 必须回退到有效备份"
+        Save-WbState -Dir $shapeDir -State $shapeLoad.State -PreserveBackup:$shapeLoad.Recovered
+        $shapeLoad.State['tasks'] += (New-WbTask -Title '再次保存' -Now $base)
+        Save-WbState -Dir $shapeDir -State $shapeLoad.State
+        $shapeReload = Load-WbState $shapeDir
+        $shapeBackup = [System.IO.File]::ReadAllText((Join-Path $shapeDir 'state.backup.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        Assert-True (@($shapeReload.State['tasks']).Count -eq 2 -and @($shapeBackup.tasks).Count -eq 1) "无效主状态 $badState 连续保存后仍保留备份数据"
+    }
+
+    $blockedDir = Join-Path $tmp 'blocked'
+    [void][System.IO.Directory]::CreateDirectory($blockedDir)
+    $badMain = Join-Path $blockedDir 'state.json'; $badBackup = Join-Path $blockedDir 'state.backup.json'
+    [System.IO.File]::WriteAllText($badMain, '{main-broken', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($badBackup, '{backup-broken', (New-Object System.Text.UTF8Encoding($false)))
+    $mainHash = (Get-FileHash -LiteralPath $badMain -Algorithm SHA256).Hash
+    $backupHash = (Get-FileHash -LiteralPath $badBackup -Algorithm SHA256).Hash
+    $blocked = Load-WbState $blockedDir
+    $blockedSave = $false
+    try { Save-WbState -Dir $blockedDir -State $blocked.State -RecoveryRequired:$blocked.RecoveryRequired } catch { $blockedSave = $true }
+    Assert-True ($blocked.RecoveryRequired -and $blockedSave) '主文件和备份均损坏时暂停自动保存'
+    Assert-Eq $mainHash (Get-FileHash -LiteralPath $badMain -Algorithm SHA256).Hash '恢复保护保留损坏主文件原字节'
+    Assert-Eq $backupHash (Get-FileHash -LiteralPath $badBackup -Algorithm SHA256).Hash '恢复保护保留损坏备份原字节'
 }
 finally {
     if ([System.IO.Directory]::Exists($tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }

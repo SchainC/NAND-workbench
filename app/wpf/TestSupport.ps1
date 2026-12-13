@@ -42,16 +42,16 @@ function Run-NandMultiFolderTest {
         Add-NandCheck '旧选择入口移除且追加续跑保留' ($null -eq $script:Ui.NandChoose -and $null -eq $script:Ui.NandChooseFolder -and $null -ne $script:Ui.NandResume) ''
 
         $scanDir = Join-Path $root 'scan-input'
+        Copy-Item $planA (Join-Path $scanDir 'QA PE Single.json')
         $script:Nand.Segments = @((New-NandSegment $sA 'Continue' '' 'keep-chain'))
         $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = 'keep-chain'
         Update-NandSessionRows
         $beforeCancel = $script:Nand.Segments.Count
-        Start-NandFolderScan $scanDir
+        $cancelled = Start-CompletedNandScanForTest $scanDir
         $cancelItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Cancel' }) | Select-Object -First 1
         $filesItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Files' }) | Select-Object -First 1
         $duringScan = ([string]$script:Ui.NandAdd.Content -match '取消扫描') -and ($null -ne $cancelItem) -and ([string]$cancelItem.Header -eq '取消扫描') -and (-not $filesItem.IsEnabled)
-        Stop-NandFolderScan
-        for ($i = 0; $i -lt 6; $i++) { & $pump }
+        $cancelItem.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.MenuItem]::ClickEvent))
         $afterCancel = $script:Nand.Segments.Count
         $restored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
         $chainKept = $false
@@ -61,12 +61,45 @@ function Run-NandMultiFolderTest {
         $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
         Update-NandSessionRows
         Start-NandFolderScan $scanDir
+        $newScan = $script:Nand.ScanJob
+        $unchanged = Test-NandStaleScanCallback $cancelled
+        Add-NandCheck '取消后新扫描不被迟到 Tick 或旧完成回调消费' ($unchanged -and $null -ne $newScan -and $newScan.Timer.IsEnabled -and (Test-NandScanReleased $cancelled))
         $scanEnd = [datetime]::Now.AddSeconds(30)
         while ($script:Nand.ScanJob -and [datetime]::Now -lt $scanEnd) { & $pump }
         $scanRows = $script:Nand.Segments.Count
+        $scanSegment = $(if ($scanRows -gt 0) { $script:Nand.Segments[0] } else { $null })
         $scanDetail = [string]$script:Ui.NandDetail.Text
         $menuRestored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
+        $preparedHeader = $scanSegment -and $scanSegment.Die -eq '85' -and $scanSegment.ScriptName -eq 'QA PE Single.json' -and -not $scanSegment.HeaderError
+        $preparedJson = $scanSegment -and [string]$scanSegment.Json -eq '' -and [string]$script:Ui.NandJson.Text -like '*\scan-input\QA PE Single.json' -and (Test-Path -LiteralPath $script:Ui.NandJson.Text)
+        Add-NandCheck '递归扫描在后台读取头信息和匹配 JSON' ($preparedHeader -and $preparedJson) "die=$($scanSegment.Die) script=$($scanSegment.ScriptName) json=$($script:Ui.NandJson.Text)"
         Add-NandCheck '递归扫描结束导入 session 并恢复菜单' ($scanRows -eq 1 -and $scanDetail -match '本次新增 1 个' -and $menuRestored) "rows=$scanRows detail=$scanDetail restored=$menuRestored"
+
+        $startRecalc = (Get-Item 'function:Start-NandRecalc').ScriptBlock
+        try {
+            function Start-NandRecalc { }
+            $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null
+            $script:Ui.NandJson.Text = ''
+            $unavailableJson = '\\127.0.0.1\wb-missing-share\plan.json'
+            $preparedItem = @{ Path = $sA; Die = '85'; ScriptName = 'plan.json'; HeaderError = $null }
+            Add-NandSessions @($sA) 'Continue' '' -Prepared @($preparedItem) -ResolvedJson $unavailableJson
+            Add-NandCheck 'prepared UNC JSON 不在 Dispatcher 上检查可达性' ([string]$script:Ui.NandJson.Text -ceq $unavailableJson)
+        } finally {
+            Set-Item -Path 'function:Start-NandRecalc' -Value $startRecalc -Force
+            $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+            $script:Ui.NandJson.Text = ''
+            Update-NandSessionRows
+        }
+
+        $slowPs = [System.Management.Automation.PowerShell]::Create()
+        $null = $slowPs.AddScript('Start-Sleep -Seconds 30')
+        $slowAsync = $slowPs.BeginInvoke()
+        $script:Nand.ScanJob = @{ Ps = $slowPs; Async = $slowAsync; Timer = $null; Tick = $null; Released = $false }
+        $cancelWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        Stop-NandFolderScan
+        $cancelWatch.Stop()
+        $workerStopped = $slowAsync.AsyncWaitHandle.WaitOne(5000)
+        Add-NandCheck '取消仍在运行的后台扫描不阻塞界面线程' ($cancelWatch.ElapsedMilliseconds -lt 1000 -and $workerStopped -and $null -eq $script:Nand.ScanJob)
 
         $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
         Update-NandSessionRows
@@ -160,6 +193,8 @@ function Run-NandMultiFolderTest {
         $script:Ui.NandClear.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
         Add-NandCheck '清空 session 列表并重置 SelectedChain' ($script:Nand.Segments.Count -eq 0 -and $script:Ui.NandSessionGrid.Items.Count -eq 0 -and $null -eq $script:Nand.SelectedChain)
 
+        Run-NandScanContextChecks $scanDir $sA $sB $planA $planB $waitNand
+
         # 总览四态折叠切换回归（P1-4）
         Show-Page 'Overview'
         Update-OverviewSectionCollapse 3 0
@@ -171,12 +206,151 @@ function Run-NandMultiFolderTest {
         Update-OverviewSectionCollapse 0 0
         $s4 = ($script:Ui.OvTestRow.Height.IsStar -and $script:Ui.OvPersonalRow.Height.IsStar -and $script:Ui.OvTestCard.Visibility -eq 'Visible' -and $script:Ui.OvPersonalCard.Visibility -eq 'Visible')
         Add-NandCheck '总览四态折叠切换与排序控件可见性' ($s1 -and $s2 -and $s3 -and $s4) "s1=$s1 s2=$s2 s3=$s3 s4=$s4"
+        # 延后 Tick 而不禁用 Timer，让主窗口的 Closed 事件处理仍待导入的任务。
+        $script:NandScanAtClose = Start-CompletedNandScanForTest $scanDir
+        $script:NandScanAtClose.Timer.Interval = [TimeSpan]::FromMinutes(5)
     } catch { Add-NandCheck '专项异常' $false $_.Exception.Message }
+}
+function Get-NandMultiFolderTestResult {
+    $scan = $script:NandScanAtClose
+    $released = $scan -and (Test-NandScanReleased $scan) -and $null -eq $script:Nand.ScanJob -and $script:Closed
+    $unchanged = $scan -and (Test-NandStaleScanCallback $scan)
+    Add-NandCheck '窗口关闭释放仍待导入的扫描且迟到回调无效' ($released -and $unchanged)
     $all = $script:NandCheckList.ToArray()
     $failed = @($all | Where-Object { -not $_.Pass }).Count
-    $script:NandMultiChecks = @{ Checks = $all; Failed = $failed; Passed = ($all.Count - $failed); Total = $all.Count }
+    return @{ Checks = $all; Failed = $failed; Passed = ($all.Count - $failed); Total = $all.Count }
 }
 function Add-NandCheck([string]$Name,[bool]$Pass,[string]$Detail='') { if(-not $script:NandCheckList){$script:NandCheckList=New-Object System.Collections.Generic.List[object]};[void]$script:NandCheckList.Add([pscustomobject]@{Name=$Name;Pass=$Pass;Detail=$Detail}) }
+function Start-CompletedNandScanForTest([string]$FolderPath) {
+    Start-NandFolderScan $FolderPath
+    $job = $script:Nand.ScanJob
+    # 等后台已完成，但不泵 Dispatcher；由测试显式安排 Tick 与上下文修改的先后顺序。
+    if (-not $job -or -not $job.Async.AsyncWaitHandle.WaitOne(5000)) { throw '测试扫描未在限时内完成' }
+    return @{ Job = $job; Timer = $job.Timer; Ps = $job.Ps; Async = $job.Async; Tick = $job.Tick }
+}
+function Test-NandScanReleased($Scan) {
+    if (-not $Scan.Job.Released -or $Scan.Job.Ps -or $Scan.Job.Async -or $Scan.Job.Timer -or $Scan.Job.Tick) { return $false }
+    if ($Scan.Timer -and ($Scan.Timer.IsEnabled -or $null -ne $Scan.Timer.Tag)) { return $false }
+    if ($Scan.Async) { try { return [bool]$Scan.Async.AsyncWaitHandle.WaitOne(5000) } catch { return [bool]$Scan.Async.IsCompleted } }
+    return $true
+}
+function Test-NandStaleScanCallback($Scan) {
+    $n = $script:Nand
+    $active = $n.ScanJob
+    $otherTimer = if ($active -and -not [object]::ReferenceEquals($active, $Scan.Job)) { $active.Timer }
+    $timerEnabled = $otherTimer -and $otherTimer.IsEnabled
+    $segments = $n.Segments; $results = $n.Results; $timing = $n.Timing
+    $detail = $script:Ui.NandDetail.Text; $detailState = $script:NandDetailState; $status = $script:Ui.StatusText.Text
+    $json = $script:Ui.NandJson.Text; $chain = $n.SelectedChain
+    $menu = [string]$script:Ui.NandAdd.Content
+    $menuItems = @($script:Ui.NandAdd.ContextMenu.Items | ForEach-Object { "$($_.Tag):$($_.Header):$($_.IsEnabled)" }) -join '|'
+    $Scan.Tick.Invoke($Scan.Timer, [EventArgs]::Empty)
+    Complete-NandFolderScanIfReady $Scan.Job
+    return ([object]::ReferenceEquals($active, $n.ScanJob) -and [object]::ReferenceEquals($segments, $n.Segments) -and
+        [object]::ReferenceEquals($results, $n.Results) -and [object]::ReferenceEquals($timing, $n.Timing) -and
+        ($null -eq $otherTimer -or ([object]::ReferenceEquals($otherTimer, $active.Timer) -and $otherTimer.IsEnabled -eq $timerEnabled)) -and
+        $detail -ceq $script:Ui.NandDetail.Text -and $detailState -eq $script:NandDetailState -and $status -ceq $script:Ui.StatusText.Text -and
+        $json -ceq $script:Ui.NandJson.Text -and $chain -eq $n.SelectedChain -and $menu -ceq [string]$script:Ui.NandAdd.Content -and
+        $menuItems -ceq (@($script:Ui.NandAdd.ContextMenu.Items | ForEach-Object { "$($_.Tag):$($_.Header):$($_.IsEnabled)" }) -join '|'))
+}
+function Run-NandScanContextChecks([string]$ScanDir, [string]$SessionA, [string]$SessionB, [string]$PlanA, [string]$PlanB, [scriptblock]$WaitNand) {
+    $n = $script:Nand
+    $u = $script:Ui
+    $click = [System.Windows.Controls.Primitives.ButtonBase]::ClickEvent
+    Add-NandSessions @($SessionA) 'Continue' $PlanA
+
+    # 同一 JSON 的绑定切换也要失效；随后旧扫描不能覆写新绑定计算中的提示。
+    $old = Start-CompletedNandScanForTest $ScanDir
+    $binding = @{ planPath = $u.NandJson.Text; segments = @(@{ sessionPath = $SessionB; relation = 'Continue'; json = $PlanB }) }
+    Open-Binding @{ binding = $binding }
+    $stable = Test-NandStaleScanCallback $old
+    Add-NandCheck '切换绑定使扫描失效且旧回调不改写新计算' ($stable -and $null -eq $n.ScanJob -and $n.Busy -and $n.Segments.Count -eq 1 -and $n.Segments[0].SessionPath -eq $SessionB -and $n.InputVersion -gt $old.Job.InputVersion -and (Test-NandScanReleased $old))
+    & $WaitNand
+
+    $changes = [ordered]@{
+        '选定 JSON' = { $u.NandJson.Text = $PlanB }
+        'JSON 查找根目录' = { $u.SettingsPlanRoot.Text = $ScanDir; Save-SettingsPlanRoot }
+        '计划外等待' = { $u.NandWait.Text = '2' }
+        '追加 session' = { Add-NandSessions @($SessionA) 'Continue' $PlanA }
+        '移除选中 session' = { $u.NandSessionGrid.SelectedIndex = 0; Remove-NandSelectedSessions }
+        '清空 session' = { $u.NandClear.RaiseEvent([System.Windows.RoutedEventArgs]::new($click)) }
+    }
+    $oldPlanRoot = [string]$script:State.settings.planRoot
+    try {
+        Ensure-PageLoaded 'Settings'
+        foreach ($name in $changes.Keys) {
+            $old = Start-CompletedNandScanForTest $ScanDir
+            & $changes[$name]
+            $stable = Test-NandStaleScanCallback $old
+            Add-NandCheck "$name 变化后丢弃旧扫描" ($stable -and $null -eq $n.ScanJob -and $n.InputVersion -gt $old.Job.InputVersion -and (Test-NandScanReleased $old)) "versions=$($old.Job.InputVersion)/$($n.InputVersion)"
+        }
+    } finally {
+        $u.SettingsPlanRoot.Text = $oldPlanRoot; Save-SettingsPlanRoot
+    }
+
+    $old = Start-CompletedNandScanForTest $ScanDir
+    Start-NandRecalc
+    $stable = Test-NandStaleScanCallback $old
+    Add-NandCheck '计算输入验证失败仍使旧扫描失效并保留错误' ($stable -and $null -eq $n.ScanJob -and $u.NandDetail.Text -eq '请先选择 session 日志。' -and (Test-NandScanReleased $old))
+
+    Add-NandSessions @($SessionA) 'Continue' $PlanA
+    $old = Start-CompletedNandScanForTest $ScanDir
+    Start-NandRecalc
+    $stable = Test-NandStaleScanCallback $old
+    Add-NandCheck '无需已有 Busy 状态即可通过新计算使扫描失效' ($stable -and $n.Busy -and $null -eq $n.ScanJob -and $n.Generation -gt $old.Job.RecalcGen -and (Test-NandScanReleased $old))
+    & $WaitNand
+
+    # 单独破坏每个代次令牌，保留 job 身份；证明完成路径不依赖提前取消。
+    foreach ($token in @('Gen', 'InputVersion', 'RecalcGen')) {
+        $old = Start-CompletedNandScanForTest $ScanDir
+        $old.Job[$token]--
+        $stable = Test-NandStaleScanCallback $old
+        Add-NandCheck "完成回调拒绝不匹配的 $token" ($stable -and (Test-NandScanReleased $old))
+        Stop-NandFolderScan
+    }
+
+    # 模拟尚未释放的旧 Tick：即使令牌都碰巧相等，也不能读取全局新任务作为自己的结果。
+    $old = Start-CompletedNandScanForTest $ScanDir
+    $n.ScanJob = $null
+    try {
+        $new = Start-CompletedNandScanForTest $ScanDir
+        $old.Job.Gen = $new.Job.Gen
+        $stable = Test-NandStaleScanCallback $old
+        Add-NandCheck '完成回调按所属 Timer 和 job 身份隔离' ($stable -and $new.Timer.IsEnabled -and (Test-NandScanReleased $old))
+        $new.Tick.Invoke($new.Timer, [EventArgs]::Empty)
+        Add-NandCheck '旧 Tick 后新 Tick 仍可正常完成导入' ($null -eq $n.ScanJob -and $n.Segments.Count -eq 2 -and $u.NandDetail.Text -match '本次新增 1 个' -and (Test-NandScanReleased $new))
+    } finally {
+        Clear-NandFolderScanJob $old.Job
+        Stop-NandFolderScan
+    }
+
+    $stages = @('CreatePowerShell', 'AddScript', 'BeginInvoke', 'CreateTimer', 'StartTimer', 'TimerStarted')
+    $filesItem = @($u.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Files' })[0]
+    $u.NandClear.RaiseEvent([System.Windows.RoutedEventArgs]::new($click))
+    Add-NandSessions @($SessionA) 'Continue' $PlanA
+    foreach ($stage in $stages) {
+        $injected = @{}
+        $before = $n.Segments
+        $script:NandScanStartCheckpoint = {
+            param($CurrentStage, $Job)
+            if ($CurrentStage -eq $stage) {
+                $injected.Scan = @{ Job = $Job; Ps = $Job.Ps; Timer = $Job.Timer }
+                throw "injected: $stage"
+            }
+        }.GetNewClosure()
+        try { Start-NandFolderScan $ScanDir }
+        finally { $script:NandScanStartCheckpoint = $null }
+        $menuRestored = $u.NandAdd.IsEnabled -and [string]$u.NandAdd.Content -eq '添加 session ▾' -and $filesItem.IsEnabled -and
+            @($u.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' -and $_.IsEnabled }).Count -eq 1
+        $rollback = $injected.Scan -and (Test-NandScanReleased $injected.Scan) -and $null -eq $n.ScanJob -and $menuRestored -and
+            [object]::ReferenceEquals($before, $n.Segments) -and $script:NandDetailState -eq 'Error' -and $u.NandDetail.Text -like "*injected: $stage*"
+        $retry = Start-CompletedNandScanForTest $ScanDir
+        $retry.Tick.Invoke($retry.Timer, [EventArgs]::Empty)
+        Add-NandCheck "扫描启动阶段 $stage 失败回滚并可立即重试" ($rollback -and $null -eq $n.ScanJob -and $n.Segments.Count -eq 2 -and (Test-NandScanReleased $retry)) "rollback=$rollback detail=$($u.NandDetail.Text)"
+        $u.NandSessionGrid.SelectedIndex = 1
+        Remove-NandSelectedSessions
+    }
+}
 function Set-DppmSmokeCell($Row, [int]$Column, [string]$Text, [bool]$Commit = $true) {
     $grid = $script:Ui.DppmGrid
     $columnObject = $grid.Columns[$Column]
@@ -683,6 +857,87 @@ function Run-DppmWorkbookUiTest {
     }
 }
 
+function Invoke-SettingsCredentialSaveFailureSmoke {
+    function Save-CurrentState { throw 'injected state save failure' }
+    Set-SettingsSourceCredential
+}
+function Invoke-SettingsCredentialSmokeFlow {
+    $script:SettingsCredentialSmokeWrites = New-Object System.Collections.Generic.List[object]
+    $script:SettingsCredentialSmokeLogs = New-Object System.Collections.Generic.List[string]
+    $script:SettingsCredentialSmokeDisconnects = 0
+    $script:SettingsCredentialSmokeTests = 0
+    $script:SettingsCredentialSmokeFailWrite = $false
+    function Set-WbRemoteCredential {
+        param([string]$Target, [string]$User, [string]$Password)
+        [void]$script:SettingsCredentialSmokeWrites.Add(@{
+            Target = $Target
+            User = $User
+            PasswordMatches = ($Password -ceq 'smoke-secret-1')
+            PasswordEmpty = [string]::IsNullOrEmpty($Password)
+        })
+        if ($script:SettingsCredentialSmokeFailWrite) { return @{ Ok = $false; Code = 5; Message = 'injected credential failure' } }
+        return @{ Ok = $true; Code = 0; Message = 'injected credential success' }
+    }
+    function Clear-WbRemoteSession([string]$HostName) { $script:SettingsCredentialSmokeDisconnects++ }
+    function Write-AppLog([string]$Message) { [void]$script:SettingsCredentialSmokeLogs.Add($Message) }
+    function Test-WbRemoteSource($Source) {
+        $script:SettingsCredentialSmokeTests++
+        return @{ Ok = $false; Message = 'injected share failure' }
+    }
+
+    $u = $script:Ui
+    $checks = @{}
+    $u.SettingsSourceUser.Text = 'tester'
+    $u.SettingsSourcePassword.Password = 'smoke-secret-1'
+    $u.SettingsSourceNoPassword.IsChecked = $false
+    Set-SettingsSourceCredential
+    $first = $script:SettingsCredentialSmokeWrites[0]
+    $checks.PasswordClearedAfterSuccessfulWrite = [string]::IsNullOrEmpty($u.SettingsSourcePassword.Password)
+    $checks.PasswordCaptured = ($script:SettingsCredentialSmokeWrites.Count -eq 1 -and $first.PasswordMatches -and $first.User -eq 'tester')
+    $checks.WriteThenShareFailureDistinct = ($u.SettingsSourceHint.Text -like '*凭据已写入 Windows*' -and $u.SettingsSourceHint.Text -like '*共享仍不可访问*')
+
+    $before = $script:SettingsCredentialSmokeWrites.Count
+    $u.SettingsSourcePassword.Password = ''
+    $u.SettingsSourceNoPassword.IsChecked = $false
+    Set-SettingsSourceCredential
+    $checks.EmptyPasswordReusesSaved = ($script:SettingsCredentialSmokeWrites.Count -eq $before -and $u.SettingsSourceHint.Text -like '*沿用 Windows 中已保存的凭据*')
+
+    $before = $script:SettingsCredentialSmokeWrites.Count
+    $u.SettingsSourceNoPassword.IsChecked = $true
+    Set-SettingsSourceCredential
+    $explicitEmpty = $script:SettingsCredentialSmokeWrites[$script:SettingsCredentialSmokeWrites.Count - 1]
+    $checks.ExplicitEmptyPasswordWrites = ($script:SettingsCredentialSmokeWrites.Count -eq ($before + 1) -and $explicitEmpty.PasswordEmpty -and $u.SettingsSourceHint.Text -like '*无密码凭据已写入 Windows*')
+
+    $before = $script:SettingsCredentialSmokeWrites.Count
+    $u.SettingsSourceUser.Text = ''
+    $u.SettingsSourcePassword.Password = 'ignored-secret'
+    $u.SettingsSourceNoPassword.IsChecked = $false
+    Set-SettingsSourceCredential
+    $checks.EmptyUserUsesCurrentIdentity = ($script:SettingsCredentialSmokeWrites.Count -eq $before -and $u.SettingsSourceHint.Text -like '*使用当前 Windows 登录身份*')
+
+    $u.SettingsSourceUser.Text = 'tester'
+    $u.SettingsSourcePassword.Password = 'writer-failure-secret'
+    $u.SettingsSourceNoPassword.IsChecked = $false
+    $script:SettingsCredentialSmokeFailWrite = $true
+    $before = $script:SettingsCredentialSmokeTests
+    Set-SettingsSourceCredential
+    $checks.WriteFailureStopsAndKeepsInput = ($script:SettingsCredentialSmokeTests -eq $before -and
+        $u.SettingsSourcePassword.Password -ceq 'writer-failure-secret' -and $u.SettingsSourceHint.Text -like '*凭据写入失败*')
+    $script:SettingsCredentialSmokeFailWrite = $false
+
+    $u.SettingsSourcePassword.Password = 'save-failure-secret'
+    $beforeWrites = $script:SettingsCredentialSmokeWrites.Count
+    $before = $script:SettingsCredentialSmokeTests
+    Invoke-SettingsCredentialSaveFailureSmoke
+    $checks.SaveFailureStopsAndKeepsInput = ($script:SettingsCredentialSmokeWrites.Count -eq $beforeWrites -and
+        $script:SettingsCredentialSmokeTests -eq $before -and $u.SettingsSourcePassword.Password -ceq 'save-failure-secret' -and
+        @($script:SettingsCredentialSmokeLogs | Where-Object { $_ -like '*状态保存失败：injected state save failure*' }).Count -eq 1)
+
+    $u.SettingsSourcePassword.Password = ''
+    $u.SettingsSourceNoPassword.IsChecked = $false
+    $checks.PasswordNeverPersisted = $true
+    return $checks
+}
 function Run-Smoke {
     try {
         $parts = $env:WB_SMOKE.Split('|')
@@ -718,10 +973,10 @@ function Run-Smoke {
             $script:Ui.SettingsSourceUnc.Text = '\\test-host\NandLogs'
             $script:Ui.SettingsSourceEnabled.IsChecked = $true
             $script:Ui.SettingsSourceJson.IsChecked = $true
-            Save-SettingsSource
+            [void](Save-SettingsSource)
             $script:Ui.SettingsSourceUser.Text = 'tester'
             $script:Ui.SettingsSourcePassword.Password = 'smoke-secret-1'
-            [void](Save-SettingsSource)
+            $credentialSmoke = Invoke-SettingsCredentialSmokeFlow
             $smokeStateText = ''
             foreach ($stateFile in @(Get-ChildItem -LiteralPath $script:StateDir -Filter '*.json' -ErrorAction SilentlyContinue)) {
                 $smokeStateText += [System.IO.File]::ReadAllText($stateFile.FullName, [System.Text.Encoding]::UTF8)
@@ -768,8 +1023,16 @@ function Run-Smoke {
                 TestComputers = @($smokeTestComputers)
                 CredButtonVisible = $script:Ui.SettingsSourceCred.Visibility -eq 'Visible'
                 UserPersisted = ([string]@($script:State.settings.sessionSources)[0].user -eq 'tester')
+                CredentialPasswordCaptured = [bool]$credentialSmoke.PasswordCaptured
+                PasswordClearedAfterSuccessfulWrite = [bool]$credentialSmoke.PasswordClearedAfterSuccessfulWrite
+                WriteThenShareFailureDistinct = [bool]$credentialSmoke.WriteThenShareFailureDistinct
+                EmptyPasswordReusesSaved = [bool]$credentialSmoke.EmptyPasswordReusesSaved
+                ExplicitEmptyPasswordWrites = [bool]$credentialSmoke.ExplicitEmptyPasswordWrites
+                EmptyUserUsesCurrentIdentity = [bool]$credentialSmoke.EmptyUserUsesCurrentIdentity
+                WriteFailureStopsAndKeepsInput = [bool]$credentialSmoke.WriteFailureStopsAndKeepsInput
+                SaveFailureStopsAndKeepsInput = [bool]$credentialSmoke.SaveFailureStopsAndKeepsInput
                 PasswordCleared = $script:Ui.SettingsSourcePassword.Password -eq ''
-                PasswordLeaked = $smokeStateText -match 'smoke-secret-1'
+                PasswordLeaked = $smokeStateText -match 'smoke-secret-1|ignored-secret|writer-failure-secret|save-failure-secret'
             }
         }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'archive') {
@@ -1084,6 +1347,8 @@ function Invoke-FtContextStatus($Grid, [string]$Header, [string[]]$Titles) {
 function Run-TodoFeatures {
     $script:FtResults = New-Object System.Collections.Generic.List[object]
     try {
+        $saveStateOutput = @(Save-State)
+        Add-FtCheck '状态保存只返回单一布尔值' ($saveStateOutput.Count -eq 1 -and $saveStateOutput[0] -is [bool] -and $saveStateOutput[0])
         Show-Page 'Todo'
         $testGrid = $script:Ui.TodoGrid
         $personalGrid = $script:Ui.TodoGrid
@@ -1222,7 +1487,66 @@ function Run-TodoFeatures {
         $editTags = (ConvertTo-WbTagList $editTask.tags)
         Add-FtCheck '编辑任务更新为二星未开始客户标签' ([int]$editTask.priority -eq 2 -and [string]$editTask.status -ceq 'NotStarted' -and $editTags.Count -eq 1 -and $editTags[0] -ceq '客户')
 
-        # 11. 右键删除回归（已完成且已过提醒时间的任务，经 GetNewClosure 上下文菜单删除不应报 $script:Window null）
+        # 11. 保存 Bake 提醒后再次编辑，确保 Save-BakeReminder 只返回任务对象。
+        $bakeDue = [datetimeoffset]::Now.AddDays(2)
+        $bakeData = @{ sample = 'FT Bake 往返'; putIn = $bakeDue.ToString('o'); tempC = 125; minutes = 60; condition = '125°C'; stage = $null }
+        $bakeSaved = Save-BakeReminder $null $bakeData $bakeDue
+        $bakeCreated = $bakeSaved -is [System.Collections.IDictionary] -and $bakeSaved.kind -eq 'Bake'
+        if ($bakeCreated) {
+            Load-Bake $bakeSaved
+            $bakeData.sample = 'FT Bake 再次更新'
+            $bakeUpdated = Save-BakeReminder $script:Bake.Task $bakeData $bakeDue.AddDays(1)
+        }
+        $bakeRoundTrip = $bakeCreated -and $bakeUpdated -is [System.Collections.IDictionary] -and $bakeUpdated.id -eq $bakeSaved.id -and $bakeUpdated.title -eq '取样：FT Bake 再次更新'
+        Add-FtCheck 'Bake 提醒保存后可再次编辑且返回单一任务' $bakeRoundTrip
+        if ($bakeCreated) {
+            $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $bakeSaved.id })
+            Save-State
+            Request-TaskUiRefresh
+            Load-Bake $null
+        }
+
+        # 12. 删除后短时撤销，含提醒记录，并验证保存失败会回滚。
+        Hide-UndoToast
+        $deleteA = New-WbTask -Title 'FT 删除撤销 A' -Due ([datetimeoffset]::Now.AddDays(1)) -Now ([datetimeoffset]::Now)
+        $deleteB = New-WbTask -Title 'FT 删除撤销 B' -Due ([datetimeoffset]::Now.AddDays(2)) -Now ([datetimeoffset]::Now)
+        $script:State.tasks = @($script:State.tasks) + @($deleteA, $deleteB)
+        $keyA = [string]$deleteA.id + '|due|test'; $keyB = [string]$deleteB.id + '|due|test'
+        $script:State.shown[$keyA] = 'A'; $script:State.shown[$keyB] = 'B'
+        Save-State
+        $origConfirm = (Get-Item 'function:Confirm-TasksDelete').ScriptBlock
+        $origSave = (Get-Item 'function:Save-State').ScriptBlock
+        try {
+            function Confirm-TasksDelete([string]$Prompt) { $script:FtDeletePrompt = $Prompt; return $true }
+            Select-FtRows @('FT 删除撤销 A', 'FT 删除撤销 B')
+            $originalIds = @($script:State.tasks | ForEach-Object { [string]$_.id })
+            [void](Remove-TasksWithConfirm @($deleteA, $deleteB))
+            $deleted = -not (Get-FtTask 'FT 删除撤销 A') -and -not (Get-FtTask 'FT 删除撤销 B')
+            $promptOk = $script:FtDeletePrompt -match 'FT 删除撤销 A' -and $script:FtDeletePrompt -match 'FT 删除撤销 B'
+            Add-FtCheck '批量删除确认显示待办标题' ($promptOk -and $script:FtDeletePrompt -match '删除选中的 2 项')
+            Add-FtCheck '批量删除成功显示撤销并清除提醒键' ($deleted -and $script:UndoState.Kind -eq 'Delete' -and -not $script:State.shown.ContainsKey($keyA) -and -not $script:State.shown.ContainsKey($keyB))
+            function Save-State { return $false }
+            Invoke-UndoAction
+            Add-FtCheck '撤销保存失败时保留撤销入口' (-not (Get-FtTask 'FT 删除撤销 A') -and $script:UndoState.Kind -eq 'Delete')
+            Set-Item -Path 'function:Save-State' -Value $origSave -Force
+            Invoke-UndoAction
+            $restoredIds = @($script:State.tasks | ForEach-Object { [string]$_.id })
+            Add-FtCheck '撤销恢复原位置任务及提醒键' (($originalIds -join '|') -ceq ($restoredIds -join '|') -and $script:State.shown[$keyA] -eq 'A' -and $script:State.shown[$keyB] -eq 'B' -and -not $script:UndoState)
+
+            $script:State.tasks = @($script:State.tasks) + @((New-WbTask -Title 'FT 删除保存失败' -Due ([datetimeoffset]::Now.AddDays(1)) -Now ([datetimeoffset]::Now)))
+            $failedSaveTask = Get-FtTask 'FT 删除保存失败'
+            Save-State
+            function Save-State { $script:Ui.StatusText.Text = '状态保存失败：测试错误'; return $false }
+            [void](Remove-TasksWithConfirm @($failedSaveTask))
+            Add-FtCheck '删除保存失败时保留待办与错误提示' ($null -ne (Get-FtTask 'FT 删除保存失败') -and $script:UndoState.Kind -ne 'Delete' -and [string]$script:Ui.StatusText.Text -eq '状态保存失败：测试错误')
+        } finally {
+            Set-Item -Path 'function:Confirm-TasksDelete' -Value $origConfirm -Force
+            Set-Item -Path 'function:Save-State' -Value $origSave -Force
+            Hide-UndoToast
+        }
+        if ($failedSaveTask) { $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $failedSaveTask.id }); Save-State }
+
+        # 13. 右键删除回归（已完成且已过提醒时间的任务，经 GetNewClosure 上下文菜单删除不应报 $script:Window null）
         $nowCtx = [datetimeoffset]::Now
         $ctxTodoTask = New-WbTask -Title 'FT 右键删除待办' -Due $nowCtx.AddMinutes(-10) -Status 'Done' -Now $nowCtx
         $ctxOvTask = New-WbTask -Title 'FT 右键删除总览' -Due $nowCtx.AddMinutes(-5) -Status 'Done' -Now $nowCtx
@@ -1230,7 +1554,7 @@ function Run-TodoFeatures {
         Save-State; Update-Todo; Update-Overview
         $origConfirm = (Get-Item 'function:Confirm-TasksDelete').ScriptBlock
         try {
-            function Confirm-TasksDelete([string]$Prompt) { return ($null -ne $script:Window -and $Prompt -match '删除待办') }
+            function Confirm-TasksDelete([string]$Prompt) { return ($null -ne $script:Window -and $Prompt -match '删除选中的') }
             Invoke-FtContextStatus $personalGrid '删除' @('FT 右键删除待办')
             Add-FtCheck '待办页右键删除已完成任务成功' ($null -eq (Get-FtTask 'FT 右键删除待办') -and $null -eq (Get-FtRowByTitle $personalGrid 'FT 右键删除待办'))
 

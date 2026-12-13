@@ -190,8 +190,8 @@
                                  ToolTip="连接测试机使用的 Windows 账号（可含域，如 计算机名\用户名）；留空表示使用当前登录身份"/>
                         <TextBlock Grid.Column="2" Text="密码" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
                         <PasswordBox x:Name="SettingsSourcePassword" Grid.Column="3" Style="{StaticResource PasswordBox.Base}" Margin="0,0,6,0"
-                                     ToolTip="密码只写入 Windows 凭据管理器（cmdkey），不保存到工作台状态；留空表示该账号无密码"/>
-                        <TextBlock Grid.Column="4" Text="密码留空 = 无密码" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+                                     ToolTip="密码只写入 Windows 凭据管理器（cmdkey），不保存到工作台状态；留空默认沿用已保存凭据。只有勾选“账号无密码”时才写入空密码。"/>
+                        <CheckBox x:Name="SettingsSourceNoPassword" Grid.Column="4" Content="账号无密码" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center" ToolTip="仅在账号确实没有密码时勾选；密码框留空且勾选后才会写入空密码。"/>
                       </Grid>
                       <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <CheckBox x:Name="SettingsSourceEnabled" Content="启用" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center" Margin="0,0,16,0"/>

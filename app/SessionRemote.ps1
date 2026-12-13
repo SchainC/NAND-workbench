@@ -96,6 +96,12 @@ function Test-WbRemoteSource($Source) {
     }
 }
 
+function Get-WbRemoteCredentialAction {
+    param([string]$User, [string]$Password, [bool]$AllowEmptyPassword = $false)
+    if ([string]::IsNullOrWhiteSpace($User)) { return 'CurrentIdentity' }
+    if ([string]::IsNullOrEmpty($Password) -and -not $AllowEmptyPassword) { return 'ReuseSaved' }
+    return 'Write'
+}
 # cmdkey 凭据通路：密码经标准输入传入（/pass: 空值时 cmdkey 会交互索要密码），不出现在命令行参数里；空行即无密码。
 function Get-WbCmdkeyArguments([string]$Target, [string]$User) {
     return @("/add:$Target", "/user:$User", '/pass:')
