@@ -79,6 +79,18 @@ function Wait-TextNot($Root, [string]$Id, [string]$NotText, [int]$TimeoutMs = 20
     } while ([datetime]::Now -lt $end)
     return $null
 }
+function Wait-NandDiagnostic($Root, [bool]$Expanded) {
+    $label = if ($Expanded) { '收起诊断' } else { '展开诊断' }
+    $deadline = [datetime]::Now.AddSeconds(3)
+    do {
+        $toggle = Wait-ById $Root 'NandDiagToggle' 200
+        $detail = Wait-ById $Root 'NandDetail' 200
+        $visible = $detail -and -not $detail.Current.IsOffscreen
+        if ($toggle -and $toggle.Current.Name -eq $label -and $visible -eq $Expanded) { return $true }
+        Start-Sleep -Milliseconds 120
+    } while ([datetime]::Now -lt $deadline)
+    return $false
+}
 function Select-DataRow($Root, [string]$GridId, [string]$Text, [int]$TimeoutMs = 10000) {
     $end = [datetime]::Now.AddMilliseconds($TimeoutMs)
     do {
@@ -215,17 +227,21 @@ try {
     $before = Read-State
     $ovGrid = Wait-ById $win 'OverviewGrid'
     $checks = $ovGrid.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)))
-    $check = @($checks)[0]
+    $check = @($checks | Where-Object {
+        -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and
+            $_.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off'
+    })[0]
     if ($check) {
+        $win.SetFocus()
         $check.SetFocus()
-        Start-Sleep -Milliseconds 200
+        $focused = $check.Current.HasKeyboardFocus
         [System.Windows.Forms.SendKeys]::SendWait(' ')
         Start-Sleep -Milliseconds 700
         $after = Read-State
         $doneBefore = @($before.tasks | Where-Object { $_.done }).Count
         $doneAfter = @($after.tasks | Where-Object { $_.done }).Count
-        Add-Result '总览勾选完成并持久化' ($doneAfter -eq ($doneBefore + 1)) ("完成数 $doneBefore → $doneAfter")
-    } else { Add-Result '总览勾选完成并持久化' $false '没有找到勾选框' }
+        Add-Result '总览勾选完成并持久化' ($doneAfter -eq ($doneBefore + 1)) ("完成数 $doneBefore → $doneAfter；键盘焦点=$focused")
+    } else { Add-Result '总览勾选完成并持久化' $false '没有找到可见的未完成待办勾选框' }
 
     # 5. 主题切换与偏好持久化
     Select-ById $win 'NavOverview'
@@ -264,9 +280,13 @@ try {
         Invoke-ById $win 'DppmSave'
         $saveDialog = Wait-Window '保存批次记录（新建文件）' 3000
         Add-Result '未绑定时弹出新建 Excel 保存对话框' ($null -ne $saveDialog)
-        if ($saveDialog) { $saveDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+        if ($saveDialog) {
+            $dialogWindow = $saveDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+            $dialogWindow.Close()
+            $target = Wait-Enabled $win 'DppmTarget' 3000
+        }
     }
-    $win.SetFocus()
+    if ($target) { $target.SetFocus() } else { $win.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait('^6')
     $settings = Wait-ById $win 'SettingsRootGrid'
     Add-Result 'Ctrl+6 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
@@ -284,13 +304,9 @@ try {
     Add-Result 'NAND 后台计算得到 ETA' ($null -ne $eta -and $bind) ("ETA=" + $(if ($eta) { $eta.Current.Name } else { '' }))
     if ($bind) {
         Invoke-ById $win 'NandDiagToggle'
-        Start-Sleep -Milliseconds 400
-        $detail = Wait-ById $win 'NandDetail'
-        $toggleBtn = Wait-ById $win 'NandDiagToggle'
-        $collapsed = $detail -and $detail.Current.IsOffscreen -and $toggleBtn -and ($toggleBtn.Current.Name -eq '展开诊断')
+        $collapsed = Wait-NandDiagnostic $win $false
         Invoke-ById $win 'NandDiagToggle'
-        Start-Sleep -Milliseconds 400
-        $expanded = $detail -and -not $detail.Current.IsOffscreen -and $toggleBtn -and ($toggleBtn.Current.Name -eq '收起诊断')
+        $expanded = Wait-NandDiagnostic $win $true
         $errLogPath = Join-Path $state 'error.log'
         $errEmpty = (-not (Test-Path $errLogPath)) -or ([IO.File]::ReadAllText($errLogPath).Trim() -eq '')
         Add-Result 'NAND 诊断折叠与展开' ($collapsed -and $expanded -and $errEmpty) ("collapsed=$collapsed expanded=$expanded errEmpty=$errEmpty")

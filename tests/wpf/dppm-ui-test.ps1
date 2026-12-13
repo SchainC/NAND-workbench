@@ -26,11 +26,20 @@ try {
     }
     $checks = @(
         'LazyLoaded', 'SampleMatches', 'SamplingIndependent', 'InvalidClears', 'DraftRetained', 'AddToBatchValidation', 'AddToBatchSnapshots', 'BatchMatches', 'InvalidTableConfidence', 'Virtualized',
+        'ConfidencePresets', 'PresetHighlight', 'ZeroDefectPrompt', 'SamplingErrorOnce', 'VerdictPillState', 'DualCardLayout', 'KpiStripAligned',
+        'MinimumWindowBatchGridReachable', 'MinimumWindowRowActionsReachable', 'MinimumWindowSummaryReadable',
+        'FileStatusRow', 'SummaryStructured', 'RowVerdictBadge', 'RecordCountBadge', 'SelectAllBinding', 'F2EntersEdit', 'F2IgnoresReadOnly',
         'CanceledSavePreserved', 'NewSave', 'BoundSave', 'FailedSavePreserved', 'DiscardCanceled', 'CanceledOpenPreserved', 'BadOpenPreserved',
-        'OwnedOpen', 'ExternalOpenUnbound', 'ExternalNotOverwritten', 'ImportSaveAs', 'DeleteUpdatesSummary', 'WorkbenchStateUntouched'
+        'OwnedOpen', 'ExternalOpenUnbound', 'ExternalNotOverwritten', 'ImportSaveAs', 'RemoveCheckedOnly', 'ChooseFilePending', 'DeleteUpdatesSummary', 'WorkbenchStateUntouched'
     )
     $failed = @($checks | Where-Object { -not $marker.DppmTest.$_ })
-    if ($failed.Count) { throw ('Failed DPPM UI checks: ' + ($failed -join ', ')) }
+    if ($failed.Count) {
+        foreach ($name in $failed) {
+            $detail = $marker.DppmDetail
+            if ($detail) { "DETAIL $name : " + ($detail | ConvertTo-Json -Depth 4 -Compress) }
+        }
+        throw ('Failed DPPM UI checks: ' + ($failed -join ', '))
+    }
     "DPPM WPF checks passed: $($checks.Count)"
 } finally {
     foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $environment[$name]) }
