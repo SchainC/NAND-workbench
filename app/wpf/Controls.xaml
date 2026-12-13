@@ -469,6 +469,11 @@
               <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
               <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
             </Trigger>
+            <Trigger Property="Tag" Value="Usage">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE9D2;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>

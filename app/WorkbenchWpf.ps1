@@ -1,4 +1,4 @@
-﻿# WorkbenchWpf.ps1：个人工作台 WPF 六页入口（Windows PowerShell 5.1，STA）。
+﻿# WorkbenchWpf.ps1：个人工作台 WPF 七页入口（Windows PowerShell 5.1，STA）。
 # 复用 app 下既有 NandParser / NandTiming / TaskStore / BakeTiming / SessionSync。
 # 本脚本不修改任何日志或测试 JSON；状态读写复用 TaskStore 的 schema 1 合同。
 param(
@@ -8,7 +8,7 @@ param(
     [string]$ThemeRegressionDir = '',
     [string]$ScreenshotSize = '1060x680,1320x860',
     [string]$ScreenshotThemes = 'Light,Dark',
-    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Settings,Dppm'
+    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Settings,Dppm,Usage'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +25,7 @@ $script:NativeIconHandles = @()
 $script:LoadedModules = @{ TaskStore = $true }
 $script:LazyModules = @()
 $script:PagesLoaded = @{ Overview = $true }
+$script:UsageState = @{ Metric = 'cost'; SelectedStart = $null; SelectedEnd = $null; Anchor = $null; Data = @(); ByDate = @{}; Cells = @() }
 $script:PresetsLoaded = $false
 $script:Mutex = $null
 $script:ForceExit = $false
@@ -481,10 +482,10 @@ function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
         $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
         [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
     }
-    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm')) {
+    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage')) {
         if ($u[$tName]) { $u[$tName].Visibility = $vis }
     }
-    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm')) {
+    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage')) {
         if ($u[$nName]) { $u[$nName].HorizontalContentAlignment = $(if ($Collapsed) { 'Center' } else { 'Stretch' }) }
     }
     if ($u.NavTodoBadge) {
@@ -519,6 +520,7 @@ function Set-ThemeAndRefresh([string]$Name) {
     if ($script:PagesLoaded['Settings']) { Update-Settings }
     if ($script:PagesLoaded['Nand'] -and $script:Nand.Timing) { Update-NandView }
     if ($script:PagesLoaded['Bake']) { Update-Bake }
+    if ($script:PagesLoaded['Usage']) { Update-Usage }
 }
 
 function Switch-Theme {
@@ -608,7 +610,7 @@ function Get-SelectedTodo {
 }
 
 function Show-Page([string]$Name) {
-    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm')) { return }
+    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage')) { return }
     if ($script:CurrentPage -eq 'Dppm' -and $Name -ne 'Dppm') {
         [void](Complete-DppmEdit); Update-DppmRecordConfidence
     }
@@ -622,13 +624,15 @@ function Show-Page([string]$Name) {
         $script:Ui.PageTodo.Visibility = $(if ($Name -eq 'Todo') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageSettings.Visibility = $(if ($Name -eq 'Settings') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageDppm.Visibility = $(if ($Name -eq 'Dppm') { 'Visible' } else { 'Collapsed' })
-        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('Todo', $script:Ui.NavTodo), @('Settings', $script:Ui.NavSettings), @('Dppm', $script:Ui.NavDppm))) {
+        $script:Ui.PageUsage.Visibility = $(if ($Name -eq 'Usage') { 'Visible' } else { 'Collapsed' })
+        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('Todo', $script:Ui.NavTodo), @('Dppm', $script:Ui.NavDppm), @('Usage', $script:Ui.NavUsage), @('Settings', $script:Ui.NavSettings))) {
             $pair[1].IsChecked = ($pair[0] -eq $Name)
         }
     } finally { $script:Navigating = $false }
     if ($Name -eq 'Overview') { Request-WbUiRefresh -Pages @('Overview') }
     if ($Name -eq 'Nand') { Update-NandBindActions }
     if ($Name -in @('Todo', 'Settings')) { Request-WbUiRefresh -Pages @($Name) }
+    if ($Name -eq 'Usage') { Update-Usage }
 }
 
 function Update-StatusBar {
@@ -4050,8 +4054,8 @@ $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
     'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
     'SidebarFooterPanel', 'SidebarFooterCaption',
-    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm',
-    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm',
+    'NavOverview', 'NavNand', 'NavBake', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage',
+    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage',
     'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
@@ -4059,7 +4063,7 @@ $script:UiNamesShell = @(
     'OverviewSort', 'OvUndoBar', 'OvUndoText', 'OvUndoBtn', 'OvQuickArchiveBtn', 'OvUndoClose',
     'OvPersonalRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard', 'OvPersonalTitle', 'OvPersonalCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
-    'PageNand', 'PageBake', 'PageTodo', 'PageSettings', 'PageDppm',
+    'PageNand', 'PageBake', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage',
     'StatusText', 'StatusRight'
 )
 $script:UiNamesByPage = @{
@@ -4090,6 +4094,12 @@ $script:UiNamesByPage = @{
         'DppmSummaryBatches', 'DppmSummaryTotal', 'DppmSummaryDefective', 'DppmSummaryRate',
         'DppmSummaryDppm', 'DppmSummaryUpper', 'DppmSummaryPass'
     )
+    Usage = @(
+        'UsagePageTitle', 'UsageCostCard', 'UsageRequestsCard', 'UsageTokensCard', 'UsageHitRateCard',
+        'UsageCostValue', 'UsageRequestsValue', 'UsageTokensValue', 'UsageHitRateValue', 'UsageShiftHint',
+        'UsageSpanSummary', 'UsageDateRange', 'UsageMonthGrid', 'UsageWeekdayGrid', 'UsageHeatmapGrid', 'UsageHeatmapScroll',
+        'UsageSelectionSummary', 'UsageLegend0', 'UsageLegend1', 'UsageLegend2', 'UsageLegend3', 'UsageLegend4'
+    )
     Todo = @(
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
         'TodoStatusFilter', 'TodoTagFilter', 'TodoSort', 'TodoSelectAllDone',
@@ -4111,6 +4121,297 @@ $script:UiNamesByPage = @{
         'SettingsRdpHost', 'SettingsRdpSourceDir', 'SettingsRdpExport', 'SettingsRdpOnceCmd', 'SettingsRdpCopyCmd', 'SettingsRdpHint'
     )
 }
+function Get-UsageDemoData {
+    $today = [datetime]::Today
+    $mondayOffset = (([int]$today.DayOfWeek + 6) % 7)
+    $start = $today.AddDays(-($mondayOffset + (52 * 7)))
+    $items = New-Object System.Collections.ArrayList
+    for ($index = 0; $index -lt 371; $index++) {
+        $date = $start.AddDays($index)
+        $seed = [Math]::Abs(($date.Year * 31 + $date.Month * 17 + $date.Day * 13) % 997)
+        $age = ($today - $date).Days
+        $cutoff = if ($age -le 92) { 52 } elseif ($age -le 190) { 18 } else { 6 }
+        $active = (($seed % 100) -lt $cutoff)
+        $tokenWeight = 0; $requestWeight = 0; $costWeight = 0; $hitRate = 0
+        if ($active -and $date.Date -le $today) {
+            $tokenWeight = 450 + ($seed % 420)
+            $requestWeight = 12 + ($seed % 78)
+            $costWeight = 3 + ($seed % 360)
+            $hitRate = 0.86 + (($seed % 9) / 100.0)
+        }
+        [void]$items.Add(@{ Date = $date.Date; TokenWeight = $tokenWeight; RequestWeight = $requestWeight; CostWeight = $costWeight; HitRate = $hitRate; Tokens = 0L; Requests = 0; CostCents = 0L; Level = 0 })
+    }
+    $activeItems = @($items | Where-Object { $_.TokenWeight -gt 0 })
+    if ($activeItems.Count -eq 0) { return @{ Start = $start; Today = $today; Items = @($items) } }
+    $weightTokens = 0.0; $weightRequests = 0.0; $weightCost = 0.0
+    foreach ($item in $activeItems) {
+        $weightTokens += [double]$item.TokenWeight
+        $weightRequests += [double]$item.RequestWeight
+        $weightCost += [double]$item.CostWeight
+    }
+    $leftTokens = 2580000000L; $leftRequests = 19954; $leftCents = 91921L
+    for ($i = 0; $i -lt $activeItems.Count; $i++) {
+        $item = $activeItems[$i]
+        if ($i -eq $activeItems.Count - 1) {
+            $item.Tokens = $leftTokens; $item.Requests = $leftRequests; $item.CostCents = $leftCents
+        } else {
+            $item.Tokens = [long][Math]::Round(2580000000.0 * $item.TokenWeight / $weightTokens, 0, [MidpointRounding]::AwayFromZero)
+            $item.Requests = [int][Math]::Round(19954.0 * $item.RequestWeight / $weightRequests, 0, [MidpointRounding]::AwayFromZero)
+            $item.CostCents = [long][Math]::Round(91921.0 * $item.CostWeight / $weightCost, 0, [MidpointRounding]::AwayFromZero)
+            $leftTokens -= $item.Tokens; $leftRequests -= $item.Requests; $leftCents -= $item.CostCents
+        }
+        $item.Cost = $item.CostCents / 100.0
+    }
+    return @{ Start = $start; Today = $today; Items = @($items) }
+}
+
+function Format-UsageTokens([long]$Value) {
+    if ($Value -ge 1000000000) { return ('{0:N2}B' -f ($Value / 1000000000.0)) }
+    if ($Value -ge 1000000) { return ('{0:N1}M' -f ($Value / 1000000.0)) }
+    if ($Value -ge 1000) { return ('{0:N1}K' -f ($Value / 1000.0)) }
+    return ('{0:N0}' -f $Value)
+}
+
+function Get-UsageMetricValue($Item, [string]$Metric) {
+    switch ($Metric) {
+        'requests' { return [double]$Item.Requests }
+        'tokens' { return [double]$Item.Tokens }
+        'hitRate' { return [double]$Item.HitRate }
+        default { return [double]$Item.Cost }
+    }
+}
+
+function Get-UsagePalette {
+    if ($script:Theme -eq 'Dark') { return @('#34363C', '#28545C', '#207681', '#159AA8', '#44C4D0') }
+    return @('#EFF0F2', '#B9E1E6', '#79C8D1', '#2AA5B7', '#087B95')
+}
+
+function New-UsageBrush([string]$Hex) {
+    $brush = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.ColorConverter]::ConvertFromString($Hex))
+    $brush.Freeze()
+    return $brush
+}
+
+function Format-UsageCell([hashtable]$Item) {
+    $weekday = @('周日', '周一', '周二', '周三', '周四', '周五', '周六')[[int]$Item.Date.DayOfWeek]
+    return ($Item.Date.ToString('yyyy年M月d日') + ' ' + $weekday + "`r`n" + (Format-UsageTokens ([long]$Item.Tokens)) + ' Tokens · ' + ('{0:N0}' -f $Item.Requests) + ' 次请求 · $' + ('{0:N2}' -f $Item.Cost))
+}
+
+function Update-UsageHover($Item) {
+    if ($null -eq $Item -or $Item.Date -gt [datetime]::Today) { return }
+    $script:Ui.UsageSelectionSummary.Text = Format-UsageCell $Item
+}
+
+function Update-UsageSelectionSummary {
+    $state = $script:UsageState
+    if ($null -eq $state.SelectedStart -or $null -eq $state.SelectedEnd) {
+        $script:Ui.UsageSelectionSummary.Text = '选择某天查看当日合计；Shift+点击另一日选择区间'
+        return
+    }
+    $selected = @($state.Data | Where-Object { $_.Date -ge $state.SelectedStart -and $_.Date -le $state.SelectedEnd -and $_.Date -le [datetime]::Today })
+    $tokens = 0L; $requests = 0L; $cost = 0.0
+    foreach ($item in $selected) {
+        $tokens += [long]$item.Tokens
+        $requests += [long]$item.Requests
+        $cost += [double]$item.Cost
+    }
+    $days = [int](($state.SelectedEnd - $state.SelectedStart).TotalDays + 1)
+    if ($days -eq 1) { $label = $state.SelectedStart.ToString('yyyy年M月d日') }
+    else { $label = $state.SelectedStart.ToString('yyyy年M月d日') + ' — ' + $state.SelectedEnd.ToString('yyyy年M月d日') + ' · ' + $days + ' 天' }
+    $script:Ui.UsageSelectionSummary.Text = $label + ' · ' + (Format-UsageTokens $tokens) + ' Tokens · ' + ('{0:N0}' -f $requests) + ' 次请求 · $' + ('{0:N2}' -f $cost)
+}
+
+function Set-UsageSelection($Item, [bool]$Shift) {
+    $date = [datetime]$Item.Date
+    $state = $script:UsageState
+    if ($Shift) {
+        if ($null -eq $state.Anchor) { $state.Anchor = $date }
+        $state.SelectedStart = [datetime]::new([long][Math]::Min($state.Anchor.Ticks, $date.Ticks))
+        $state.SelectedEnd = [datetime]::new([long][Math]::Max($state.Anchor.Ticks, $date.Ticks))
+    } elseif ($null -ne $state.SelectedStart -and $state.SelectedStart -eq $date -and $state.SelectedEnd -eq $date) {
+        $state.SelectedStart = $null; $state.SelectedEnd = $null; $state.Anchor = $null
+    } else {
+        $state.SelectedStart = $date; $state.SelectedEnd = $date; $state.Anchor = $date
+    }
+    Update-UsageSelectionSummary
+    Update-UsageCellStyles
+}
+
+function Update-UsageCellStyles {
+    if (-not $script:PagesLoaded['Usage']) { return }
+    $state = $script:UsageState
+    $metric = [string]$state.Metric
+    $validValues = @($state.Data | Where-Object { $_.Date -le [datetime]::Today } | ForEach-Object { Get-UsageMetricValue $_ $metric } | Where-Object { $_ -gt 0 } | Sort-Object)
+    if ($validValues.Count -gt 0) {
+        $q25 = $validValues[[int][Math]::Floor(($validValues.Count - 1) * 0.25)]
+        $q50 = $validValues[[int][Math]::Floor(($validValues.Count - 1) * 0.50)]
+        $q75 = $validValues[[int][Math]::Floor(($validValues.Count - 1) * 0.75)]
+    } else { $q25 = 0; $q50 = 0; $q75 = 0 }
+    $palette = Get-UsagePalette
+    $brushes = @($palette | ForEach-Object { New-UsageBrush $_ })
+    foreach ($cell in $state.Cells) {
+        $item = $cell.Item
+        $value = Get-UsageMetricValue $item $metric
+        $level = 0
+        if ($item.Date -le [datetime]::Today -and $value -gt 0) {
+            if ($value -ge $q75) { $level = 4 }
+            elseif ($value -ge $q50) { $level = 3 }
+            elseif ($value -ge $q25) { $level = 2 }
+            else { $level = 1 }
+        }
+        $cell.Border.Background = $brushes[$level]
+        $inside = ($null -ne $state.SelectedStart -and $item.Date -ge $state.SelectedStart -and $item.Date -le $state.SelectedEnd)
+        $cell.Border.BorderBrush = $(if ($inside) { Get-Brush 'Brush.Accent' } else { [System.Windows.Media.Brushes]::Transparent })
+        $cell.Border.BorderThickness = [System.Windows.Thickness]::new($(if ($inside) { 1 } else { 0 }))
+    }
+    for ($level = 0; $level -lt 5; $level++) { $script:Ui["UsageLegend$level"].Background = $brushes[$level] }
+    $activeMetric = switch ($metric) {
+        'requests' { 'UsageRequestsCard' }
+        'tokens' { 'UsageTokensCard' }
+        'hitRate' { 'UsageHitRateCard' }
+        default { 'UsageCostCard' }
+    }
+    foreach ($name in @('UsageCostCard', 'UsageRequestsCard', 'UsageTokensCard', 'UsageHitRateCard')) {
+        $card = $script:Ui[$name]
+        $card.BorderBrush = $(if ($name -eq $activeMetric) { Get-Brush 'Brush.Text' } else { [System.Windows.Media.Brushes]::Transparent })
+    }
+}
+
+function Set-UsageMetric([string]$Metric) {
+    if ($Metric -notin @('tokens', 'requests', 'cost', 'hitRate')) { return }
+    $script:UsageState.Metric = $Metric
+    Update-UsageCellStyles
+}
+
+function Build-UsageHeatmap {
+    $state = $script:UsageState
+    $generated = Get-UsageDemoData
+    $state.Data = @($generated.Items)
+    $state.ByDate = @{}
+    foreach ($item in $state.Data) { $state.ByDate[$item.Date.ToString('yyyy-MM-dd')] = $item }
+    $state.Cells = @()
+
+    $monthGrid = $script:Ui.UsageMonthGrid
+    $monthGrid.Children.Clear()
+    $monthGrid.Width = 901
+    $firstMonth = [datetime]::new($generated.Start.Year, $generated.Start.Month, 1)
+    while ($firstMonth -le $generated.Today) {
+        if ($firstMonth.Year -eq $generated.Start.Year -and $firstMonth.Month -eq $generated.Start.Month) {
+            $column = 0
+        } elseif ($firstMonth -ge $generated.Start) {
+            $monday = $firstMonth.AddDays(-(([int]$firstMonth.DayOfWeek + 6) % 7))
+            $column = [int][Math]::Floor(($monday - $generated.Start).TotalDays / 7)
+        } else { $column = -1 }
+        if ($column -ge 0 -and $column -lt 53) {
+                $label = New-Object System.Windows.Controls.TextBlock
+                $label.Text = $firstMonth.ToString('M月')
+                $label.Width = 36
+                $label.IsHitTestVisible = $false
+                $label.Tag = $column
+                $label.Style = $script:Ui.UsageMonthGrid.FindResource('Usage.Month')
+                [System.Windows.Controls.Canvas]::SetLeft($label, ($column * 17))
+                [void]$monthGrid.Children.Add($label)
+        }
+        $firstMonth = $firstMonth.AddMonths(1)
+    }
+
+    $weekdayGrid = $script:Ui.UsageWeekdayGrid
+    $weekdayGrid.Children.Clear(); $weekdayGrid.RowDefinitions.Clear()
+    for ($day = 0; $day -lt 7; $day++) {
+        $row = [System.Windows.Controls.RowDefinition]::new(); $row.Height = [System.Windows.GridLength]::new([double]18)
+        [void]$weekdayGrid.RowDefinitions.Add($row)
+    }
+    foreach ($pair in @(@(0, '周一'), @(2, '周三'), @(4, '周五'), @(6, '周日'))) {
+        $label = New-Object System.Windows.Controls.TextBlock
+        $label.Text = $pair[1]; $label.FontSize = 10; $label.Foreground = Get-Brush 'Brush.TextMuted'; $label.VerticalAlignment = 'Center'
+        [System.Windows.Controls.Grid]::SetRow($label, [int]$pair[0]); [void]$weekdayGrid.Children.Add($label)
+    }
+
+    $grid = $script:Ui.UsageHeatmapGrid
+    $grid.Children.Clear(); $grid.ColumnDefinitions.Clear(); $grid.RowDefinitions.Clear(); $grid.Width = 901
+    for ($week = 0; $week -lt 53; $week++) {
+        $column = [System.Windows.Controls.ColumnDefinition]::new(); $column.Width = [System.Windows.GridLength]::new([double]17)
+        [void]$grid.ColumnDefinitions.Add($column)
+    }
+    for ($day = 0; $day -lt 7; $day++) {
+        $row = [System.Windows.Controls.RowDefinition]::new(); $row.Height = [System.Windows.GridLength]::new([double]18)
+        [void]$grid.RowDefinitions.Add($row)
+    }
+    for ($index = 0; $index -lt 371; $index++) {
+        $date = $generated.Start.AddDays($index)
+        $week = [int][Math]::Floor($index / 7)
+        $weekday = (([int]$date.DayOfWeek + 6) % 7)
+        $item = $state.ByDate[$date.ToString('yyyy-MM-dd')]
+        $tile = New-Object System.Windows.Controls.Border
+        $tile.Width = 13; $tile.Height = 13; $tile.Margin = [System.Windows.Thickness]::new(2); $tile.CornerRadius = [System.Windows.CornerRadius]::new(3)
+        $tile.Tag = $item
+        if ($date -le $generated.Today) {
+            $tile.ToolTip = Format-UsageCell $item
+            [System.Windows.Controls.ToolTipService]::SetInitialShowDelay($tile, 120)
+            [System.Windows.Controls.ToolTipService]::SetShowDuration($tile, 12000)
+            $tile.Cursor = [System.Windows.Input.Cursors]::Hand
+            $tile.Add_MouseEnter({ param($sender, $e) Update-UsageHover $sender.Tag })
+            $tile.Add_MouseLeave({ param($sender, $e) Update-UsageSelectionSummary })
+            $tile.Add_MouseLeftButtonUp({
+                    param($sender, $e)
+                    $shift = ([System.Windows.Input.Keyboard]::IsKeyDown([System.Windows.Input.Key]::LeftShift) -or [System.Windows.Input.Keyboard]::IsKeyDown([System.Windows.Input.Key]::RightShift))
+                    Set-UsageSelection $sender.Tag $shift
+                    $e.Handled = $true
+                })
+        } else {
+            $tile.Opacity = 0.6
+        }
+        [System.Windows.Controls.Grid]::SetColumn($tile, $week); [System.Windows.Controls.Grid]::SetRow($tile, $weekday)
+        [void]$grid.Children.Add($tile)
+        $state.Cells += @{ Item = $item; Border = $tile }
+    }
+    $state.ColumnWidth = 17.0
+    $script:Ui.UsageDateRange.Text = $generated.Start.ToString('yyyy年M月d日') + ' — ' + $generated.Today.ToString('yyyy年M月d日')
+    $script:Ui.UsageCostValue.Text = '$919.21'
+    $script:Ui.UsageRequestsValue.Text = '{0:N0}' -f 19954
+    $script:Ui.UsageTokensValue.Text = '2.58B'
+    $script:Ui.UsageHitRateValue.Text = '88.7%'
+    $script:Ui.UsageSpanSummary.Text = '2.58B Tokens · 19,954 次请求 · $919.21'
+}
+
+function Update-Usage {
+    if (-not $script:PagesLoaded['Usage']) { return }
+    if (-not $script:UsageState.Cells -or $script:UsageState.Cells.Count -ne 371) { Build-UsageHeatmap }
+    Update-UsageColumnSizing
+    Update-UsageCellStyles
+    Update-UsageSelectionSummary
+}
+
+function Update-UsageColumnSizing {
+    if (-not $script:PagesLoaded['Usage']) { return }
+    $viewportWidth = [double]$script:Ui.UsageHeatmapScroll.ActualWidth
+    if ($viewportWidth -le 1) { return }
+    $columnWidth = [Math]::Min(17.0, [Math]::Floor(($viewportWidth / 53.0) * 10.0) / 10.0)
+    $columnWidth = [Math]::Max(12.0, $columnWidth)
+    if ([Math]::Abs($columnWidth - [double]$script:UsageState.ColumnWidth) -lt 0.1) { return }
+    $script:UsageState.ColumnWidth = $columnWidth
+    $contentWidth = $columnWidth * 53
+    $script:Ui.UsageMonthGrid.Width = $contentWidth
+    $script:Ui.UsageHeatmapGrid.Width = $contentWidth
+    for ($index = 0; $index -lt $script:Ui.UsageHeatmapGrid.ColumnDefinitions.Count; $index++) {
+        $script:Ui.UsageHeatmapGrid.ColumnDefinitions[$index].Width = [System.Windows.GridLength]::new($columnWidth)
+    }
+    $tileSize = [Math]::Max(8.0, $columnWidth - 4.0)
+    foreach ($cell in $script:UsageState.Cells) { $cell.Border.Width = $tileSize; $cell.Border.Height = $tileSize }
+    foreach ($label in $script:Ui.UsageMonthGrid.Children) {
+        [System.Windows.Controls.Canvas]::SetLeft($label, ([int]$label.Tag * $columnWidth))
+    }
+}
+
+function Initialize-Usage {
+    foreach ($pair in @(@('UsageCostCard', 'cost'), @('UsageRequestsCard', 'requests'), @('UsageTokensCard', 'tokens'), @('UsageHitRateCard', 'hitRate'))) {
+        $script:Ui[$pair[0]].Add_MouseLeftButtonUp({ param($sender, $e) Set-UsageMetric ([string]$sender.Tag); $e.Handled = $true })
+    }
+    Build-UsageHeatmap
+    $script:Ui.UsageHeatmapScroll.Add_SizeChanged({ Update-UsageColumnSizing })
+    Update-Usage
+}
+
 function Get-UiElementsForScope($Scope, [string[]]$Names) {
     $missing = @()
     foreach ($n in $Names) {
@@ -4122,7 +4423,7 @@ function Get-UiElementsForScope($Scope, [string[]]$Names) {
 
 # 按需加载某个页面的后端依赖、XAML 控件与事件绑定（幂等）。
 function Ensure-PageLoaded([string]$PageName) {
-    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm')) { return }
+    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage')) { return }
     if ($script:PagesLoaded[$PageName]) { return }
     switch ($PageName) {
         'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
@@ -4155,6 +4456,7 @@ function Ensure-PageLoaded([string]$PageName) {
         'Nand' { Initialize-Nand }
         'Bake' { Initialize-Bake }
         'Dppm' { Initialize-Dppm }
+        'Usage' { Initialize-Usage }
         'Todo' { Initialize-Todo }
         'Settings' { Initialize-Settings }
     }
@@ -4162,7 +4464,7 @@ function Ensure-PageLoaded([string]$PageName) {
 
 function Initialize-ShellAndOverview {
     $u = $script:Ui
-    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'), @('NavDppm', 'Dppm'))) {
+    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavTodo', 'Todo'), @('NavDppm', 'Dppm'), @('NavUsage', 'Usage'), @('NavSettings', 'Settings'))) {
         $u[$pair[0]].Add_Checked({ param($s, $e) if (-not $script:Navigating) { Show-Page ([string]$s.Tag) } })
     }
     foreach ($card in @($u.KpiTodayCard, $u.KpiWeekCard, $u.KpiOverdueCard)) {
@@ -4208,9 +4510,9 @@ function Initialize-ShellAndOverview {
 
     $script:Window.Add_PreviewKeyDown({
             param($s, $e)
-            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D6 -and
+            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D7 -and
                 ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
-                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Settings')
+                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Settings')
                 Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
                 $e.Handled = $true
             }
@@ -4497,7 +4799,7 @@ function Write-Marker {
     try {
         $errPath = Join-Path $script:StateDir 'error.log'
         $info = @{
-            Pages = 6; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
+            Pages = 7; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
             Status = $script:Ui.StatusText.Text; StateDir = $script:StateDir
             Recovered = $script:Load.Recovered; LoadErrors = @($script:Load.Errors)
             Strip = $script:Ui.StripText.Text; SmokeError = [string]$script:SmokeError

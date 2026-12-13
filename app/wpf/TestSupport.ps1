@@ -954,13 +954,14 @@ function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage') })
     $manifest = @()
     foreach ($theme in $themes) {
         Apply-Theme $theme
         Update-Overview; Update-Todo; Update-Settings
         if ($script:Nand.Timing) { Update-NandView }
         Update-Bake
+        if ($script:PagesLoaded['Usage']) { Update-Usage }
         foreach ($size in $sizes) {
             $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
             $script:Window.WindowState = 'Normal'

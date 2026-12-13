@@ -37,6 +37,7 @@
 - `docs\使用说明.md` — 面向使用者的功能说明
 - `docs\DESIGN.md` — WPF 界面设计规范（颜色、字体、布局、控件）
 - `docs\测试与排查记录.md` — 方案 7 远程同步的测试与排查记录
+- `docs\upgrade\用量热力图方案.md` — 用量热力图首版范围与真实数据接入约束
 - `docs\fix\` — 3 份修复 / 改进交接单
-- `docs\upgrade\` — 2 份新功能 / 架构迁移方案
+- `docs\upgrade\` — 3 份新功能 / 架构迁移方案
 - `docs\archive\` — 6 份留底文档（含原空 README）

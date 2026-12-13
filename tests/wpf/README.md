@@ -15,7 +15,7 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-workbook-test.p
 # DPPM 页面、表格虚拟化和批次加载／另存／更新
 powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\dppm-ui-test.ps1')
 
-# 六页和其他隔离冒烟场景：DPPM、归档、勾选、单/多 session、手填预计时长等
+# 七页和其他隔离冒烟场景：DPPM、归档、勾选、单/多 session、手填预计时长等
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-smoke.ps1') -Repo $repo -TempRoot $temp
 
 # 实际 WPF 窗口的 UIAutomation 交互：新建/编辑、搜索、Bake 保存与回填、主题持久化、勾选、快捷键、NAND 转待办、续跑和 ETA 确认
@@ -50,7 +50,7 @@ $env:WB_SMOKE = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' 
 & powershell.exe -NoProfile -STA -File (Join-Path $repo 'app\WorkbenchWpf.ps1') -ScreenshotDir $shots
 ```
 
-生成 `Light/Dark × 1060×680/1320×860 × 六页` 共 24 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
+生成 `Light/Dark × 1060×680/1320×860 × 七页` 共 28 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
 
 ## 隔离约定
 
