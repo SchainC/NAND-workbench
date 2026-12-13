@@ -655,11 +655,47 @@ function Run-ThemeRegression {
     [System.IO.File]::WriteAllText((Join-Path $ThemeRegressionDir 'theme-regression.json'), (ConvertTo-Json -InputObject $result -Depth 7), (New-Object System.Text.UTF8Encoding($false)))
     if ($failures.Count -gt 0) { throw ($failures -join '；') }
 }
+function Invoke-WbUsageCalibrationTest {
+    $script:UsageTestDialogFound = $false
+    $script:UsageTestSnapshotSaved = $false
+    $script:UsageCalibrationTestTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:UsageCalibrationTestTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $script:UsageCalibrationTestTimer.Add_Tick({
+        $dialog = $null
+        foreach ($candidate in [System.Windows.Application]::Current.Windows) {
+            if ($candidate.Title -eq 'TRAE 用量校准') { $dialog = $candidate; break }
+        }
+        if (-not $dialog) { return }
+        $script:UsageTestDialogFound = $true
+        $dialog.FindName('Unit').Text = 'fixture units'
+        $dialog.FindName('Total').Text = '25'
+        $dialog.FindName('Used').Text = '7'
+        $dialog.FindName('PeriodStart').Text = '2026-01-01'
+        $dialog.FindName('PeriodEnd').Text = '2026-12-31'
+        $dialog.FindName('ResetText').Text = 'integration fixture'
+        $script:UsageTestSnapshotSaved = $true
+        $dialog.FindName('Save').RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+    })
+    $script:UsageCalibrationTestTimer.Start()
+    try { Show-WbUsageCalibration }
+    finally { $script:UsageCalibrationTestTimer.Stop(); $script:UsageCalibrationTestTimer = $null }
+    if (-not $script:UsageTestDialogFound -or -not $script:UsageTestSnapshotSaved) { throw '校准对话框集成夹具没有执行保存。' }
+    $deadline = [datetime]::Now.AddSeconds(12)
+    while ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0) {
+        Pump-Ui
+        if ([datetime]::Now -ge $deadline) { throw '校准快照后台写入超时。' }
+    }
+    $saved = $script:Usage.Quota
+    if ([string](Get-WbUsageValue $saved 'Unit') -ne 'fixture units' -or [double](Get-WbUsageValue $saved 'Total') -ne 25 -or [double](Get-WbUsageValue $saved 'Used') -ne 7 -or [string](Get-WbUsageValue $saved 'Source') -ne 'manual') {
+        throw '校准对话框提交的手工额度快照未写入隔离缓存。'
+    }
+}
+
 function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage') })
     $manifest = @()
     foreach ($theme in $themes) {
         Apply-Theme $theme
@@ -677,6 +713,14 @@ function Capture-Screens {
                 Show-Page $page
                 $script:Window.UpdateLayout()
                 Pump-Ui
+                if ($page -eq 'Usage' -and -not $script:Usage.LastScanSuccess) {
+                    $deadline = [datetime]::Now.AddSeconds(12)
+                    while (-not $script:Usage.LastScanSuccess -and [datetime]::Now -lt $deadline) {
+                        Pump-Ui
+                        if ($script:Usage.LastSyncStatus -like '扫描失败：*' -or $script:Usage.StatusText -like '后台任务启动失败：*') { break }
+                    }
+                    if (-not $script:Usage.LastScanSuccess) { throw ('AI 用量集成读取失败：' + $script:Usage.StatusText) }
+                }
                 $root = $script:Ui.RootLayout
                 $rw = [int][Math]::Ceiling($root.ActualWidth); $rh = [int][Math]::Ceiling($root.ActualHeight)
                 if ($rw -le 0 -or $rh -le 0) { continue }
@@ -695,6 +739,25 @@ function Capture-Screens {
             }
         }
         $manifest = Capture-Dialogs $theme $manifest
+    }
+    if ($env:WB_USAGE_TEST_RESYNC -and $pages -contains 'Usage') {
+        $before = $script:Usage.LastScanAttempt
+        Start-WbUsageManualSync
+        $deadline = [datetime]::Now.AddSeconds(12)
+        while ((-not $script:Usage.LastScanAttempt -or ($before -and $script:Usage.LastScanAttempt -le $before) -or $script:Usage.Active -or $script:Usage.Jobs.Count -gt 0) -and [datetime]::Now -lt $deadline) { Pump-Ui }
+        if ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0 -or $script:Usage.LastSyncStatus -notlike '扫描完成*') { throw ('模拟刷新未成功：' + $script:Usage.StatusText) }
+    }
+    if ($env:WB_USAGE_TEST_CALIBRATION -and $pages -contains 'Usage') { Invoke-WbUsageCalibrationTest }
+    if (($env:WB_USAGE_TEST_RESYNC -or $env:WB_USAGE_TEST_CALIBRATION) -and $pages -contains 'Usage') {
+        $usageTestResult = @{
+            LastScanStatus = [string]$script:Usage.LastSyncStatus
+            LastRowsImported = [int]$script:Usage.LastRowsImported
+            LastScanSuccessUtc = $(if ($script:Usage.LastScanSuccess) { $script:Usage.LastScanSuccess.ToUniversalTime().ToString('o') } else { $null })
+            TimerEnabled = [bool]$script:Usage.Timer.IsEnabled
+            ActiveJob = [bool]$script:Usage.Active
+            QueuedJobs = [int]$script:Usage.Jobs.Count
+        }
+        [IO.File]::WriteAllText((Join-Path $ScreenshotDir 'usage-test-result.json'), (ConvertTo-Json -InputObject $usageTestResult -Depth 3), (New-Object Text.UTF8Encoding($false)))
     }
     [System.IO.File]::WriteAllText((Join-Path $ScreenshotDir 'capture-manifest.json'), (ConvertTo-Json -InputObject @{ CapturedAt = [datetimeoffset]::Now.ToString('o'); Items = $manifest } -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
 }

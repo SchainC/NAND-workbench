@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"主会话","timestamp":"2026-06-01T12:00:00+02:00","message":{"id":"utf8-id","model":"claude-raw-test-model","stop_reason":"end_turn","usage":{"input_tokens":11,"output_tokens":4,"cache_creation_input_tokens":5,"cache_read_input_tokens":2}}}

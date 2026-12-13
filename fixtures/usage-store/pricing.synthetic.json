@@ -1,0 +1,12 @@
+{
+  "source": "Synthetic fixture for regression tests only; not an official price list.",
+  "models": {
+    "fixture-model": {
+      "input": "2",
+      "output": "10",
+      "cacheWrite": "2.5",
+      "cacheRead": "0.2",
+      "cacheWrite1h": "5"
+    }
+  }
+}
