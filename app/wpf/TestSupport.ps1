@@ -691,6 +691,68 @@ function Invoke-WbUsageCalibrationTest {
     }
 }
 
+function Get-WbUsageTestContrastRatio($ForegroundBrush, $BackgroundBrush) {
+    $getLuminance = {
+        param($brush)
+        if ($null -eq $brush -or $brush -isnot [System.Windows.Media.SolidColorBrush]) { throw 'Usage dialog contrast probe expected solid theme brushes.' }
+        $c = $brush.Color
+        $red = [double]$c.R / 255.0; $green = [double]$c.G / 255.0; $blue = [double]$c.B / 255.0
+        $r = if ($red -le 0.04045) { $red / 12.92 } else { [Math]::Pow(($red + 0.055) / 1.055, 2.4) }
+        $g = if ($green -le 0.04045) { $green / 12.92 } else { [Math]::Pow(($green + 0.055) / 1.055, 2.4) }
+        $b = if ($blue -le 0.04045) { $blue / 12.92 } else { [Math]::Pow(($blue + 0.055) / 1.055, 2.4) }
+        return (0.2126 * [double]$r) + (0.7152 * [double]$g) + (0.0722 * [double]$b)
+    }.GetNewClosure()
+    $a = & $getLuminance $ForegroundBrush
+    $b = & $getLuminance $BackgroundBrush
+    $bright = [Math]::Max($a,$b); $dark = [Math]::Min($a,$b)
+    return ($bright + 0.05) / ($dark + 0.05)
+}
+
+function Invoke-WbUsageDialogThemeTest {
+    Apply-Theme 'Dark'
+    $script:UsageDialogContrastResults = @()
+    foreach ($dialogSpec in @(
+        @{ Title = 'AI 用量设置'; Open = { Show-WbUsageSettings }; Controls = @(@('RefreshOnVisible','window'),@('RootPath','control'),@('Save','control'),@('Cancel','control')) },
+        @{ Title = 'TRAE 用量校准'; Open = { Show-WbUsageCalibration }; Controls = @(@('Unit','control'),@('Total','control'),@('Used','control'),@('Save','control'),@('Cancel','control')) }
+    )) {
+        $probe = [pscustomobject]@{ Found = $false; Error = ''; Ratios = @() }
+        $probeTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $probeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+        $probeTimer.Add_Tick({
+            $dialog = $null
+            foreach ($candidate in [System.Windows.Application]::Current.Windows) { if ($candidate.Title -eq $dialogSpec.Title) { $dialog = $candidate; break } }
+            if (-not $dialog) { return }
+            $probeTimer.Stop()
+            $probe.Found = $true
+            try {
+                foreach ($entry in $dialogSpec.Controls) {
+                    $control = $dialog.FindName($entry[0])
+                    $background = if ($entry[1] -eq 'window') { $dialog.Background } elseif ($null -eq $control.Background -or $control.Background -is [System.Windows.Media.SolidColorBrush] -and $control.Background.Color.A -eq 0) { $dialog.Background } else { $control.Background }
+                    $ratio = Get-WbUsageTestContrastRatio $control.Foreground $background
+                    $probe.Ratios += [pscustomobject]@{ Name = $entry[0]; Ratio = $ratio }
+                    if ($ratio -lt 4.5) { throw ("$($entry[0]) text contrast $([Math]::Round($ratio,2)):1 is below 4.5:1 (fg=$($control.Foreground.Color), bg=$($background.Color)).") }
+                }
+            } catch { $probe.Error = $_.Exception.Message }
+            $dialog.DialogResult = $false
+        }.GetNewClosure())
+        $probeTimer.Start()
+        try { & $dialogSpec.Open } finally { $probeTimer.Stop(); $probeTimer = $null }
+        if (-not $probe.Found) { throw ("Dark dialog did not appear for contrast probe: " + $dialogSpec.Title) }
+        if ($probe.Error) { throw ("Dark dialog contrast failed: " + $dialogSpec.Title + ' ' + $probe.Error) }
+        $script:UsageDialogContrastResults += @($probe.Ratios)
+    }
+}
+
+function Test-WbUsageManualDecimalValidation {
+    foreach ($invalid in @('NaN','Infinity','-Infinity','1e9999')) {
+        [decimal]$value = 0
+        if (TryParse-WbUsageManualDecimal $invalid ([ref]$value)) { throw ("Non-finite or out-of-range amount was accepted: " + $invalid) }
+    }
+    [decimal]$valid = 0
+    if (-not (TryParse-WbUsageManualDecimal '0.4' ([ref]$valid)) -or $valid -ne [decimal]0.4) { throw 'Invariant decimal amount 0.4 failed to parse.' }
+    $script:UsageDecimalValidationPassed = $true
+}
+
 function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
@@ -748,6 +810,10 @@ function Capture-Screens {
         if ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0 -or $script:Usage.LastSyncStatus -notlike '扫描完成*') { throw ('模拟刷新未成功：' + $script:Usage.StatusText) }
     }
     if ($env:WB_USAGE_TEST_CALIBRATION -and $pages -contains 'Usage') { Invoke-WbUsageCalibrationTest }
+    if ($env:WB_USAGE_TEST_MODAL_THEME -and $pages -contains 'Usage') {
+        Invoke-WbUsageDialogThemeTest
+        Test-WbUsageManualDecimalValidation
+    }
     if (($env:WB_USAGE_TEST_RESYNC -or $env:WB_USAGE_TEST_CALIBRATION) -and $pages -contains 'Usage') {
         $usageTestResult = @{
             LastScanStatus = [string]$script:Usage.LastSyncStatus
@@ -756,6 +822,9 @@ function Capture-Screens {
             TimerEnabled = [bool]$script:Usage.Timer.IsEnabled
             ActiveJob = [bool]$script:Usage.Active
             QueuedJobs = [int]$script:Usage.Jobs.Count
+            DialogThemeTest = [bool]$env:WB_USAGE_TEST_MODAL_THEME
+            DialogContrastRatios = @($script:UsageDialogContrastResults | ForEach-Object { @{ Name = $_.Name; Ratio = [Math]::Round($_.Ratio,2) } })
+            ManualDecimalValidation = [bool]$script:UsageDecimalValidationPassed
         }
         [IO.File]::WriteAllText((Join-Path $ScreenshotDir 'usage-test-result.json'), (ConvertTo-Json -InputObject $usageTestResult -Depth 3), (New-Object Text.UTF8Encoding($false)))
     }

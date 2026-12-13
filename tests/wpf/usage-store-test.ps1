@@ -103,6 +103,34 @@ try {
         Assert-Equal $canonicalView.Rows[0].Model 'b' "${order}: same class winner uses strict greater OutputTokens, not token sum"
         Assert-Equal $canonicalView.Rows[0].CacheHitRate $null "${order}: knownness follows winning counters"
     }
+    $enrichDb=Join-Path $temp 'cache-enrich.sqlite'
+    $incomplete=[pscustomobject]@{Id='enrich';SessionId='original-session';TimestampUtc='2026-12-13T07:00:00Z';Model='fixture-model';InputTokens=11;OutputTokens=7;CacheWriteTokens=4;CacheReadTokens=6;CacheWrite1hTokens=$null;StopReason='end_turn';CacheBreakdownKnown=$false;IsFinal=$true}
+    $complete=[pscustomobject]@{Id='enrich';SessionId='replacement-session';TimestampUtc='2026-12-13T09:00:00Z';Model='changed-model';InputTokens=99;OutputTokens=7;CacheWriteTokens=4;CacheReadTokens=6;CacheWrite1hTokens=2;StopReason=$null;CacheBreakdownKnown=$true;IsFinal=$true}
+    Save-WbUsageClaudeScan -DbPath $enrichDb -Rows @($incomplete) -Cursors @{}
+    Save-WbUsageClaudeScan -DbPath $enrichDb -Rows @($complete) -Cursors @{}
+    $enriched=Get-WbUsageView -DbPath $enrichDb -Range today -Now $now -PricingPath $fixturePricing
+    Assert-Equal $enriched.Rows[0].InputTokens 11 'cache enrichment does not replace winner input tokens'
+    Assert-Equal $enriched.Rows[0].Model 'fixture-model' 'cache enrichment does not replace winner model'
+    Assert-Equal $enriched.Rows[0].TimestampUtc '2026-12-13T07:00:00.0000000Z' 'cache enrichment does not replace winner timing'
+    Assert-True ($null -ne $enriched.Rows[0].CacheHitRate) 'matching aggregate cache counters enrich knownness'
+    $enrichedStored=@(Invoke-WbUsageQuery $enrichDb 'SELECT cache_breakdown_known,cache_write_tokens,cache_read_tokens,cache_write_1h_tokens FROM usage_events WHERE id=?' @('enrich'))[0]
+    Assert-Equal $enrichedStored['cache_write_1h_tokens'] 2 'exact new TTL fact fills missing TTL'
+
+    $knownDb=Join-Path $temp 'known-protect.sqlite'; $knownInitial=[pscustomobject]@{Id='known';SessionId='winner';TimestampUtc='2026-12-13T07:00:00Z';Model='fixture-model';InputTokens=5;OutputTokens=7;CacheWriteTokens=4;CacheReadTokens=6;CacheWrite1hTokens=1;StopReason='end_turn';CacheBreakdownKnown=$true;IsFinal=$true}
+    $unknownConflict=[pscustomobject]@{Id='known';SessionId='loser';TimestampUtc='2026-12-13T09:00:00Z';Model='conflicting';InputTokens=50;OutputTokens=7;CacheWriteTokens=40;CacheReadTokens=60;CacheWrite1hTokens=$null;StopReason=$null;CacheBreakdownKnown=$false;IsFinal=$true}
+    Save-WbUsageClaudeScan -DbPath $knownDb -Rows @($knownInitial) -Cursors @{}; Save-WbUsageClaudeScan -DbPath $knownDb -Rows @($unknownConflict) -Cursors @{}
+    $knownStored=@(Invoke-WbUsageQuery $knownDb 'SELECT model,input_tokens,cache_write_tokens,cache_read_tokens,cache_write_1h_tokens,cache_breakdown_known FROM usage_events WHERE id=?' @('known'))[0]
+    Assert-Equal $knownStored['model'] 'fixture-model' 'unknown/conflicting equal-rank cache row cannot replace known winner'
+    Assert-Equal $knownStored['cache_write_tokens'] 4 'known cache counters survive conflict'
+    Assert-Equal $knownStored['cache_write_1h_tokens'] 1 'known TTL survives unknown conflict'
+    Assert-Equal $knownStored['cache_breakdown_known'] 1 'known flag is never downgraded'
+
+    $conflictDb=Join-Path $temp 'cache-conflict.sqlite'; Save-WbUsageClaudeScan -DbPath $conflictDb -Rows @($incomplete) -Cursors @{}
+    $mismatched=[pscustomobject]@{Id='enrich';SessionId='mismatch';TimestampUtc='2026-12-13T09:00:00Z';Model='other';InputTokens=11;OutputTokens=7;CacheWriteTokens=5;CacheReadTokens=6;CacheWrite1hTokens=2;StopReason=$null;CacheBreakdownKnown=$true;IsFinal=$true}
+    Save-WbUsageClaudeScan -DbPath $conflictDb -Rows @($mismatched) -Cursors @{}
+    $conflictStored=@(Invoke-WbUsageQuery $conflictDb 'SELECT cache_write_tokens,cache_read_tokens,cache_write_1h_tokens,cache_breakdown_known FROM usage_events WHERE id=?' @('enrich'))[0]
+    Assert-Equal $conflictStored['cache_breakdown_known'] 0 'different cache counters do not enrich unknown facts'
+    Assert-Equal $conflictStored['cache_write_tokens'] 4 'different cache counters do not replace row winner'
     $badNumeric=[pscustomobject]@{Id='bad';SessionId='s';TimestampUtc='2026-12-13T08:00:00Z';Model='m';InputTokens=1.5;OutputTokens=1;CacheWriteTokens=0;CacheReadTokens=0}
     $rejected=$false; try { Save-WbUsageClaudeScan -DbPath $db -Rows @($badNumeric) -Cursors @{} } catch { $rejected=$true }
     Assert-True $rejected 'store rejects fractional token counts with the same strict numeric contract'

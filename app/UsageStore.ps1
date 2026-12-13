@@ -63,6 +63,7 @@ function Save-WbUsageClaudeScan {
     $full = [IO.Path]::GetFullPath($DbPath); $sqlList = New-Object 'System.Collections.Generic.List[string]'; $argList = New-Object 'System.Collections.Generic.List[object[]]'
     $update = 'UPDATE usage_events SET session_id=?,timestamp_utc=?,model=?,input_tokens=?,output_tokens=?,cache_write_tokens=?,cache_read_tokens=?,cache_write_1h_tokens=?,stop_reason=COALESCE(?,stop_reason),cache_breakdown_known=?,is_final=? WHERE id=? AND (? > is_final OR (? = is_final AND ? > output_tokens))'
     $insert = 'INSERT OR IGNORE INTO usage_events(id,session_id,timestamp_utc,model,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,cache_write_1h_tokens,stop_reason,cache_breakdown_known,is_final) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'
+    $enrich = 'UPDATE usage_events SET cache_breakdown_known=1,cache_write_1h_tokens=COALESCE(cache_write_1h_tokens,?) WHERE id=? AND is_final=? AND output_tokens=? AND cache_breakdown_known=0 AND ?=1 AND cache_write_tokens=? AND cache_read_tokens=? AND (? IS NULL OR cache_write_1h_tokens IS NULL OR cache_write_1h_tokens=?)'
     foreach ($row in $Rows) {
         $id = [string](Get-WbUsageValue $row 'Id'); if ([string]::IsNullOrWhiteSpace($id)) { throw 'Each usage row requires Id.' }
         $ts = ConvertTo-WbUsageUtc (Get-WbUsageValue $row 'TimestampUtc')
@@ -74,6 +75,7 @@ function Save-WbUsageClaudeScan {
         $session=[string](Get-WbUsageValue $row 'SessionId' ''); $model=[string](Get-WbUsageValue $row 'Model' 'unknown'); $known=[bool](Get-WbUsageValue $row 'CacheBreakdownKnown' $false) -and ($null -ne $cacheWriteRaw) -and ($null -ne $cacheReadRaw); $final=[bool](Get-WbUsageValue $row 'IsFinal' $false)
         $sqlList.Add($update); [object[]]$updateArgs = @($session,$ts,$model,$nums[0],$nums[1],$nums[2],$nums[3],$cache1,$reason,[int]$known,[int]$final,$id,[int]$final,[int]$final,$outputTokens); [void]$argList.Add($updateArgs)
         $sqlList.Add($insert); [object[]]$insertArgs = @($id,$session,$ts,$model,$nums[0],$nums[1],$nums[2],$nums[3],$cache1,$reason,[int]$known,[int]$final); [void]$argList.Add($insertArgs)
+        $sqlList.Add($enrich); [object[]]$enrichArgs = @($cache1,$id,[int]$final,$outputTokens,[int]$known,$nums[2],$nums[3],$cache1,$cache1); [void]$argList.Add($enrichArgs)
     }
     foreach ($key in $Cursors.Keys) { $json = ConvertTo-Json -InputObject $Cursors[$key] -Depth 50 -Compress; $sqlList.Add('INSERT OR REPLACE INTO usage_cursors(path,cursor_json) VALUES(?,?)'); [object[]]$cursorArgs = @([IO.Path]::GetFullPath([string]$key),$json); [void]$argList.Add($cursorArgs) }
     if ($sqlList.Count -eq 0) { return }

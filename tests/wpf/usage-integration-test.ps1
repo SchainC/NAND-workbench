@@ -17,7 +17,7 @@ $fixture = [ordered]@{
 }
 [IO.File]::WriteAllText($fixturePath, (ConvertTo-Json -InputObject $fixture -Compress -Depth 8) + "`n", (New-Object Text.UTF8Encoding($false)))
 [void][IO.Directory]::CreateDirectory($state)
-$names = @('PERSONAL_WORKBENCH_STATE_DIR','CLAUDE_CONFIG_DIR','WB_DISABLE_TRAY','WB_SMOKE','WB_WPF_DIAG','WB_TODO_TEST','WB_PROP1_TEST','WB_NAND_MULTI_TEST','WB_USAGE_TEST_RESYNC','WB_USAGE_TEST_CALIBRATION')
+$names = @('PERSONAL_WORKBENCH_STATE_DIR','CLAUDE_CONFIG_DIR','WB_DISABLE_TRAY','WB_SMOKE','WB_WPF_DIAG','WB_TODO_TEST','WB_PROP1_TEST','WB_NAND_MULTI_TEST','WB_USAGE_TEST_RESYNC','WB_USAGE_TEST_CALIBRATION','WB_USAGE_TEST_MODAL_THEME')
 $prior = @{}
 foreach ($name in $names) { $prior[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
@@ -31,6 +31,7 @@ try {
     $env:WB_NAND_MULTI_TEST = $null
     $env:WB_USAGE_TEST_RESYNC = '1'
     $env:WB_USAGE_TEST_CALIBRATION = '1'
+    $env:WB_USAGE_TEST_MODAL_THEME = '1'
 
     $app = Join-Path $repoPath 'app\WorkbenchWpf.ps1'
     $output = & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $app `
@@ -48,6 +49,10 @@ try {
     }
     if ($usageTest.TimerEnabled -or $usageTest.ActiveJob -or $usageTest.QueuedJobs -ne 0) {
         throw "Usage dispatcher was not idle after work completed: timer=$($usageTest.TimerEnabled), active=$($usageTest.ActiveJob), queued=$($usageTest.QueuedJobs)."
+    }
+    if (-not $usageTest.DialogThemeTest) { throw 'Dark settings/calibration modal contrast fixture did not run.' }
+    if (-not $usageTest.ManualDecimalValidation -or @($usageTest.DialogContrastRatios).Count -lt 9 -or @($usageTest.DialogContrastRatios | Where-Object { $_.Ratio -lt 4.5 }).Count -gt 0) {
+        throw 'Dark modal contrast or invariant decimal validation did not meet its assertions.'
     }
     $manifestPath = Join-Path $shots 'capture-manifest.json'
     $manifest = [IO.File]::ReadAllText($manifestPath,[Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -68,7 +73,7 @@ try {
     if ($snapshot.Source -ne 'manual' -or $snapshot.Unit -ne 'fixture units' -or [double]$snapshot.Total -ne 25 -or [double]$snapshot.Used -ne 7) {
         throw 'Calibration dialog did not write the expected manual quota snapshot to the isolated DB.'
     }
-    Write-Output 'Integrated WPF usage checks passed: first-visit import, no-delta refresh, calibration handler, isolated DB, both themes, two widths, overview/settings/DPPM routing.'
+    Write-Output 'Integrated WPF usage checks passed: first-visit import, no-delta refresh, calibration persistence/validation, dark modal contrast, isolated DB, both themes, two widths, overview/settings/DPPM routing.'
     Write-Output "Evidence: $run"
 } finally {
     foreach ($name in $prior.Keys) { [Environment]::SetEnvironmentVariable($name,$prior[$name]) }

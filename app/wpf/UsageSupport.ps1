@@ -65,11 +65,20 @@ function script:Get-WbUsageValue($Object, [string]$Name) {
     return $null
 }
 
+function script:TryParse-WbUsageManualDecimal([string]$Text, [ref]$Value) {
+    return [decimal]::TryParse($Text, [Globalization.NumberStyles]::Number, [Globalization.CultureInfo]::InvariantCulture, $Value)
+}
+
 function script:Set-WbUsageDialogTheme($Window) {
-    foreach ($key in @('Brush.Canvas','Brush.Surface','Brush.Text','Brush.TextMuted','Brush.Border','Brush.Accent')) {
-        if ($script:Window.Resources.Contains($key)) { $Window.Resources[$key] = $script:Window.Resources[$key] }
+    $theme = $script:Window.Resources['Theme.' + $script:Theme]
+    if ($null -eq $theme) { throw ('找不到当前窗口主题资源：' + [string]$script:Theme) }
+    foreach ($key in @($theme.Keys)) {
+        if ([string]$key -like 'Brush.*') { $Window.Resources[$key] = $theme[$key] }
     }
-    $Window.Background = $Window.Resources['Brush.Canvas']
+    foreach ($key in @('Button.Base','Button.Primary','TextBox.Base','CheckBox.Base')) {
+        $Window.Resources[$key] = $script:Window.FindResource($key)
+    }
+    $Window.Background = $theme['Brush.Canvas']
     $Window.Foreground = $Window.Resources['Brush.Text']
 }
 
@@ -296,6 +305,11 @@ function script:Show-WbUsageSettings {
     $win = [System.Windows.Markup.XamlReader]::Parse($xaml)
     $win.Owner = $script:Window
     Set-WbUsageDialogTheme $win
+    $win.FindName('RootPath').Style = $win.Resources['TextBox.Base']
+    $win.FindName('RefreshOnVisible').Style = $win.Resources['CheckBox.Base']
+    $win.FindName('RefreshOnVisible').SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Brush.Text')
+    $win.FindName('Cancel').Style = $win.Resources['Button.Base']
+    $win.FindName('Save').Style = $win.Resources['Button.Primary']
     $win.FindName('RootPath').Text = $rootValue
     $win.FindName('RefreshOnVisible').IsChecked = $refreshValue
     $win.FindName('Cancel').Add_Click({ $win.DialogResult = $false }.GetNewClosure())
@@ -326,6 +340,9 @@ function script:Show-WbUsageCalibration {
     $win = [System.Windows.Markup.XamlReader]::Parse($xaml)
     $win.Owner = $script:Window
     Set-WbUsageDialogTheme $win
+    foreach ($name in @('Unit','Total','Used','PeriodStart','PeriodEnd','ResetText')) { $win.FindName($name).Style = $win.Resources['TextBox.Base'] }
+    $win.FindName('Cancel').Style = $win.Resources['Button.Base']
+    $win.FindName('Save').Style = $win.Resources['Button.Primary']
     if ($script:Usage.Quota) {
         foreach ($name in @('Unit','Total','Used','PeriodStart','PeriodEnd','ResetText')) {
             $value = Get-WbUsageValue $script:Usage.Quota $name
@@ -335,9 +352,9 @@ function script:Show-WbUsageCalibration {
     $win.FindName('Cancel').Add_Click({ $win.DialogResult = $false }.GetNewClosure())
     $win.FindName('Save').Add_Click({
         $unit = $win.FindName('Unit').Text.Trim()
-        $total = 0.0; $used = 0.0
-        $validTotal = [double]::TryParse($win.FindName('Total').Text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$total)
-        $validUsed = [double]::TryParse($win.FindName('Used').Text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$used)
+        [decimal]$total = 0; [decimal]$used = 0
+        $validTotal = TryParse-WbUsageManualDecimal $win.FindName('Total').Text ([ref]$total)
+        $validUsed = TryParse-WbUsageManualDecimal $win.FindName('Used').Text ([ref]$used)
         if (-not $unit -or -not $validTotal -or -not $validUsed -or $total -lt 0 -or $used -lt 0 -or $used -gt $total) {
             [void][System.Windows.MessageBox]::Show($win, '请填写有效单位，且总量、已用均为非负数，已用不得超过总量。', 'TRAE 用量校准', 'OK', 'Warning'); return
         }

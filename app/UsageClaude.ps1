@@ -174,10 +174,10 @@ function Invoke-WbUsageClaudeScan {
             $oldSize = Get-WbClaudeProperty $nextCursors[$path] 'Size'
             $oldMtime = Get-WbClaudeProperty $nextCursors[$path] 'MtimeUtcTicks'
             $oldFingerprint = Get-WbClaudeProperty $nextCursors[$path] 'Boundary'
-            # Cursor contract 2 replays existing files once: canonical message selection changed
-            # from total-token ranking to finality then output-token ranking.
+            # Contract 3 replays v1/v2 cursors once: equal-rank cache fact enrichment must reach
+            # the store even when prior v2 replay already advanced the byte offset.
             $canonicalVersion = Get-WbClaudeProperty $nextCursors[$path] 'CanonicalVersion'
-            $rewritten = ($null -eq $canonicalVersion -or [int]$canonicalVersion -lt 2 -or $offset -lt 0 -or $offset -gt $snapshotSize)
+            $rewritten = ($null -eq $canonicalVersion -or [int]$canonicalVersion -lt 3 -or $offset -lt 0 -or $offset -gt $snapshotSize)
             if (-not $rewritten -and $offset -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$oldFingerprint)) {
                 $boundary = Get-WbClaudeBoundary $stream $offset
                 if ($boundary -cne [string]$oldFingerprint) { $rewritten = $true }
@@ -218,7 +218,7 @@ function Invoke-WbUsageClaudeScan {
             }
             $committed = $offset + $complete
             $boundaryAfter = Get-WbClaudeBoundary $stream $committed
-            $nextCursors[$path] = [pscustomobject]@{ CanonicalVersion=2; Offset=$committed; Size=$snapshotSize; MtimeUtcTicks=$mtime; Boundary=$boundaryAfter; UpdatedUtcTicks=[DateTime]::UtcNow.Ticks }
+            $nextCursors[$path] = [pscustomobject]@{ CanonicalVersion=3; Offset=$committed; Size=$snapshotSize; MtimeUtcTicks=$mtime; Boundary=$boundaryAfter; UpdatedUtcTicks=[DateTime]::UtcNow.Ticks }
         } catch {
             [void]$warnings.Add('A Claude JSONL file could not be read; its previous cursor was retained.')
         } finally {

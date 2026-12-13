@@ -54,7 +54,7 @@ function Initialize-WbUsagePresentation {
         Range = 'today'; App = 'all'; Model = $null; Search = ''; Page = 1; PageSize = 50
         TableTab = 'rows'; Data = $null; Quota = $null; StatusText = '待查询'; Busy = $false
         Rendering = $false; ColumnsOpen = $false; ChartCollapsed = $false
-        ColumnVisibility = @{ rows = @{}; models = @{} }; QueryCorrectionPending = $false; QueryCommand = $null
+        ColumnVisibility = @{ rows = @{}; models = @{} }; ColumnVisibilityTab = 'rows'; QueryCorrectionPending = $false; QueryCommand = $null
         LastDetail = $null
     }
     $script:WbUsagePresentationActiveView = $view
@@ -331,13 +331,15 @@ function Set-WbUsageGrid {
     param([object]$View, [object]$Data)
     $root = $View.Root; $grid = $root.FindName('UsageGrid')
     $tabMode = [string]$View.TableTab
-    $visibility = $View.ColumnVisibility[$tabMode]
-    if ($null -eq $visibility) { $visibility = @{}; $View.ColumnVisibility[$tabMode] = $visibility }
+    $previousVisibility = $View.ColumnVisibility[[string]$View.ColumnVisibilityTab]
+    if ($null -eq $previousVisibility) { $previousVisibility = @{}; $View.ColumnVisibility[[string]$View.ColumnVisibilityTab] = $previousVisibility }
     foreach ($existing in $grid.Columns) {
         $key = [string]$existing.SortMemberPath
         if (-not $key -and $existing.Binding -and $existing.Binding.Path) { $key = [string]$existing.Binding.Path.Path }
-        if ($key) { $visibility[$key] = ($existing.Visibility -ne [System.Windows.Visibility]::Collapsed) }
+        if ($key) { $previousVisibility[$key] = ($existing.Visibility -ne [System.Windows.Visibility]::Collapsed) }
     }
+    $visibility = $View.ColumnVisibility[$tabMode]
+    if ($null -eq $visibility) { $visibility = @{}; $View.ColumnVisibility[$tabMode] = $visibility }
     $grid.Columns.Clear()
     $columns = if ($View.TableTab -eq 'models') {
         @(@('Model','模型', '*'), @('CostText','成本 USD',90), @('RequestText','请求数',72), @('TotalTokensText','Token 总量',92), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
@@ -360,6 +362,7 @@ function Set-WbUsageGrid {
         $check.Add_Unchecked({ $columnRef.Visibility = [System.Windows.Visibility]::Collapsed; $visibilityRef[$columnKeyRef] = $false }.GetNewClosure())
         [void]$optionPanel.Children.Add($check)
     }
+    $View.ColumnVisibilityTab = $tabMode
     $sourceName = if ($View.TableTab -eq 'models') { 'Models' } else { 'Rows' }
     $source = @(Get-WbUsageField $Data $sourceName)
     $formatted = foreach ($row in $source) {

@@ -101,7 +101,7 @@
           <TextBlock x:Name="UsagePageNumber" Grid.Column="3" Text="1" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="6,0"/>
           <Button x:Name="UsagePageNext" Grid.Column="4" Content="›" Style="{StaticResource Button.Ghost}" Height="24" Width="28"/>
         </Grid>
-        <Border x:Name="UsageColumnMenu" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,32,8,0" Style="{StaticResource Card}" Padding="8" Panel.ZIndex="3" Visibility="Collapsed">
+        <Border x:Name="UsageColumnMenu" Grid.Row="0" Grid.RowSpan="3" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,32,8,0" Style="{StaticResource Card}" Padding="8" Panel.ZIndex="3" Visibility="Collapsed">
           <StackPanel x:Name="UsageColumnOptions"/>
         </Border>
         <Border x:Name="UsageDetailDrawer" Grid.RowSpan="3" HorizontalAlignment="Right" Width="350" Style="{StaticResource Card}" Margin="0,0,0,0" Visibility="Collapsed" Panel.ZIndex="4">

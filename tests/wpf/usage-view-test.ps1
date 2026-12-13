@@ -141,12 +141,25 @@ try {
     $chartBar = $root.FindName('UsageChart').Children[0].Children[0].Children[0]
     Assert-Usage ($chartBar.ActualHeight -gt 0) '趋势柱视觉元素没有有效尺寸'
     Invoke-UsageClick $root.FindName('UsageColumnsButton')
+    $columnMenu = $root.FindName('UsageColumnMenu')
+    $columnOptions = @($root.FindName('UsageColumnOptions').Children)
+    $window.UpdateLayout()
+    Assert-Usage ($columnMenu.Visibility -eq [System.Windows.Visibility]::Visible -and $columnMenu.ActualHeight -gt 150) '1020 窗口下列显示菜单没有展开完整高度'
+    $menuParent = [System.Windows.FrameworkElement]$columnMenu.Parent
+    $menuBounds = $columnMenu.TransformToAncestor($menuParent).TransformBounds((New-Object System.Windows.Rect(0,0,$columnMenu.ActualWidth,$columnMenu.ActualHeight)))
+    Assert-Usage ($menuBounds.Top -ge 0 -and $menuBounds.Bottom -le $menuParent.ActualHeight -and $menuBounds.Left -ge 0 -and $menuBounds.Right -le $menuParent.ActualWidth) '列显示菜单仍被表格卡片裁切'
+    Assert-Usage ($columnOptions.Count -eq 8 -and -not ($columnOptions | Where-Object { -not $_.IsVisible -or -not $_.IsHitTestVisible })) '1020 窗口下存在无法触达的列选项'
+    foreach ($option in $columnOptions) {
+        $optionBounds = $option.TransformToAncestor($columnMenu).TransformBounds((New-Object System.Windows.Rect(0,0,$option.ActualWidth,$option.ActualHeight)))
+        Assert-Usage ($optionBounds.Top -ge 0 -and $optionBounds.Bottom -le $columnMenu.ActualHeight -and $optionBounds.Left -ge 0 -and $optionBounds.Right -le $columnMenu.ActualWidth) ('列选项超出菜单可视范围：' + $option.Content)
+    }
     $outputColumnOption = @($root.FindName('UsageColumnOptions').Children | Where-Object { $_.Content -eq '输出' })[0]
     Invoke-UsageDispatcher $window { $outputColumnOption.IsChecked = $false }
     Assert-Usage ($root.FindName('UsageGrid').Columns[4].Visibility -eq [System.Windows.Visibility]::Collapsed) '列显示关闭未隐藏对应列'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture refresh'
     $outputColumnOption = @($root.FindName('UsageColumnOptions').Children | Where-Object { $_.Content -eq '输出' })[0]
     Assert-Usage (-not $outputColumnOption.IsChecked -and $root.FindName('UsageGrid').Columns[4].Visibility -eq [System.Windows.Visibility]::Collapsed) '刷新后未保留列显示选择'
+    Invoke-UsageClick $root.FindName('UsageColumnsButton')
 
     $root.FindName('UsageRange').SelectedIndex = 1
     Assert-Usage ($script:queryCalls.Count -eq 1 -and $script:queryCalls[0].Range -eq '7d') '日期筛选没有发送正确查询'
@@ -163,11 +176,20 @@ try {
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
     Assert-Usage ($root.FindName('UsageGrid').Columns[0].Header -eq '模型' -and $root.FindName('UsageGrid').Items.Count -eq 1) '模型汇总表未切换到模型行'
     Assert-Usage ($root.FindName('UsagePager').Visibility -eq [System.Windows.Visibility]::Collapsed -and $root.FindName('UsagePageText').Text -eq '1 个模型' -and -not $root.FindName('UsagePageNext').IsEnabled) '模型汇总应使用模型数且隐藏分页器'
+    Invoke-UsageClick $root.FindName('UsageColumnsButton')
+    $modelInputOption = @($root.FindName('UsageColumnOptions').Children | Where-Object { $_.Content -eq '输入' })[0]
+    Invoke-UsageDispatcher $window { $modelInputOption.IsChecked = $false }
+    Assert-Usage ($root.FindName('UsageGrid').Columns[4].Visibility -eq [System.Windows.Visibility]::Collapsed) '模型汇总列显隐没有生效'
     Invoke-UsageDispatcher $window { $root.FindName('UsageTabRows').IsChecked = $true }
     Assert-Usage ($view.TableTab -eq 'rows' -and $root.FindName('UsageSearch').IsEnabled -and $script:queryCalls.Count -eq 6 -and $script:queryCalls[5].Search -eq 'req-1') '返回请求明细时应恢复搜索并保留明细搜索词'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
     Assert-Usage ($root.FindName('UsageGrid').Columns[4].Visibility -eq [System.Windows.Visibility]::Collapsed) '模型汇总往返覆盖了明细列显隐选择'
     Invoke-UsageDispatcher $window { $root.FindName('UsageTabModels').IsChecked = $true }
+    Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
+    Assert-Usage ($root.FindName('UsageGrid').Columns[4].Visibility -eq [System.Windows.Visibility]::Collapsed) '返回模型汇总后未恢复其独立列显隐选择'
+    Invoke-UsageClick $root.FindName('UsageColumnsButton')
+    $menuCheck = @($root.FindName('UsageColumnOptions').Children | Select-Object -First 1)[0]
+    Assert-Usage ($menuCheck.Foreground.Color -eq $window.Resources['Brush.Text'].Color) '列菜单生成控件未使用当前动态主题文字色'
     Assert-Usage ($view.TableTab -eq 'models' -and -not $root.FindName('UsageSearch').IsEnabled -and $script:queryCalls.Count -eq 7 -and $script:queryCalls[6].Search -eq '') '再次打开模型汇总时搜索应禁用且不传搜索词'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
 
@@ -220,6 +242,10 @@ try {
     $window.Width = 1020; $window.Height = 740; $window.UpdateLayout()
     Save-UsageShot $window (Join-Path $run 'usage-light-1020.png')
     foreach ($key in $dark.Keys) { $window.Resources[$key] = $dark[$key] }
+    $window.UpdateLayout()
+    $activeMenuCheck = @($root.FindName('UsageColumnOptions').Children | Select-Object -First 1)[0]
+    Assert-Usage ($activeMenuCheck.Foreground.Color -eq $dark['Brush.Text'].Color) '列菜单生成控件没有响应深色主题资源'
+    $root.FindName('UsageColumnsButton').RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
     $window.Width = 1320; $window.Height = 820; $window.UpdateLayout()
     Save-UsageShot $window (Join-Path $run 'usage-dark-1320.png')
     $window.Width = 900; $window.Height = 680; $window.UpdateLayout()

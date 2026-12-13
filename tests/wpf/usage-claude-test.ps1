@@ -126,7 +126,17 @@ try {
     foreach ($cursorPath in $zeroCacheScan.Cursors.Keys) { $legacy=$zeroCacheScan.Cursors[$cursorPath]; $legacyCursors[$cursorPath]=[pscustomobject]@{Offset=$legacy.Offset;Size=$legacy.Size;MtimeUtcTicks=$legacy.MtimeUtcTicks;Boundary=$legacy.Boundary} }
     $migrationScan=Invoke-WbUsageClaudeScan -Root $root -Cursors $legacyCursors
     Assert-That (@($migrationScan.Rows).Count -gt 0) 'Legacy cursor replay emits existing rows once after canonical rule migration.'
-    Assert-That (@($migrationScan.Cursors.Values | Where-Object { $_.CanonicalVersion -ne 2 }).Count -eq 0) 'Replayed cursors are stamped with canonical contract version 2.'
+    Assert-That (@($migrationScan.Cursors.Values | Where-Object { $_.CanonicalVersion -ne 3 }).Count -eq 0) 'Replayed cursors are stamped with canonical contract version 3.'
+    $v1Cursors=@{}
+    foreach($cursorPath in $zeroCacheScan.Cursors.Keys){$cursor=$zeroCacheScan.Cursors[$cursorPath];$v1Cursors[$cursorPath]=[pscustomobject]@{CanonicalVersion=1;Offset=$cursor.Offset;Size=$cursor.Size;MtimeUtcTicks=$cursor.MtimeUtcTicks;Boundary=$cursor.Boundary}}
+    $v1Upgrade=Invoke-WbUsageClaudeScan -Root $root -Cursors $v1Cursors
+    Assert-That (@($v1Upgrade.Rows).Count -gt 0) 'Previously persisted v1 cursors replay on canonical upgrade.'
+    Assert-That (@($v1Upgrade.Cursors.Values | Where-Object { $_.CanonicalVersion -ne 3 }).Count -eq 0) 'v1 cursor upgrade is committed as version 3.'
+    $v2Cursors=@{}
+    foreach($cursorPath in $migrationScan.Cursors.Keys){$cursor=$migrationScan.Cursors[$cursorPath];$v2Cursors[$cursorPath]=[pscustomobject]@{CanonicalVersion=2;Offset=$cursor.Offset;Size=$cursor.Size;MtimeUtcTicks=$cursor.MtimeUtcTicks;Boundary=$cursor.Boundary}}
+    $v2Upgrade=Invoke-WbUsageClaudeScan -Root $root -Cursors $v2Cursors
+    Assert-That (@($v2Upgrade.Rows).Count -gt 0) 'Previously persisted v2 cursors replay again so late equal-rank facts reach storage.'
+    Assert-That (@($v2Upgrade.Cursors.Values | Where-Object { $_.CanonicalVersion -ne 3 }).Count -eq 0) 'v2 cursor upgrade is committed as version 3.'
 
     Write-Output 'usage-claude-test: PASS'
 } finally {
