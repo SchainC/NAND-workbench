@@ -285,35 +285,42 @@ function Run-DppmSmoke {
     $checks.PresetHighlight = $checks.PresetHighlight -and $u.DppmConfidencePreset95.Tag -eq 'Active'
     Invoke-FtClick $u.DppmExample
     $checks.PresetHighlight = $checks.PresetHighlight -and $u.DppmConfidencePreset60.Tag -eq 'Active' -and (Get-DppmActivePresetCount) -eq 1
-    # 双卡布局：宽屏两列，两条指标条等高且底边对齐。
+    # 双卡布局：卡片底边对齐，右侧指标框放在信息提示上方。
     $script:Window.UpdateLayout(); Pump-Ui
     $checks.DualCardLayout = [System.Windows.Controls.Grid]::GetColumnSpan($u.DppmSingleCard) -eq 1 -and
         [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard) -eq 1 -and
         [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard) -eq 0
-    $leftStrip = $u.DppmSingleKpiStrip; $rightStrip = $u.DppmZeroKpiStrip
-    $leftBottom = $leftStrip.TransformToAncestor($script:Window).Transform([System.Windows.Point]::new(0, $leftStrip.ActualHeight)).Y
-    $rightBottom = $rightStrip.TransformToAncestor($script:Window).Transform([System.Windows.Point]::new(0, $rightStrip.ActualHeight)).Y
-    $checks.KpiStripAligned = [math]::Abs($leftStrip.ActualHeight - $rightStrip.ActualHeight) -lt 0.5 -and
-        [math]::Abs($leftBottom - $rightBottom) -lt 0.5
+    $leftBottom = $u.DppmSingleCard.TranslatePoint([System.Windows.Point]::new(0, $u.DppmSingleCard.ActualHeight), $script:Window).Y
+    $rightBottom = $u.DppmZeroCard.TranslatePoint([System.Windows.Point]::new(0, $u.DppmZeroCard.ActualHeight), $script:Window).Y
+    $notice = $u.DppmZeroCard.FindName('DppmSampleNotice')
+    $sampleBounds = Get-ElementRectInRoot $u.DppmZeroKpiStrip $u.DppmZeroCard
+    $noticeBounds = Get-ElementRectInRoot $notice $u.DppmZeroCard
+    $checks.KpiStripAligned = [math]::Abs($leftBottom - $rightBottom) -lt 0.5 -and ($sampleBounds.Y + $sampleBounds.H) -le $noticeBounds.Y -and
+        $u.DppmAddToBatch.IsDescendantOf($u.DppmSingleKpiStrip)
     Add-DppmDetail 'Layout' ("probe={0};spanL={1};colR={2};rowR={3};leftH={4};rightH={5};leftBottom={6};rightBottom={7};win={8}x{9}" -f
         $u.DppmSplitProbe.ActualWidth, [System.Windows.Controls.Grid]::GetColumnSpan($u.DppmSingleCard),
         [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard), [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard),
-        $leftStrip.ActualHeight, $rightStrip.ActualHeight, $leftBottom, $rightBottom,
+        $u.DppmSingleKpiStrip.ActualHeight, $u.DppmZeroKpiStrip.ActualHeight, $leftBottom, $rightBottom,
         [int]$script:Window.ActualWidth, [int]$script:Window.ActualHeight)
     $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.17$' -and $u.DppmIntervals.Text -match '^双侧区间 139\.58–181\.63    单侧上限 167\.3 DPPM$' -and
         $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
     $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -eq '0.0159%' -and
         $u.DppmValue.Text -eq '159.17' -and $u.DppmUpperValue.Text -eq '167.3' -and
         $u.DppmValue.FontFamily.Source -eq $script:Window.FontFamily.Source
-    if ($u.DppmVerdictValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -match '有把握达标' }
-    if ($u.DppmSampleCountValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmSampleCountValue.Text -match '1[,\.]?833' }
+    $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -eq '合格' -and
+        $u.DppmUpperConfidence.Text -eq '(60% 置信度)' -and $u.DppmUpperValue.ToolTip -match '^167\.30965' -and
+        $u.DppmSampleCountValue.Text -match '^≥ 1[,\.]?833 件$'
     $checks.SampleMatches = $checks.SampleMatches -and $checks.ConfidencePresets
-    # 判定徽标语义状态：有把握达标为 Pass，无法证明达标为 Fail。
-    $checks.VerdictPillState = $u.DppmVerdictPill.Tag -eq 'Pass' -and $u.DppmVerdictValue.Text -match '有把握达标'
+    # 显示值等于目标也要按原始数值判定；单侧证据不足与点估计超标用不同图标。
+    $checks.VerdictPillState = $u.DppmVerdictPill.Tag -eq 'Pass' -and $u.DppmVerdictValue.Text -eq '合格'
     $u.DppmTarget.Text = '167.30'
-    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmUpperValue.Text -eq '167.3' -and $u.DppmVerdictPill.Tag -eq 'Fail'
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmUpperValue.Text -eq '167.3' -and
+        $u.DppmVerdictPill.Tag -eq 'Warn' -and $u.DppmVerdictValue.Text -eq '无法证明达标'
     $u.DppmTotal.Text = '10000'; $u.DppmDefective.Text = '18'
-    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Fail' -and $u.DppmVerdictValue.Text -match '无法证明达标'
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Fail' -and $u.DppmVerdictValue.Text -eq '超标'
+    $u.DppmTarget.Text = ''
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'None' -and
+        $u.DppmVerdictValue.Text -eq '—' -and $u.DppmAddToBatch.IsEnabled
     Invoke-FtClick $u.DppmExample
     $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Pass'
     $u.DppmDefective.Text = '48.5'
@@ -348,7 +355,7 @@ function Run-DppmSmoke {
     $checks.FileStatusRow = $u.DppmFile.IsVisible -and $u.DppmFile.Text -match '尚未选定保存文件' -and
         $u.DppmFile.Text -match '未保存' -and $u.DppmFile.ToolTip -eq $u.DppmFile.Text
     # 结构化汇总：累计不良率与整体 DPPM 用总不良数 ÷ 总检验数，达标率分母是已判定批次。
-    $checks.SummaryStructured = $u.DppmSummaryBatches.Text -eq '2 个' -and $u.DppmSummaryTotal.Text -match '40[,\.]?000' -and
+    $checks.SummaryStructured = $u.DppmSummaryBatches.Text -eq '2 个批次' -and $u.DppmSummaryTotal.Text -match '40[,\.]?000' -and
         $u.DppmSummaryDefective.Text -eq '18' -and $u.DppmSummaryRate.Text -eq '0.0450%' -and
         $u.DppmSummaryDppm.Text -eq '450.00' -and $u.DppmSummaryUpper.Text -eq '667.3' -and
         $u.DppmSummaryPass.Text -match '100\.0%' -and $u.DppmSummaryPass.Text -match '1/1' -and
@@ -358,12 +365,13 @@ function Run-DppmSmoke {
         $u.DppmSummaryDppm.Text, $u.DppmSummaryUpper.Text, $u.DppmSummaryPass.Text)
     # 点估计徽标既有语义状态也有可读文本。
     $script:Window.UpdateLayout(); Pump-Ui
-    $checks.RowVerdictBadge = $row.VerdictState -eq 'Pass' -and $row.VerdictText -eq '达标' -and
+    $checks.RowVerdictBadge = $row.PointVerdict -eq '达标' -and $row.VerdictState -eq 'Pass' -and $row.VerdictText -eq '合格' -and
         $second.VerdictState -eq 'None' -and $second.VerdictText -eq ([char]0x2014)
     $badgeCell = $u.DppmGrid.Columns[9].GetCellContent($row)
     $badgePill = Get-DppmSmokeDescendant $badgeCell ([System.Windows.Controls.Border])
     $checks.RowVerdictBadge = $checks.RowVerdictBadge -and $null -ne $badgePill -and
-        $badgePill.Tag -eq 'Pass' -and (Get-DppmSmokeCellText $badgeCell) -eq '达标'
+        $badgePill.Tag -eq 'Pass' -and (Get-DppmSmokeCellText $badgeCell) -eq '合格'
+    $checks.VerdictPillState = $checks.VerdictPillState -and (Test-DppmThemeStyles $row)
     Add-DppmDetail 'Badge' ("rowState={0};rowText={1};secondState={2};secondText={3};cellType={4};pillType={5};pillTag={6};cellText={7}" -f
         $row.VerdictState, $row.VerdictText, $second.VerdictState, $second.VerdictText,
         $(if ($null -eq $badgeCell) { 'null' } else { $badgeCell.GetType().Name }),
@@ -416,10 +424,10 @@ function Run-DppmSmoke {
     Invoke-DppmRowAction 'DppmRowDelete' $second
     $checks.RowDeleteEntry = $d.Rows.Count -eq 1 -and -not ($d.Rows -contains $second)
     # 计数徽标只由 XAML 绑定驱动：新增、删除后都带单位。
-    $checks.RecordCountBadge = $u.DppmRecordCount.Text -eq '1 条'
+    $checks.RecordCountBadge = $u.DppmRecordCount.Text -eq '共 1 批次'
     $d.Rows.Insert(1, $second)
     Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
-    $checks.RecordCountBadge = $checks.RecordCountBadge -and $u.DppmRecordCount.Text -eq '2 条'
+    $checks.RecordCountBadge = $checks.RecordCountBadge -and $u.DppmRecordCount.Text -eq '共 2 批次'
     $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $checks.RowSelection -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
     $before = $row.UpperOne
     $u.DppmBatchConfidence.Text = '90'; Update-DppmRecordConfidence
@@ -441,7 +449,7 @@ function Run-DppmSmoke {
         $boundUpper = $grid.Columns[7].GetCellContent($firstContainer)
         $checks.BatchMatches = $checks.BatchMatches -and $boundRate.Text -eq '0.0000%' -and
             $boundDppm.Text -eq '0.00' -and $boundUpper.Text -eq '299.6' -and
-            $boundDppm.FontFamily.Source -eq $script:Window.FontFamily.Source
+            $boundDppm.FontFamily.Source -eq $script:Window.FontFamily.Source -and $boundUpper.ToolTip -eq $row.UpperOne
     } else { $checks.BatchMatches = $false }
     $checks.Virtualized = [object]::ReferenceEquals($grid.ItemsSource, $d.Rows) -and $grid.EnableRowVirtualization -and
         [System.Windows.Controls.VirtualizingPanel]::GetVirtualizationMode($grid) -eq 'Recycling' -and
@@ -452,18 +460,53 @@ function Run-DppmSmoke {
     $checks.BatchMatches = $checks.BatchMatches -and $checks.F2EntersEdit -and $checks.F2IgnoresReadOnly -and $checks.RowDeleteEntry -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
     # 全选框 IsEnabled 由 HasItems 绑定维护：空表禁用、有行启用；删除全部后恢复禁用并回到空态。
     $emptyText = @($grid.Parent.Children | Where-Object { $_ -is [System.Windows.Controls.TextBlock] -and $_.Text -eq '暂无批次记录' })[0]
-    $checks.SelectAllBinding = $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '2 条' -and
+    $checks.SelectAllBinding = $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '共 2 批次' -and
         $null -ne $emptyText -and $emptyText.Visibility -eq 'Collapsed'
     $keptRows = @($d.Rows)
     foreach ($kept in $keptRows) { [void]$d.Rows.Remove($kept) }
     $script:Window.UpdateLayout(); Pump-Ui
     $checks.SelectAllBinding = $checks.SelectAllBinding -and -not $u.DppmSelectAll.IsEnabled -and
-        $u.DppmRecordCount.Text -eq '0 条' -and $null -ne $emptyText -and $emptyText.Visibility -eq 'Visible'
+        $u.DppmRecordCount.Text -eq '共 0 批次' -and $null -ne $emptyText -and $emptyText.Visibility -eq 'Visible'
     foreach ($kept in $keptRows) { [void]$d.Rows.Add($kept) }
     Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
     $script:Window.UpdateLayout(); Pump-Ui
-    $checks.SelectAllBinding = $checks.SelectAllBinding -and $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '2 条' -and
+    $checks.SelectAllBinding = $checks.SelectAllBinding -and $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '共 2 批次' -and
         $emptyText.Visibility -eq 'Collapsed'
+}
+
+function Test-DppmThemeStyles($Row) {
+    $u = $script:Ui
+    $originalTheme = $script:Theme
+    $sampleNotice = $u.DppmZeroCard.FindName('DppmSampleNotice')
+    $verdictColumn = $u.DppmGrid.Columns[9]
+    $ok = $true
+    try {
+        foreach ($theme in @('Light', 'Dark', 'Light')) {
+            Apply-Theme $theme
+            $u.DppmGrid.ScrollIntoView($Row, $verdictColumn)
+            $script:Window.UpdateLayout(); Pump-Ui
+            $brushes = $script:Window.Resources['Theme.' + $theme]
+            $preset = $u.DppmConfidencePreset60.Template.FindName('Bd', $u.DppmConfidencePreset60)
+            $badgePill = Get-DppmSmokeDescendant ($verdictColumn.GetCellContent($Row)) ([System.Windows.Controls.Border])
+            $badgeIcon = Get-DppmSmokeDescendant $badgePill ([System.Windows.Controls.Control])
+            if (-not $badgeIcon) { return $false }
+            $pass = $badgeIcon.Template.FindName('Pass', $badgeIcon)
+            $circle = $pass.Children[0]
+            $ok = $ok -and $preset.Background.Color -eq $brushes['Brush.Accent'].Color -and
+                $u.DppmConfidencePreset60.Foreground.Color -eq $brushes['Brush.OnAccent'].Color -and
+                $u.DppmZeroKpiStrip.Background.Color -eq $brushes['Brush.DppmSampleSurface'].Color -and
+                $sampleNotice.Background.Color -eq $brushes['Brush.AccentSoft'].Color -and
+                $badgePill.Background.Color -eq $brushes['Brush.GreenSoft'].Color -and
+                $pass.Visibility -eq 'Visible' -and $circle.Fill.Color -eq $brushes['Brush.DppmPassIcon'].Color
+            Add-DppmDetail "Theme-$theme" ("preset={0}/{1};sample={2};notice={3};badge={4};icon={5}/{6}" -f
+                $preset.Background.Color, $u.DppmConfidencePreset60.Foreground.Color, $u.DppmZeroKpiStrip.Background.Color,
+                $sampleNotice.Background.Color, $badgePill.Background.Color, $pass.Visibility, $circle.Fill.Color)
+        }
+        return $ok
+    } finally {
+        Apply-Theme $originalTheme
+        $script:Window.UpdateLayout(); Pump-Ui
+    }
 }
 
 function Test-DppmMinimumWindowLayout($Row, [hashtable]$Checks) {

@@ -1733,14 +1733,6 @@ function Invoke-DppmBatchInput($Total, $Defective, $Confidence, $Target, [switch
     Get-DppmBatch @batch
 }
 
-# 语义状态：驱动胶囊徽标的底色、图标与文字颜色（样式读取最近一层 Border 的 Tag）。
-function Get-DppmVerdictState([string]$Verdict) {
-    if ($Verdict -eq '达标' -or $Verdict -eq '有把握达标') { return 'Pass' }
-    if ($Verdict -eq '未达标' -or $Verdict -eq '无法证明达标') { return 'Fail' }
-    if ($Verdict -eq '临界，需复核') { return 'Warn' }
-    return 'None'
-}
-
 function Set-DppmVerdictPill([string]$State) {
     $pill = $script:Ui.DppmVerdictPill
     if ($pill) { $pill.Tag = $State }
@@ -1782,9 +1774,11 @@ function Update-DppmBoundTargets($Element) {
         if ($current -is [System.Windows.FrameworkElement]) {
             $tagBinding = $current.GetBindingExpression([System.Windows.FrameworkElement]::TagProperty)
             if ($tagBinding) { $tagBinding.UpdateTarget() }
-            if ($current -is [System.Windows.Controls.TextBlock]) {
-                $textBinding = $current.GetBindingExpression([System.Windows.Controls.TextBlock]::TextProperty)
-                if ($textBinding -and $textBinding.ParentBinding -and $textBinding.ParentBinding.Path) { $textBinding.UpdateTarget() }
+                if ($current -is [System.Windows.Controls.TextBlock]) {
+                    $textBinding = $current.GetBindingExpression([System.Windows.Controls.TextBlock]::TextProperty)
+                    if ($textBinding -and $textBinding.ParentBinding -and $textBinding.ParentBinding.Path) { $textBinding.UpdateTarget() }
+                    $toolTipBinding = $current.GetBindingExpression([System.Windows.FrameworkElement]::ToolTipProperty)
+                    if ($toolTipBinding) { $toolTipBinding.UpdateTarget() }
             }
         }
         if ($current -is [System.Windows.Media.Visual]) {
@@ -1800,7 +1794,12 @@ function Update-DppmCalculator {
     if ($script:Dppm.FillingExample) { return }
     $u = $script:Ui
     $u.DppmEstimate.Text = ''; $u.DppmIntervals.Text = ''; $u.DppmVerdicts.Text = ''
-    foreach ($metric in @($u.DppmRateValue, $u.DppmValue, $u.DppmUpperValue, $u.DppmVerdictValue)) { if ($metric) { $metric.Text = '—' } }
+    foreach ($metric in @($u.DppmRateValue, $u.DppmValue, $u.DppmUpperValue)) {
+        $metric.Text = '—'
+        $metric.ClearValue([System.Windows.FrameworkElement]::ToolTipProperty)
+    }
+    $u.DppmVerdictValue.Text = '—'
+    $u.DppmUpperConfidence.Text = ''
     Set-DppmVerdictPill 'None'
     $u.DppmBatchError.Text = ''; $u.DppmModelWarning.Text = ''; $u.DppmAddToBatch.IsEnabled = $false
     $total = $u.DppmTotal.Text; $defective = $u.DppmDefective.Text; $target = $u.DppmTarget.Text
@@ -1811,25 +1810,36 @@ function Update-DppmCalculator {
             return
         }
         $result = Invoke-DppmBatchInput $total $defective $confidence $target
-        $limit = if ($target.Trim()) { [decimal]$target }
         $rate = '{0:0.0000%}' -f $result.Rate
-        $point = '{0:F2}' -f $result.Dppm
-        $one = '{0:F1}' -f $result.UpperOne
-        if ($u.DppmRateValue) { $u.DppmRateValue.Text = $rate }
-        if ($u.DppmValue) { $u.DppmValue.Text = $point }
-        if ($u.DppmUpperValue) { $u.DppmUpperValue.Text = $one }
+        $point = '{0:N2}' -f $result.Dppm
+        $one = '{0:N1}' -f $result.UpperOne
+        $u.DppmRateValue.Text = $rate
+        $u.DppmRateValue.ToolTip = '{0:0.####################%}' -f $result.Rate
+        $u.DppmValue.Text = $point
+        $u.DppmValue.ToolTip = '{0:R}' -f $result.Dppm
+        $u.DppmUpperValue.Text = $one
+        $u.DppmUpperValue.ToolTip = '{0:R}' -f $result.UpperOne
+        $u.DppmUpperConfidence.Text = '({0:0.####%} 置信度)' -f $confidence
         $u.DppmEstimate.Text = '不良率 {0}    DPPM 点估计 {1}' -f $rate, $point
         $u.DppmIntervals.Text = '双侧区间 {0:F2}–{1:F2}    单侧上限 {2} DPPM' -f $result.Lower, $result.Upper, $one
-        $u.DppmVerdicts.Text = if ($null -eq $limit) { '未填目标，不作达标判定。' } else {
+        $u.DppmVerdicts.Text = if ([string]::IsNullOrWhiteSpace($target)) { '未填目标，不作达标判定。' } else {
             '按点估计：{0}    按单侧上限：{1}' -f $result.PointVerdict, $result.ConfidenceVerdict
         }
         if ($result.Upper -gt 1000000 -or $result.UpperOne -gt 1000000) {
             $u.DppmModelWarning.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。'
         }
         $u.DppmAddToBatch.IsEnabled = $true
-        $verdict = if ($null -eq $limit) { '未设置目标' } else { $result.ConfidenceVerdict }
-        if ($u.DppmVerdictValue) { $u.DppmVerdictValue.Text = $verdict }
-        Set-DppmVerdictPill (Get-DppmVerdictState $verdict)
+        # 只映射指标条的短文案和图标；上方仍显示原始的两项判定。
+        if ($result.PointVerdict -eq '未达标') {
+            $u.DppmVerdictValue.Text = '超标'
+            Set-DppmVerdictPill 'Fail'
+        } elseif ($result.ConfidenceVerdict -eq '有把握达标') {
+            $u.DppmVerdictValue.Text = '合格'
+            Set-DppmVerdictPill 'Pass'
+        } elseif ($null -ne $result.ConfidenceVerdict) {
+            $u.DppmVerdictValue.Text = $result.ConfidenceVerdict
+            Set-DppmVerdictPill 'Warn'
+        }
     } catch {
         if ($u.DppmRateValue) { $u.DppmRateValue.Text = '—' }
         if ($u.DppmValue) { $u.DppmValue.Text = '—' }
@@ -1859,7 +1869,7 @@ function Update-DppmSampling {
         }
         $count = Get-DppmZeroSample -Target $u.DppmTarget.Text -Confidence $confidence
         $u.DppmSample.Text = '最少 {0:N0} 件' -f $count
-        if ($u.DppmSampleCountValue) { $u.DppmSampleCountValue.Text = '{0:N0}' -f $count }
+        if ($u.DppmSampleCountValue) { $u.DppmSampleCountValue.Text = '≥ {0:N0} 件' -f $count }
         if ($u.DppmSampleInfo) { $u.DppmSampleInfo.Text = '在此样本量中观察到 0 件不良时，单侧上限不高于目标。' }
     } catch {
         # 抽样校验失败：清除旧抽样值，错误只在抽样卡显示一次。
@@ -1955,10 +1965,9 @@ function Update-DppmRecordRow($Row, $Confidence) {
         if ($null -ne $Confidence) {
             $result = Invoke-DppmBatchInput $Row.Total $Row.Defective $Confidence $Row.Target -OneSidedOnly
             $Row.Rate = $result.Rate; $Row.Dppm = $result.Dppm; $Row.UpperOne = $result.UpperOne; $Row.PointVerdict = $result.PointVerdict
-            # 点估计徽标既要语义状态，也要可读文本。
-            if (-not [string]::IsNullOrWhiteSpace([string]$Row.PointVerdict)) {
-                $verdictText = [string]$Row.PointVerdict
-                $state = Get-DppmVerdictState $verdictText
+            switch ($Row.PointVerdict) {
+                '达标' { $state = 'Pass'; $verdictText = '合格' }
+                '未达标' { $state = 'Fail'; $verdictText = '超标' }
             }
         }
     } catch { $errorText = $_.Exception.Message }
@@ -2009,6 +2018,7 @@ function Reset-DppmSummarySegments {
             'DppmSummaryDppm', 'DppmSummaryUpper', 'DppmSummaryPass')) {
         if ($u[$name]) { $u[$name].Text = '—' }
     }
+    foreach ($metric in @($u.DppmSummaryRate, $u.DppmSummaryDppm, $u.DppmSummaryUpper)) { $metric.ToolTip = $null }
     $u.DppmSummary.Text = '累计汇总：—'
 }
 
@@ -2031,16 +2041,19 @@ function Show-DppmSummary {
     $u.DppmRecordMessage.Text = $s.Error
     Set-DynamicForeground $u.DppmRecordMessage $(if ($s.Error) { 'Brush.Red' } else { 'Brush.TextMuted' })
     if ($s.Error -or $d.Rows.Count -eq 0) { Reset-DppmSummarySegments; return }
-    $upper = if ($null -eq $s.UpperOne) { '—（超过 10¹²）' } else { '{0:F1}' -f $s.UpperOne }
+    $upper = if ($null -eq $s.UpperOne) { '—（超过 10¹²）' } else { '{0:N1}' -f $s.UpperOne }
     $rate = '{0:0.0000%}' -f $s.Rate
-    $dppm = '{0:F2}' -f $s.Dppm
+    $dppm = '{0:N2}' -f $s.Dppm
     $pass = if ($null -eq $s.PassRate) { '—（无已判定批次）' } else { '{0:0.0%}（{1}/{2}）' -f $s.PassRate, $s.Passed, $s.Rated }
-    if ($u.DppmSummaryBatches) { $u.DppmSummaryBatches.Text = '{0:N0} 个' -f $s.Batches }
+    if ($u.DppmSummaryBatches) { $u.DppmSummaryBatches.Text = '{0:N0} 个批次' -f $s.Batches }
     if ($u.DppmSummaryTotal) { $u.DppmSummaryTotal.Text = '{0:N0}' -f $s.Total }
     if ($u.DppmSummaryDefective) { $u.DppmSummaryDefective.Text = '{0:N0}' -f $s.Defective }
-    if ($u.DppmSummaryRate) { $u.DppmSummaryRate.Text = $rate }
-    if ($u.DppmSummaryDppm) { $u.DppmSummaryDppm.Text = $dppm }
-    if ($u.DppmSummaryUpper) { $u.DppmSummaryUpper.Text = $upper }
+    $u.DppmSummaryRate.Text = $rate
+    $u.DppmSummaryRate.ToolTip = '{0:0.####################%}' -f $s.Rate
+    $u.DppmSummaryDppm.Text = $dppm
+    $u.DppmSummaryDppm.ToolTip = '{0:R}' -f $s.Dppm
+    $u.DppmSummaryUpper.Text = $upper
+    $u.DppmSummaryUpper.ToolTip = if ($null -ne $s.UpperOne) { '{0:R}' -f $s.UpperOne } else { $upper }
     if ($u.DppmSummaryPass) { $u.DppmSummaryPass.Text = $pass }
     $u.DppmSummary.Text = '累计汇总：{0:N0} 个批次    合计 {1:N0} 件 / 不良 {2:N0} 件    累计不良率 {3}    整体 DPPM {4}    单侧上限 {5}    批次达标率 {6}' -f
         $s.Batches, $s.Total, $s.Defective, $rate, $dppm, $upper, $pass
@@ -2050,7 +2063,7 @@ function Show-DppmSummary {
 # 文件状态独立一行：绑定路径、待保存路径和未保存标记都在这里拼，长路径由界面省略并用提示显示全量。
 function Get-DppmFileStatusText {
     $d = $script:Dppm
-    $text = if ($d.Path) { $d.Path } else { '尚未选定保存文件' }
+    $text = if ($d.Path) { $d.Path } else { '尚未选定保存文件（未指定本地 .xlsx 存储路径）' }
     if ($d.PendingPath) { $text += "　待保存：$($d.PendingPath)" }
     if ($d.Dirty) { $text += ' · 未保存' }
     return $text
@@ -4069,7 +4082,7 @@ $script:UiNamesByPage = @{
         'DppmFile', 'DppmLoad', 'DppmSave', 'DppmRemoveRow', 'DppmBatchConfidence', 'DppmGrid',
         'DppmSummary', 'DppmRecordMessage', 'DppmFileMessage',
         'DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
-        'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmVerdictValue',
+        'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmUpperConfidence', 'DppmVerdictValue',
         'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo',
         'DppmRecordCount', 'DppmSelectAll', 'DppmSplitProbe',
         'DppmHeaderRightSlot', 'DppmChooseFile', 'DppmZeroPromptText', 'DppmVerdictPill',
@@ -4133,8 +4146,7 @@ function Ensure-PageLoaded([string]$PageName) {
     $missing = Get-UiElementsForScope $scope $names
     if ($PageName -eq 'Dppm') {
         $optional = @('DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
-            'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmVerdictValue', 'DppmSampleTargetValue',
-            'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo', 'DppmRecordCount', 'DppmSelectAll')
+            'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo', 'DppmRecordCount', 'DppmSelectAll')
         $missing = @($missing | Where-Object { $_ -notin $optional })
     }
     if ($missing.Count -gt 0) { throw ("XAML 缺少 $PageName 控件：" + ($missing -join '、')) }
