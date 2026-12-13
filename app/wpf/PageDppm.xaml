@@ -290,13 +290,23 @@
               <TextBox x:Name="DppmDefective" Style="{StaticResource TextBox.Base}" AutomationProperties.Name="不良件数"/>
             </StackPanel>
           </Grid>
-          <TextBlock Text="填写检验总数和不良件数。" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
-          <TextBlock x:Name="DppmBatchError" Style="{StaticResource Dppm.Error}"/>
-          <TextBlock x:Name="DppmModelWarning" Style="{StaticResource Dppm.Status}"/>
-          <!-- 双侧区间、点估计判定与单侧置信结论在计算区内可见；不良率与 DPPM 点估计已由指标条呈现。 -->
-          <TextBlock x:Name="DppmIntervals" Style="{StaticResource Dppm.Status}"/>
-          <TextBlock x:Name="DppmVerdicts" Style="{StaticResource Dppm.Status}"/>
-          <TextBlock x:Name="DppmEstimate" Visibility="Collapsed"/>
+           <Grid Margin="0,8,0,0">
+             <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="*"/>
+               <ColumnDefinition Width="Auto"/>
+             </Grid.ColumnDefinitions>
+             <StackPanel>
+               <TextBlock Text="填写检验总数和不良件数。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
+               <TextBlock x:Name="DppmBatchError" Style="{StaticResource Dppm.Error}"/>
+               <TextBlock x:Name="DppmModelWarning" Style="{StaticResource Dppm.Status}"/>
+               <TextBlock x:Name="DppmIntervals" Style="{StaticResource Dppm.Status}"/>
+               <TextBlock x:Name="DppmVerdicts" Style="{StaticResource Dppm.Status}"/>
+               <TextBlock x:Name="DppmEstimate" Visibility="Collapsed"/>
+             </StackPanel>
+             <Button x:Name="DppmAddToBatch" Grid.Column="1" Content="＋ 添加到批次" Style="{StaticResource Button.Primary}"
+                     Height="32" Padding="10,0" Margin="8,0,0,0" VerticalAlignment="Bottom" IsEnabled="False"
+                     ToolTip="加入下方表格；点击保存批次记录后才写入 Excel。"/>
+           </Grid>
         </StackPanel>
            <Border x:Name="DppmSingleKpiStrip" Grid.Row="2" Style="{StaticResource Dppm.KpiStrip}" Padding="10,8">
              <Grid>
@@ -305,10 +315,9 @@
                  <ColumnDefinition Width="Auto"/>
                  <ColumnDefinition Width="*"/>
                  <ColumnDefinition Width="Auto"/>
-                 <ColumnDefinition Width="1.1*"/>
-                 <ColumnDefinition Width="Auto"/>
-                 <ColumnDefinition Width="1.45*"/>
-                 <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
                </Grid.ColumnDefinitions>
                <StackPanel Grid.Column="0" VerticalAlignment="Center">
                  <TextBlock Text="不良率" Style="{StaticResource Text.Caption}"/>
@@ -352,9 +361,6 @@
                    </DockPanel>
                  </Border>
                </StackPanel>
-               <Button x:Name="DppmAddToBatch" Grid.Column="7" Content="＋ 添加到批次" Style="{StaticResource Button.Primary}"
-                       Height="32" Padding="10,0" Margin="8,0,0,0" VerticalAlignment="Bottom" IsEnabled="False"
-                       ToolTip="加入下方表格；点击保存批次记录后才写入 Excel。"/>
              </Grid>
            </Border>
       </Grid>
