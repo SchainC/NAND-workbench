@@ -141,11 +141,18 @@ try {
     Assert-True (-not $closedOk) '已关闭的本地端口应返回 false'
     Assert-True ($sw.ElapsedMilliseconds -lt 1500) "TCP 探测耗时过长：$($sw.ElapsedMilliseconds) ms"
 
-    $swUnc = [System.Diagnostics.Stopwatch]::StartNew()
-    $uncProbe = Test-WbRemoteSource @{ uncRoot = '\\nonexistent-wb-host.invalid\share' }
-    $swUnc.Stop()
-    Assert-True (-not $uncProbe.Ok -and $uncProbe.Category -eq 'Network' -and $uncProbe.Code -eq 53) '不可达 UNC 来源应快速归类为 Network[53]'
-    Assert-True ($swUnc.ElapsedMilliseconds -lt 2500) "UNC 快速探测耗时过长：$($swUnc.ElapsedMilliseconds) ms"
+    # 测试来源分类时模拟端口结果，避免 DNS 或透明代理接管 .invalid。
+    $uncSource = @{ uncRoot = '\\nonexistent-wb-host.invalid\share' }
+    $uncProbe = & {
+        function Test-WbRemoteTcpPort { param($HostName, $Port, $TimeoutMs) return $false }
+        Test-WbRemoteSource $uncSource
+    }
+    Assert-True (-not $uncProbe.Ok -and $uncProbe.Category -eq 'Network' -and $uncProbe.Code -eq 53) 'SMB 和 RDP 均不可达应归类为 Network[53]'
+    $blockedSmb = & {
+        function Test-WbRemoteTcpPort { param($HostName, $Port, $TimeoutMs) return ($Port -eq 3389) }
+        Test-WbRemoteSource $uncSource
+    }
+    Assert-True (-not $blockedSmb.Ok -and $blockedSmb.Category -eq 'Firewall445' -and $blockedSmb.Code -eq 53) '只有 RDP 可达应归类为 Firewall445[53]'
 
     # 8. RDP 辅助函数校验（方案 7C，仅使用 RFC 5737 / 示例路径）。
     $rdpText = New-WbRdpFileContent -HostAddress '10.0.0.10' -DriveLetter 'd:'
