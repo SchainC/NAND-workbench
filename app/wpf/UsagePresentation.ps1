@@ -426,12 +426,13 @@ function Set-WbUsageGrid {
     } elseif ($View.TableTab -eq 'models') {
         @(@('Model','模型', '*'), @('CostText','成本 USD',90), @('RequestText','请求数',72), @('TotalTokensText','Token 总量',92), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
     } else {
-        @(@('TimestampUtc','时间 (UTC)',145), @('Model','模型','*'), @('CostText','成本 USD',90), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
+        @(@('TimeUtcText','时间 (UTC)',150), @('Model','模型','*'), @('CostText','成本 USD',90), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
     }
     $optionPanel = $root.FindName('UsageColumnOptions'); $optionPanel.Children.Clear()
     foreach ($spec in $columns) {
         $binding = [System.Windows.Data.Binding]::new([string]$spec[0]); $column = New-Object System.Windows.Controls.DataGridTextColumn
         $column.Header = [string]$spec[1]; $column.Binding = $binding
+        if ($spec[0] -eq 'Model') { $column.MinWidth = 125 }
         if ($spec[2] -eq '*') { $column.Width = '*' } else { $column.Width = [double]$spec[2] }
         $columnKey = [string]$spec[0]
         if ($visibility.ContainsKey($columnKey) -and -not $visibility[$columnKey]) { $column.Visibility = [System.Windows.Visibility]::Collapsed }
@@ -450,6 +451,7 @@ function Set-WbUsageGrid {
     $formatted = foreach ($row in $source) {
         $entry = [ordered]@{}
         foreach ($name in @('Id','TimestampUtc','Model','StopReason')) { $entry[$name] = Get-WbUsageField $row $name }
+        $entry.TimeUtcText = [string]$entry.TimestampUtc -replace '^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d).*Z$','$1 $2'
         foreach ($name in @(@('CostUsd','CostText'),@('InputTokens','InputText'),@('OutputTokens','OutputText'),@('CacheWriteTokens','CacheWriteText'),@('CacheReadTokens','CacheReadText'),@('CacheHitRate','CacheHitRateText'),@('RequestCount','RequestText'))) {
             $value = Get-WbUsageField $row $name[0]
             $entry[$name[1]] = if ($name[0] -eq 'CostUsd') { Format-WbUsageCost $value } elseif ($name[0] -eq 'CacheHitRate' -and $null -ne $value) { ([double]$value).ToString('0.0') + '%' } else { Format-WbUsageNumber $value }

@@ -1080,7 +1080,57 @@ function Invoke-WbUsageHeatmapIntegrationTest {
     if ($used.BorderThickness.Left -le 0) { throw '选中的日期没有显示高亮。' }
     Invoke-FtClick $root.FindName('UsageHeatmapClear')
     Wait-WbUsageHeatmapTestQuery
+    $nav = $script:Ui.NavUsage
+    if (-not $nav.Template.FindName('Icon', $nav).Text) { throw 'AI 用量侧栏图标为空。' }
+    $root.FindName('UsageAppTrae').IsChecked = $true
+    Wait-WbUsageHeatmapTestQuery
+    $active = @($cells | Where-Object { $_.IsEnabled })
+    $traeDay = $active | Where-Object { $_.Content -gt 0 } | Select-Object -First 1
+    if ($active.Count -ne 30 -or -not $traeDay -or $script:Usage.Data.Summary.TotalTokens -ne 240) {
+        throw 'TRAE 热力图未限制到官方导出范围，或混入其他应用数据。'
+    }
+    Invoke-FtClick $traeDay
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.TotalRows -ne 1 -or $root.FindName('UsageTokens').Text -ne '120' -or $root.FindName('UsageCacheRate').Text -ne '70') {
+        throw 'TRAE 日期下钻后 Token 或缓存数值不匹配。'
+    }
+    [void](Select-ComboText $range '近 7 天')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 120 -or $script:Usage.View.Heatmap.Start) { throw '近 7 天未清除日历选区。' }
+    [void](Select-ComboText $range '近 30 天')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 240) { throw 'TRAE 近 30 天汇总不匹配。' }
+    $root.FindName('UsageAppAll').IsChecked = $true
+    [void](Select-ComboText $range '近 53 周')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 31) { throw '返回概览后 Claude 用量未恢复。' }
     $script:UsageHeatmapTestPassed = $true
+}
+
+function Test-WbBakeCalendar {
+    $picker = $script:Ui.BakePutDate
+    $savedDate = $picker.SelectedDate
+    try {
+        $picker.IsDropDownOpen = $true
+        Pump-Ui
+        $popup = $picker.Template.FindName('PART_Popup', $picker)
+        $calendar = $popup.Child
+        $calendar.UpdateLayout()
+        if (-not $popup.IsOpen -or $calendar.ActualWidth -lt 276 -or -not $calendar.CalendarDayButtonStyle) {
+            throw '日期选择器没有使用工作台日历样式。'
+        }
+        $item = $calendar.Template.FindName('PART_CalendarItem', $calendar)
+        $month = $item.Template.FindName('PART_MonthView', $item)
+        $days = @($month.Children | Where-Object { $_ -is [Windows.Controls.Primitives.CalendarDayButton] })
+        if ($days.Count -ne 42 -or -not $days[10].Template.FindName('DaySurface', $days[10])) { throw '日期格模板未生效。' }
+        $next = [datetime]::Today.AddDays(1)
+        $calendar.SelectedDate = $next
+        if ($picker.SelectedDate -ne $next) { throw '选择日历日期后未回填。' }
+    } finally {
+        $picker.IsDropDownOpen = $false
+        $picker.SelectedDate = $savedDate
+        Pump-Ui
+    }
 }
 
 function Capture-Screens {
@@ -1105,6 +1155,7 @@ function Capture-Screens {
                 Show-Page $page
                 $script:Window.UpdateLayout()
                 Pump-Ui
+                if ($page -eq 'Bake' -and $env:WB_USAGE_TEST_HEATMAP) { Test-WbBakeCalendar }
                 if ($page -eq 'Usage' -and -not $script:Usage.LastScanSuccess) {
                     $deadline = [datetime]::Now.AddSeconds(12)
                     while (-not $script:Usage.LastScanSuccess -and [datetime]::Now -lt $deadline) {

@@ -10,7 +10,7 @@ $seed = Join-Path $Repo 'tests\wpf\seed.ps1'
 $fixtures = Join-Path $Repo 'tests\wpf\fixtures'
 $run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
 [void][IO.Directory]::CreateDirectory($run)
-$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
+$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Settings', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
 $rows = @()
 
 function Get-SmokeSpec([string]$Case) {

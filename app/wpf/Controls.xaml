@@ -470,6 +470,11 @@
               <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
               <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
             </Trigger>
+            <Trigger Property="Tag" Value="Usage">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE9D2;"/>
+              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>
@@ -754,7 +759,8 @@
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Padding" Value="4"/>
     <Setter Property="MinWidth" Value="276"/>
-    <Style.Resources>
+    <Setter Property="CalendarDayButtonStyle">
+      <Setter.Value>
       <Style TargetType="{x:Type primitives:CalendarDayButton}">
         <Setter Property="MinWidth" Value="32"/>
         <Setter Property="MinHeight" Value="30"/>
@@ -805,6 +811,10 @@
           </Setter.Value>
         </Setter>
       </Style>
+      </Setter.Value>
+    </Setter>
+    <Setter Property="CalendarButtonStyle">
+      <Setter.Value>
       <Style TargetType="{x:Type primitives:CalendarButton}">
         <Setter Property="MinWidth" Value="38"/>
         <Setter Property="MinHeight" Value="28"/>
@@ -839,9 +849,12 @@
           </Setter.Value>
         </Setter>
       </Style>
-    </Style.Resources>
+      </Setter.Value>
+    </Setter>
   </Style>
   <Style x:Key="DatePicker.Base" TargetType="{x:Type DatePicker}">
+    <!-- DatePicker supplies its own Calendar when PART_Popup is attached. -->
+    <Setter Property="CalendarStyle" Value="{StaticResource Calendar.Base}"/>
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
     <Setter Property="FontSize" Value="12"/>
     <Setter Property="Height" Value="30"/>
@@ -867,17 +880,7 @@
                       Foreground="{DynamicResource Brush.TextMuted}" Content="▦" FontSize="13" Focusable="False"
                       ToolTip="打开日历" Cursor="Hand"/>
               <Popup x:Name="PART_Popup" Grid.Column="0" Grid.ColumnSpan="2" Placement="Bottom" StaysOpen="False"
-                     AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="Fade">
-                <Border Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
-                        BorderThickness="1" CornerRadius="7" Padding="5" Margin="0,4,0,0">
-                  <Border.Effect>
-                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16"/>
-                  </Border.Effect>
-                  <Calendar x:Name="PART_Calendar" Style="{StaticResource Calendar.Base}"
-                            Background="{DynamicResource Brush.Surface}" Foreground="{DynamicResource Brush.Text}"
-                            BorderThickness="0"/>
-                </Border>
-              </Popup>
+                     AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="Fade"/>
             </Grid>
           </Border>
           <ControlTemplate.Triggers>

@@ -288,8 +288,12 @@ try {
     }
     if ($target) { $target.SetFocus() } else { $win.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait('^6')
+    $usage = Wait-ById $win 'UsageRange'
+    Add-Result 'Ctrl+6 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
+    if ($usage) { $usage.SetFocus() }
+    [System.Windows.Forms.SendKeys]::SendWait('^7')
     $settings = Wait-ById $win 'SettingsRootGrid'
-    Add-Result 'Ctrl+6 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
+    Add-Result 'Ctrl+7 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
     Stop-App $win
 
     # 8. NAND 单日志计算与一键转待办

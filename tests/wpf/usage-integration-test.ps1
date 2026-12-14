@@ -34,10 +34,22 @@ try {
     $env:WB_USAGE_TEST_MODAL_THEME = '1'
     $env:WB_USAGE_TEST_HEATMAP = '1'
 
+    # Seed the same database as the app, without connecting to a real browser.
+    & {
+        . (Join-Path $repoPath 'app/UsageStore.ps1')
+        . (Join-Path $repoPath 'app/UsageTraeStore.ps1')
+        $now = [datetimeoffset]::UtcNow.ToOffset([timespan]::FromHours(8))
+        $rows = @(foreach ($daysAgo in 1,8) {
+            @{ TimestampUtc=$now.AddDays(-$daysAgo).UtcDateTime.ToString('o'); Model='fixture-trae'; Source='基础用量'
+               TotalTokens=120; InputTokens=100; OutputTokens=20; CacheReadTokens=70; RequestCount=3 }
+        })
+        $report = @{date=$now.ToString('yyyy-MM-dd'); exportedUtc=$now.UtcDateTime.ToString('o'); rows=$rows}
+        Save-WbTraeReport (Join-Path $state 'usage/usage.db') $report @{Used=1.25;Total=50;ResetDate='fixture'}
+    }
     $app = Join-Path $repoPath 'app\WorkbenchWpf.ps1'
     $output = & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $app `
         -ScreenshotDir $shots -ScreenshotSize '1020x740,1320x860' `
-        -ScreenshotThemes 'Light,Dark' -ScreenshotPages 'Overview,Usage,Settings,Dppm' -MarkerPath $marker 2>&1
+        -ScreenshotThemes 'Light,Dark' -ScreenshotPages 'Overview,Bake,Usage,Settings,Dppm' -MarkerPath $marker 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Integrated WPF process failed with exit code $LASTEXITCODE. $($output -join ' ')" }
     if (-not [IO.File]::Exists($marker)) { throw 'Integrated WPF process did not write its close marker.' }
     $markerData = [IO.File]::ReadAllText($marker,[Text.Encoding]::UTF8) | ConvertFrom-Json

@@ -1,4 +1,4 @@
-﻿# WorkbenchWpf.ps1：个人工作台 WPF 六页入口（Windows PowerShell 5.1，STA）。
+﻿# WorkbenchWpf.ps1：个人工作台 WPF 七页入口（Windows PowerShell 5.1，STA）。
 # 复用 app 下既有 NandParser / NandTiming / TaskStore / BakeTiming / SessionSync。
 # 本脚本不修改任何日志或测试 JSON；状态读写复用 TaskStore 的 schema 1 合同。
 param(
@@ -8,7 +8,7 @@ param(
     [string]$ThemeRegressionDir = '',
     [string]$ScreenshotSize = '1060x680,1320x860',
     [string]$ScreenshotThemes = 'Light,Dark',
-    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Settings,Dppm'
+    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Dppm,Usage,Settings'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -4218,7 +4218,7 @@ function Initialize-ShellAndOverview {
             param($s, $e)
             if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D7 -and
                 ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
-                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Settings', 'Usage')
+                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Settings')
                 Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
                 $e.Handled = $true
             }
@@ -4231,7 +4231,9 @@ function Initialize-ShellAndOverview {
                 if ($e.Key -eq [System.Windows.Input.Key]::N) { Save-Task $null; $e.Handled = $true; return }
             }
             if ($e.Key -eq [System.Windows.Input.Key]::F5) {
-                if ($script:Ui.PageNand.Visibility -eq 'Visible') { Start-NandRecalc } else { Update-Overview; Update-Todo; Update-Settings }
+                if ($script:CurrentPage -eq 'Usage') { Start-WbUsageManualSync }
+                elseif ($script:Ui.PageNand.Visibility -eq 'Visible') { Start-NandRecalc }
+                else { Update-Overview; Update-Todo; Update-Settings }
                 $e.Handled = $true
             }
         })

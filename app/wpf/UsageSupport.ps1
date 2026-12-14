@@ -32,10 +32,15 @@ function script:Initialize-WbUsageSupport($Root) {
     $script:Usage.SettingsPath = Join-Path $usageDir 'settings.json'
     $script:Usage.AppDir = [IO.Path]::GetFullPath((Join-Path $script:WpfDir '..'))
     $script:Usage.Settings = @{ Root = ''; RefreshOnVisible = $true; AutoTrae = $true }
+    # Automated screenshots and UI tests must stay off the user's Claude history.
+    if ($script:IsAutomatedRun -and -not $env:CLAUDE_CONFIG_DIR) {
+        $script:Usage.Settings.Root = Join-Path $usageDir 'fixture-projects'
+        [void][IO.Directory]::CreateDirectory($script:Usage.Settings.Root)
+    }
     if ([IO.File]::Exists($script:Usage.SettingsPath)) {
         try {
             $saved = [IO.File]::ReadAllText($script:Usage.SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-            $script:Usage.Settings.Root = [string]$saved.Root
+            if (-not $script:IsAutomatedRun -or $saved.Root) { $script:Usage.Settings.Root = [string]$saved.Root }
             $script:Usage.Settings.RefreshOnVisible = [bool]$saved.RefreshOnVisible
             if ($null -ne $saved.AutoTrae) { $script:Usage.Settings.AutoTrae = [bool]$saved.AutoTrae }
         } catch { Write-AppLog ('AI 用量设置读取失败：' + $_.Exception.Message) }
