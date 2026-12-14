@@ -4,8 +4,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase
 $wpfDir = (Get-Item -LiteralPath (Join-Path $Repo 'app\wpf')).FullName
 $presentationPath = Join-Path $wpfDir 'UsagePresentation.ps1'
-$presentationSource = [IO.File]::ReadAllText($presentationPath, [Text.Encoding]::UTF8)
-$script:presentationModule = New-Module -Name WbUsagePresentationTestModule -ScriptBlock ([scriptblock]::Create($presentationSource))
+$script:presentationModule = New-Module -Name WbUsagePresentationTestModule -ArgumentList $presentationPath -ScriptBlock {
+    param($Path)
+    . $Path
+}
 $exportedPresentationFunctions = @($script:presentationModule.ExportedCommands.Keys | Sort-Object)
 if (($exportedPresentationFunctions -join ',') -ne 'Get-WbUsagePresentationQuery,Initialize-WbUsagePresentation,Set-WbUsagePresentationData') {
     throw ('Presentation module exports unexpected functions: ' + ($exportedPresentationFunctions -join ', '))
@@ -132,7 +134,7 @@ try {
     Assert-Usage ($script:queryCalls.Count -eq 0) '呈现数据不应重复触发查询'
     Assert-Usage ($root.FindName('UsageCost').Text -eq '$1.2500') '成本 KPI 未呈现'
     Assert-Usage ($root.FindName('UsageRequests').Text -eq '3') '请求 KPI 未呈现'
-    Assert-Usage ($root.FindName('UsageQuotaSummary').Text -eq '手工录入后显示') '缺失额度不得显示为 0'
+    Assert-Usage ($root.FindName('UsageQuotaSummary').Text -eq '同步或手工录入后显示') '缺失额度不得显示为 0'
     Assert-Usage ($root.FindName('UsageGrid').Items.Count -eq 1) '明细未呈现'
     Assert-Usage ($root.FindName('UsageGridEmpty').Visibility -eq [System.Windows.Visibility]::Collapsed) ('有明细时误显示空状态 visibility=' + $root.FindName('UsageGridEmpty').Visibility + ' gridItems=' + $root.FindName('UsageGrid').Items.Count)
     Assert-Usage ($root.FindName('UsageChart').Children.Count -eq 1) '趋势柱未呈现'
@@ -217,7 +219,7 @@ try {
     Drain-UsageDispatcher $window
     Assert-Usage ($script:queryCalls.Count -eq ($beforeCorrectionQueryCount + 1) -and $script:queryCalls[$beforeCorrectionQueryCount].Model -eq $null -and $script:queryCalls[$beforeCorrectionQueryCount].App -eq 'claude') '应用返回不兼容模型选项时应异步清除选择并重查'
     Assert-Usage ($script:correctionSawRendering -eq $false -and -not $script:replyOnQuery) '查询回调应在渲染完成后运行且允许安全刷新'
-    Assert-Usage ($root.FindName('UsageOfficial').Visibility -eq [System.Windows.Visibility]::Visible -and $root.FindName('UsageQuotaSummary').Text -eq '手工录入后显示') 'TRAE 额度缺失时应保留官方入口及提示'
+    Assert-Usage ($root.FindName('UsageOfficial').Visibility -eq [System.Windows.Visibility]::Visible -and $root.FindName('UsageQuotaSummary').Text -eq '同步或手工录入后显示') 'TRAE 额度缺失时应保留官方入口及提示'
 
     $root.FindName('UsageTabRows').IsChecked = $true
     $view.Model = $null
@@ -273,7 +275,16 @@ try {
     $view.App = 'trae'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'TRAE'
     Assert-Usage ($root.FindName('UsageCost').Text -eq '—' -and $root.FindName('UsageRequests').Text -eq '—' -and $root.FindName('UsageTokens').Text -eq '—' -and $root.FindName('UsageCacheRate').Text -eq '—') 'TRAE 未知 KPI 不应显示 Claude 数据或假 0'
-    Assert-Usage ($root.FindName('UsageDrill').Text -match 'TRAE 逐请求统计不可用') 'TRAE 显示说明没有区分应用'
+    Assert-Usage ($root.FindName('UsageDrill').Text -match '点击同步获取 TRAE 用量明细') 'TRAE 显示说明没有区分应用'
+    $traeRow = [pscustomobject]@{ TimestampUtc='2026-12-10T10:00:00Z'; Model='model-test'; RequestCount=4; CacheReadTokens=70; CacheWriteTokens=$null; InputTokens=90; OutputTokens=10; TotalTokens=100; OriginalTokens=200; Records=1 }
+    $traeData = @{ IsTrae=$true; ExportedUtc='2026-12-10T10:01:00Z'; Summary=$traeRow; Models=@($traeRow); Rows=@($traeRow); ModelOptions=@('model-test'); TotalRows=1; Page=1; PageSize=50; CueTokens=10; Periods=@([pscustomobject]@{周期='fixture'; 超额会话金额消耗='0'}) }
+    Set-WbUsagePresentationData -View $view -Data $traeData -Quota $quota
+    $rendered = $root.FindName('UsageGrid').Items[0]
+    Assert-Usage ($root.FindName('UsageCost').Text -eq '1' -and $root.FindName('UsageRequests').Text -eq '4' -and $root.FindName('UsageCacheRate').Text -eq '70' -and $root.FindName('UsageTokens').Text -eq '100') 'TRAE 汇总重复计算缓存或混淆记录与调用'
+    Assert-Usage ($rendered.TimeLocal -eq '2026-12-10 18:00:00' -and $rendered.TotalTokensText -eq '100' -and $rendered.CacheWriteText -eq '—' -and $rendered.OriginalTokens -eq '200') 'TRAE 北京时间或明细字段错误'
+    Invoke-UsageClick $root.FindName('UsageBilling')
+    Assert-Usage ($root.FindName('UsageDetailFields').Children.Count -eq 4) '账期和 CUE 详情不可见'
+    Invoke-UsageClick $root.FindName('UsageDetailClose')
     $view.App = 'all'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
 
@@ -288,6 +299,35 @@ try {
     $root.FindName('UsageDetailDrawer').Visibility = [System.Windows.Visibility]::Collapsed
 
     Assert-Usage ($root.ActualWidth -ge 690 -and $root.ActualHeight -ge 520) '小窗口下页面根容器未保持可见尺寸'
+    $root.FindName('UsageRange').SelectedIndex = 3
+    Assert-Usage ($script:queryCalls[-1].Range -eq 'heatmap') '近 53 周没有请求日汇总'
+    $heatmapData = $data.PSObject.Copy()
+    $heatmapData | Add-Member NoteProperty Range 'heatmap'
+    $heatmapData.Series = @(
+        @{ Label = '2026-12-07'; CostUsd = 1.25; RequestCount = 2; TotalTokens = 900; CacheHitRate = 40 },
+        @{ Label = '2026-12-08'; CostUsd = $null; RequestCount = 1; TotalTokens = 500; CacheHitRate = $null }
+    )
+    Set-WbUsagePresentationData -View $view -Data $heatmapData -Quota $null
+    $days = $root.FindName('UsageHeatmapDays')
+    $firstDay = $days.Children[0]; $secondDay = $days.Children[1]
+    $window.UpdateLayout()
+    Assert-Usage ($firstDay.ActualWidth -gt 0 -and $days.Children[2].Visibility -eq 'Collapsed') '热力图日期未排入网格或未来日期可见'
+    Assert-Usage ($firstDay.Tag.DayOfWeek -eq 'Monday' -and $firstDay.ToolTip -match '900 Token') '周一位置或悬停真实用量有误'
+    Assert-Usage ($firstDay.Template.FindName('Intensity', $firstDay).Opacity -gt 0) '用量颜色没有显示在格子模板中'
+    Invoke-UsageClick $root.FindName('UsageKpiCost')
+    Assert-Usage ($secondDay.Background.Color -eq $dark['Brush.Orange'].Color) '成本未知的格子必须与零用量区分'
+    $view.Page = 2
+    Invoke-UsageClick $secondDay
+    Assert-Usage ($script:queryCalls[-1].SelectionStart -eq $secondDay.Tag -and $script:queryCalls[-1].Page -eq 1) '点击日期没有联动查询并重置页码'
+    & $script:presentationModule { param($View, $Date) Set-WbUsageHeatmapSelection -View $View -Date $Date -Extend } $view $firstDay.Tag
+    $selection = Get-WbUsagePresentationQuery -View $view
+    Assert-Usage ($selection.SelectionStart -eq $firstDay.Tag -and $selection.SelectionEnd -eq $secondDay.Tag) '反向 Shift 连选没有以首次点击为锚点'
+    Assert-Usage ($firstDay.BorderThickness.Left -gt 0 -and $secondDay.BorderThickness.Left -gt 0) '选区格子未高亮'
+    Invoke-UsageClick $root.FindName('UsageHeatmapClear')
+    Assert-Usage ($null -eq $script:queryCalls[-1].SelectionStart -and $firstDay.BorderThickness.Left -eq 0) '清除选区未恢复范围或高亮'
+    $root.FindName('UsageAppTrae').IsChecked = $true
+    Set-WbUsagePresentationData -View $view -Data $empty -Quota $quota
+    Assert-Usage ($root.FindName('UsageHeatmap').Visibility -eq 'Collapsed' -and $root.FindName('UsageChartEmpty').Text -match '暂无逐日') 'TRAE 周历没有正确显示无逐日数据'
     $window.Close()
     'Usage WPF checks passed: layout, query events, missing values, quota, detail, callbacks, theme and size screenshots.'
     "Evidence: $run"

@@ -113,14 +113,39 @@ function Get-WbUsageRate($InputTokens,$WriteTokens,$ReadTokens,$Known) {
     if (-not $Known) { return $null }; $denom = [decimal]$InputTokens+[decimal]$WriteTokens+[decimal]$ReadTokens; if ($denom -eq 0) { return $null }; return ([decimal]$ReadTokens*100)/$denom
 }
 
+function ConvertTo-WbUsageLocalBoundary([datetime]$LocalTime) {
+    $offset = [TimeZoneInfo]::Local.GetUtcOffset($LocalTime)
+    ConvertTo-WbUsageUtc ([DateTimeOffset]::new($LocalTime, $offset))
+}
+
 function Get-WbUsageView {
-    param([Parameter(Mandatory=$true)][string]$DbPath,[ValidateSet('today','7d','30d')][string]$Range='7d',[string]$Model,[string]$Search,[int]$Page=1,[int]$PageSize=50,[DateTimeOffset]$Now=([DateTimeOffset]::Now),[string]$PricingPath)
+    param([Parameter(Mandatory=$true)][string]$DbPath,[ValidateSet('today','7d','30d','heatmap')][string]$Range='7d',[string]$Model,[string]$Search,[int]$Page=1,[int]$PageSize=50,[DateTimeOffset]$Now=([DateTimeOffset]::Now),[string]$PricingPath,
+        [Nullable[datetime]]$SelectionStart, [Nullable[datetime]]$SelectionEnd)
     Initialize-WbUsageDb $DbPath
     if ($Page -lt 1) { $Page=1 }; if ($PageSize -lt 1) { $PageSize=50 }; if ($PageSize -gt 500) { $PageSize=500 }
-    $localNow=$Now.ToLocalTime(); $days=if($Range -eq 'today'){1}elseif($Range -eq '7d'){7}else{30}; $startLocal=$localNow.Date.AddDays(-($days-1)); $startOffset=[TimeZoneInfo]::Local.GetUtcOffset($startLocal); $startUtc=ConvertTo-WbUsageUtc ([DateTimeOffset]::new($startLocal,$startOffset)); $endUtc=ConvertTo-WbUsageUtc $Now
+    $today = $Now.ToLocalTime().Date
+    $days = switch ($Range) {
+        'today' { 1 }
+        '7d' { 7 }
+        '30d' { 30 }
+        'heatmap' { 365 + (([int]$today.DayOfWeek + 6) % 7) }
+    }
+    $startLocal = $today.AddDays(1 - $days)
+    $startUtc = ConvertTo-WbUsageLocalBoundary $startLocal
+    $endUtc = ConvertTo-WbUsageUtc $Now
+    $hasSelection = $Range -eq 'heatmap' -and $null -ne $SelectionStart -and $null -ne $SelectionEnd
+    if ($hasSelection) {
+        $SelectionStart = $SelectionStart.Date
+        $SelectionEnd = $SelectionEnd.Date
+    }
     $db=[IO.Path]::GetFullPath($DbPath); $baseWhere='timestamp_utc>=? AND timestamp_utc<=?'; $baseArgs=New-Object 'System.Collections.Generic.List[object]'; $baseArgs.Add($startUtc); $baseArgs.Add($endUtc)
     if (-not [string]::IsNullOrWhiteSpace($Model)) { $baseWhere+=' AND model=?'; $baseArgs.Add($Model) }
     $detailWhere=$baseWhere; $detailArgs=New-Object 'System.Collections.Generic.List[object]'; foreach($arg in $baseArgs){$detailArgs.Add($arg)}
+    if ($hasSelection) {
+        $detailWhere += ' AND timestamp_utc>=? AND timestamp_utc<?'
+        $detailArgs.Add((ConvertTo-WbUsageLocalBoundary $SelectionStart))
+        $detailArgs.Add((ConvertTo-WbUsageLocalBoundary $SelectionEnd.AddDays(1)))
+    }
     if(-not [string]::IsNullOrWhiteSpace($Search)){ $detailWhere+=" AND (instr(lower(id),lower(?))>0 OR instr(lower(session_id),lower(?))>0 OR instr(lower(model),lower(?))>0 OR instr(lower(COALESCE(stop_reason,'')),lower(?))>0)"; for($i=0;$i -lt 4;$i++){$detailArgs.Add($Search)} }
     $countArgs=$detailArgs.ToArray(); $pageArgs=New-Object 'System.Collections.Generic.List[object]'; foreach($arg in $countArgs){$pageArgs.Add($arg)}; $pageArgs.Add($PageSize); $pageArgs.Add(($Page-1)*$PageSize)
     $querySql=@(
@@ -135,23 +160,35 @@ function Get-WbUsageView {
     $pricing=Get-WbUsagePricing $PricingPath
     $summary=@{RequestCount=0;TotalTokens=[long]0;InputTokens=[long]0;OutputTokens=[long]0;CacheWriteTokens=[long]0;CacheReadTokens=[long]0;CacheKnown=$true;CostUsd=[decimal]0;UnpricedCount=0}
     $modelStats=@{}; $bucketCount=if($Range -eq 'today'){24}else{$days}; $buckets=New-Object 'System.Collections.Generic.List[object]'
-    for($i=0;$i -lt $bucketCount;$i++){ $label=if($Range -eq 'today'){$startLocal.AddHours($i).ToString('HH:00')}else{$startLocal.AddDays($i).ToString('yyyy-MM-dd')}; [void]$buckets.Add(@{Label=$label;RequestCount=0;TotalTokens=[long]0;InputTokens=[long]0;OutputTokens=[long]0;CacheWriteTokens=[long]0;CacheReadTokens=[long]0;CacheKnown=$true;CostUsd=[decimal]0;UnpricedCount=0}) }
-    foreach($row in $aggregateRows){
-        $r=New-Object PSObject; foreach($key in $row.Keys){$r|Add-Member -MemberType NoteProperty -Name $key -Value $row[$key]}
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    for($i=0;$i -lt $bucketCount;$i++){ $label=if($Range -eq 'today'){$startLocal.AddHours($i).ToString('HH:00', $invariant)}else{$startLocal.AddDays($i).ToString('yyyy-MM-dd', $invariant)}; [void]$buckets.Add(@{Label=$label;RequestCount=0;TotalTokens=[long]0;InputTokens=[long]0;OutputTokens=[long]0;CacheWriteTokens=[long]0;CacheReadTokens=[long]0;CacheKnown=$true;CostUsd=[decimal]0;UnpricedCount=0}) }
+    foreach ($r in $aggregateRows) {
         $cost=Get-WbUsageCost -Row $r -Pricing $pricing; $tokens=[long]$r.input_tokens+[long]$r.output_tokens+[long]$r.cache_write_tokens+[long]$r.cache_read_tokens; $isKnown=([long]$r.cache_breakdown_known -ne 0)
+        $localTs = ([DateTimeOffset]::Parse([string]$r.timestamp_utc, [Globalization.CultureInfo]::InvariantCulture)).ToLocalTime()
+        $localDate = $localTs.Date
+        $bucketIndex = if ($Range -eq 'today') { $localTs.Hour } else { [int]($localDate - $startLocal).TotalDays }
+        if ($bucketIndex -ge 0 -and $bucketIndex -lt $buckets.Count) {
+            $bucket = $buckets[$bucketIndex]
+            $bucket.RequestCount++
+            $bucket.TotalTokens += $tokens
+            $bucket.InputTokens += [long]$r.input_tokens
+            $bucket.CacheWriteTokens += [long]$r.cache_write_tokens
+            $bucket.CacheReadTokens += [long]$r.cache_read_tokens
+            if (-not $isKnown) { $bucket.CacheKnown = $false }
+            if ($null -eq $cost) { $bucket.UnpricedCount++ } else { $bucket.CostUsd += [decimal]$cost }
+        }
+        if ($hasSelection -and ($localDate -lt $SelectionStart -or $localDate -gt $SelectionEnd)) { continue }
         $summary.RequestCount++; $summary.TotalTokens+=$tokens; $summary.InputTokens+=[long]$r.input_tokens; $summary.OutputTokens+=[long]$r.output_tokens; $summary.CacheWriteTokens+=[long]$r.cache_write_tokens; $summary.CacheReadTokens+=[long]$r.cache_read_tokens; if(-not $isKnown){$summary.CacheKnown=$false}; if($null -eq $cost){$summary.UnpricedCount++}else{$summary.CostUsd += [decimal]$cost}
         $modelKey=[string]$r.model; if(-not $modelStats.ContainsKey($modelKey)){$modelStats[$modelKey]=@{Model=$modelKey;RequestCount=0;TotalTokens=[long]0;InputTokens=[long]0;OutputTokens=[long]0;CacheWriteTokens=[long]0;CacheReadTokens=[long]0;CacheKnown=$true;CostUsd=[decimal]0;UnpricedCount=0}}
         $ms=$modelStats[$modelKey]; $ms.RequestCount++; $ms.TotalTokens+=$tokens; $ms.InputTokens+=[long]$r.input_tokens; $ms.OutputTokens+=[long]$r.output_tokens; $ms.CacheWriteTokens+=[long]$r.cache_write_tokens; $ms.CacheReadTokens+=[long]$r.cache_read_tokens; if(-not $isKnown){$ms.CacheKnown=$false}; if($null -eq $cost){$ms.UnpricedCount++}else{$ms.CostUsd += [decimal]$cost}
-        $localTs=([DateTimeOffset]::Parse([string]$r.timestamp_utc,[Globalization.CultureInfo]::InvariantCulture)).ToLocalTime(); $bucketIndex=if($Range -eq 'today'){$localTs.Hour}else{[int]($localTs.Date-$startLocal.Date).TotalDays}
-        if($bucketIndex -ge 0 -and $bucketIndex -lt $buckets.Count){$b=$buckets[$bucketIndex];$b.RequestCount++;$b.TotalTokens+=$tokens;$b.InputTokens+=[long]$r.input_tokens;$b.OutputTokens+=[long]$r.output_tokens;$b.CacheWriteTokens+=[long]$r.cache_write_tokens;$b.CacheReadTokens+=[long]$r.cache_read_tokens;if(-not $isKnown){$b.CacheKnown=$false};if($null -eq $cost){$b.UnpricedCount++}else{$b.CostUsd += [decimal]$cost}}
     }
     $series=New-Object 'System.Collections.Generic.List[object]'; foreach($b in $buckets){$dayCost=if($b.UnpricedCount){$null}else{$b.CostUsd}; [void]$series.Add(@{Label=$b.Label;CostUsd=$dayCost;RequestCount=$b.RequestCount;TotalTokens=$b.TotalTokens;CacheHitRate=(Get-WbUsageRate $b.InputTokens $b.CacheWriteTokens $b.CacheReadTokens $b.CacheKnown)})}
     $models=New-Object 'System.Collections.Generic.List[object]'; foreach($name in @($modelStats.Keys|Sort-Object)){ $m=$modelStats[$name]; $mCost=if($m.UnpricedCount){$null}else{$m.CostUsd}; [void]$models.Add(@{Model=$m.Model;CostUsd=$mCost;RequestCount=$m.RequestCount;TotalTokens=$m.TotalTokens;CacheHitRate=(Get-WbUsageRate $m.InputTokens $m.CacheWriteTokens $m.CacheReadTokens $m.CacheKnown);InputTokens=$m.InputTokens;OutputTokens=$m.OutputTokens;CacheWriteTokens=$m.CacheWriteTokens;CacheReadTokens=$m.CacheReadTokens}) }
     $summaryCost=if($summary.UnpricedCount){$null}else{$summary.CostUsd}; $summaryRate=Get-WbUsageRate $summary.InputTokens $summary.CacheWriteTokens $summary.CacheReadTokens $summary.CacheKnown
     $options=New-Object 'System.Collections.Generic.List[string]'; foreach($o in $optionRows){[void]$options.Add([string]$o['model'])}
     $total=0; if($countRows.Count -gt 0){$total=[int]$countRows[0]['total_count']}
-    $pageRows=New-Object 'System.Collections.Generic.List[object]'; foreach($row in $pageRaw){$r=New-Object PSObject;foreach($key in $row.Keys){$r|Add-Member -MemberType NoteProperty -Name $key -Value $row[$key]};[void]$pageRows.Add(@{Id=$r.id;TimestampUtc=$r.timestamp_utc;Model=$r.model;CostUsd=(Get-WbUsageCost $r $pricing);InputTokens=$r.input_tokens;OutputTokens=$r.output_tokens;CacheWriteTokens=$r.cache_write_tokens;CacheReadTokens=$r.cache_read_tokens;CacheHitRate=(Get-WbUsageRate $r.input_tokens $r.cache_write_tokens $r.cache_read_tokens ([long]$r.cache_breakdown_known -ne 0));StopReason=$r.stop_reason})}
-    return @{Summary=@{CostUsd=$summaryCost;RequestCount=$summary.RequestCount;TotalTokens=$summary.TotalTokens;CacheHitRate=$summaryRate;UnpricedCount=$summary.UnpricedCount};Series=$series.ToArray();Models=$models.ToArray();Rows=$pageRows.ToArray();ModelOptions=$options.ToArray();TotalRows=$total;Page=$Page;PageSize=$PageSize}
+    $pageRows=New-Object 'System.Collections.Generic.List[object]'; foreach($r in $pageRaw){[void]$pageRows.Add(@{Id=$r.id;TimestampUtc=$r.timestamp_utc;Model=$r.model;CostUsd=(Get-WbUsageCost $r $pricing);InputTokens=$r.input_tokens;OutputTokens=$r.output_tokens;CacheWriteTokens=$r.cache_write_tokens;CacheReadTokens=$r.cache_read_tokens;CacheHitRate=(Get-WbUsageRate $r.input_tokens $r.cache_write_tokens $r.cache_read_tokens ([long]$r.cache_breakdown_known -ne 0));StopReason=$r.stop_reason})}
+    return @{Range=$Range;Summary=@{CostUsd=$summaryCost;RequestCount=$summary.RequestCount;TotalTokens=$summary.TotalTokens;CacheHitRate=$summaryRate;UnpricedCount=$summary.UnpricedCount};Series=$series.ToArray();Models=$models.ToArray();Rows=$pageRows.ToArray();ModelOptions=$options.ToArray();TotalRows=$total;Page=$Page;PageSize=$PageSize}
 }
 
 function Save-WbUsageTraeSnapshot {

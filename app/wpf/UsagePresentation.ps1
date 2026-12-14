@@ -1,4 +1,6 @@
-﻿function Get-WbUsageField {
+﻿. (Join-Path $PSScriptRoot 'UsageHeatmap.ps1')
+
+function Get-WbUsageField {
     param([object]$Object, [string]$Name)
     if ($null -eq $Object) { return $null }
     if ($Object -is [System.Collections.IDictionary]) {
@@ -16,6 +18,11 @@ function Format-WbUsageNumber {
     try { return ([double]$Value).ToString('N0', [Globalization.CultureInfo]::CurrentCulture) } catch { return '—' }
 }
 
+function Format-WbUsageQuotaNumber {
+    param([object]$Value)
+    try { return ([decimal]$Value).ToString('0.############################', [Globalization.CultureInfo]::CurrentCulture) } catch { return '—' }
+}
+
 function Format-WbUsageCost {
     param([object]$Value)
     if ($null -eq $Value) { return '—' }
@@ -29,6 +36,8 @@ function Get-WbUsagePresentationQuery {
     if ($View.TableTab -eq 'rows') { $search = [string]$View.Search }
     return [pscustomobject]@{
         Range = [string]$View.Range
+        SelectionStart = $View.Heatmap.Start
+        SelectionEnd = $View.Heatmap.End
         App = [string]$View.App
         Model = $View.Model
         Search = $search
@@ -54,6 +63,7 @@ function Initialize-WbUsagePresentation {
         Range = 'today'; App = 'all'; Model = $null; Search = ''; Page = 1; PageSize = 50
         TableTab = 'rows'; Data = $null; Quota = $null; StatusText = '待查询'; Busy = $false
         Rendering = $false; ColumnsOpen = $false; ChartCollapsed = $false
+        Heatmap = @{ Metric = 'TotalTokens'; Anchor = $null; Start = $null; End = $null }
         ColumnVisibility = @{ rows = @{}; models = @{} }; ColumnVisibilityTab = 'rows'; QueryCorrectionPending = $false; QueryCommand = $null
         LastDetail = $null
     }
@@ -71,11 +81,17 @@ function Initialize-WbUsagePresentation {
         }
     }.GetNewClosure()
 
+    $view.Heatmap.QueryAction = $queryAction
     $range = & $find 'UsageRange'
     $range.Add_SelectionChanged({
         if ($view.Rendering) { return }
         $item = $range.SelectedItem
-        if ($item -and $item.Tag) { $view.Range = [string]$item.Tag; $view.Page = 1; & $queryAction }
+        if ($item -and $item.Tag) {
+            $view.Range = [string]$item.Tag
+            $view.Heatmap.Anchor = $view.Heatmap.Start = $view.Heatmap.End = $null
+            $view.Page = 1
+            & $queryAction
+        }
     }.GetNewClosure())
 
     foreach ($entry in @(@('UsageAppAll','all'), @('UsageAppClaude','claude'), @('UsageAppTrae','trae'))) {
@@ -83,7 +99,15 @@ function Initialize-WbUsagePresentation {
         $appValue = $entry[1]
         $radio.Add_Checked({
             if ($view.Rendering) { return }
-            if ($view.App -ne $appValue) { $view.App = $appValue; $view.Page = 1; & $queryAction }
+            if ($view.App -ne $appValue) {
+                if ($view.App -eq 'trae' -or $appValue -eq 'trae') {
+                    $view.Model = $null; $view.Search = ''
+                    $view.Heatmap.Metric = 'TotalTokens'
+                    $view.Heatmap.Anchor = $view.Heatmap.Start = $view.Heatmap.End = $null
+                    (& $find 'UsageDetailDrawer').Visibility = 'Collapsed'
+                }
+                $view.App = $appValue; $view.Page = 1; & $queryAction
+            }
         }.GetNewClosure())
     }
 
@@ -128,6 +152,7 @@ function Initialize-WbUsagePresentation {
     $grid = & $find 'UsageGrid'
     $getFieldScript = (Get-Command Get-WbUsageField -CommandType Function).ScriptBlock
     $showDetailScript = (Get-Command Show-WbUsageDetail -CommandType Function).ScriptBlock
+    (& $find 'UsageBilling').Add_Click({ [void]$showDetailScript.Invoke($view, $null) }.GetNewClosure())
     $grid.Add_MouseDoubleClick({
         if ($view.TableTab -eq 'models') {
             $modelName = [string]$getFieldScript.Invoke($grid.SelectedItem, 'Model')[0]
@@ -191,6 +216,33 @@ function Show-WbUsageDetail {
         @('输入 Token','InputText'), @('输出 Token','OutputText'), @('缓存写入','CacheWriteText'),
         @('缓存读取','CacheReadText'), @('缓存命中率','CacheHitRateText'), @('结束原因','StopReason')
     )
+    $title = $View.Root.FindName('UsageDetailTitle')
+    $title.Text = '请求详情'
+    if ($null -eq $Row) {
+        $title.Text = 'TRAE 账期详情 · 不随日期筛选'
+        $Row = [ordered]@{'CUE 总消耗（Token）'=(Format-WbUsageNumber $View.Data.CueTokens)}
+        if ($View.Data.OveragePanel) { $Row['本期超额用量'] = $View.Data.OveragePanel }
+        if ($View.Data.EnterprisePanel) { $Row['企业内置模型'] = $View.Data.EnterprisePanel }
+        foreach ($item in $View.Data.BillingModels) { $Row['本期 · ' + $item.model] = '￥' + $item.used }
+        foreach ($group in @($View.Data.Periods) + @($View.Data.Limits)) {
+            if (-not $group) { continue }
+            $prefix = if ($group.'周期') { $group.'周期' } else { '配额' }
+            foreach ($prop in ($group.PSObject.Properties | Sort-Object Name)) {
+                if ($prop.Name -ne '周期') { $Row["$prefix · $($prop.Name)"] = $prop.Value }
+            }
+        }
+        $keys = foreach ($name in $Row.Keys) { ,@($name,$name) }
+    } elseif ($View.Data.IsTrae) {
+        $title.Text = 'TRAE 用量详情'
+        $keys = @(
+            @('时间（北京时间）','TimeLocal'), @('模型','Model'), @('客户端','Client'), @('消耗来源','Source'),
+            @('Token 消耗','TotalTokensText'), @('调用模型次数','RequestText'),
+            @('输入 Token','InputText'), @('输出 Token','OutputText'), @('读取 Cache Token','CacheReadText'),
+            @('缓存写入/命中 Token','CacheWriteText'), @('折前 Token 消耗','OriginalTokens'),
+            @('折前输入','OriginalInput'), @('折前输出','OriginalOutput'), @('折前读取缓存','OriginalRead'),
+            @('折前缓存写入/命中','OriginalWrite'), @('Session ID','Id')
+        )
+    }
     foreach ($pair in $keys) {
         $label = New-Object System.Windows.Controls.TextBlock
         $label.Text = [string]$pair[0]; $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.TextMuted'); $label.FontSize = 10.5; $label.Margin = '0,5,0,1'
@@ -220,7 +272,13 @@ function Set-WbUsagePresentationData {
         $summary = Get-WbUsageField $Data 'Summary'
         $unpriced = Get-WbUsageField $summary 'UnpricedCount'
         $cost = Get-WbUsageField $summary 'CostUsd'
-        $unknownTrae = ($View.App -eq 'trae')
+        $trae = $View.App -eq 'trae'
+        $unknownTrae = $trae -and -not ($Data.IsTrae -and $Data.ExportedUtc)
+        $root.FindName('UsageBilling').Visibility = if ($trae -and -not $unknownTrae) { 'Visible' } else { 'Collapsed' }
+        $root.FindName('UsageCostLabel').Text = if ($trae) { '用量记录' } else { '记录成本 · USD' }
+        $root.FindName('UsageRequestLabel').Text = if ($trae) { '模型调用次数' } else { '请求数' }
+        $root.FindName('UsageCacheLabel').Text = if ($trae) { '读取缓存 Token' } else { '缓存命中率' }
+        $root.FindName('UsageTabRows').Content = if ($trae) { '用量明细' } else { '请求明细' }
         $root.FindName('UsageCost').Text = if ($unknownTrae -or $null -eq $cost -or ([double]$unpriced -gt 0)) { '—' } else { Format-WbUsageCost $cost }
         $root.FindName('UsageRequests').Text = if ($unknownTrae) { '—' } else { Format-WbUsageNumber (Get-WbUsageField $summary 'RequestCount') }
         $models = @(Get-WbUsageField $Data 'Models')
@@ -235,13 +293,19 @@ function Set-WbUsagePresentationData {
         $root.FindName('UsageTokens').Text = if ($unknownTrae) { '—' } elseif ($null -ne $summaryTokens) { Format-WbUsageNumber $summaryTokens } elseif ($hasTokens) { Format-WbUsageNumber $tokenTotal } else { '—' }
         $hitRate = Get-WbUsageField $summary 'CacheHitRate'
         $root.FindName('UsageCacheRate').Text = if ($unknownTrae -or $null -eq $hitRate) { '—' } else { ([double]$hitRate).ToString('0.0', [Globalization.CultureInfo]::CurrentCulture) + '%' }
-        $root.FindName('UsageDrill').Text = if ($unknownTrae) { 'TRAE 逐请求统计不可用 · 请查看官方用量或手工记录额度' } elseif ($View.Model) { 'Claude Code 本地统计 · 模型：' + [string]$View.Model } else { 'Claude Code 本地统计' }
+        if ($trae -and -not $unknownTrae) {
+            $root.FindName('UsageCost').Text = Format-WbUsageNumber $summary.Records
+            $root.FindName('UsageCacheRate').Text = Format-WbUsageNumber $summary.CacheReadTokens
+            $root.FindName('UsageDrill').Text = 'TRAE · 官方明细 ' + ([datetimeoffset]::Parse($Data.ExportedUtc)).ToOffset([timespan]::FromHours(8)).ToString('MM-dd HH:mm')
+        } elseif ($unknownTrae) { $root.FindName('UsageDrill').Text = '点击同步获取 TRAE 用量明细' }
+        elseif ($View.Model) { $root.FindName('UsageDrill').Text = 'Claude Code 本地统计 · 模型：' + [string]$View.Model }
+        else { $root.FindName('UsageDrill').Text = 'Claude Code 本地统计' }
 
         $quotaSummary = $root.FindName('UsageQuotaSummary'); $quotaSource = $root.FindName('UsageQuotaSource')
         $total = Get-WbUsageField $Quota 'Total'; $used = Get-WbUsageField $Quota 'Used'
         if ($null -ne $Quota -and $null -ne $total -and $null -ne $used) {
             $unit = [string](Get-WbUsageField $Quota 'Unit'); if (-not $unit) { $unit = '额度' }
-            $quotaSummary.Text = (Format-WbUsageNumber $used) + ' / ' + (Format-WbUsageNumber $total) + ' ' + $unit
+            $quotaSummary.Text = (Format-WbUsageQuotaNumber $used) + ' / ' + (Format-WbUsageQuotaNumber $total) + ' ' + $unit
             $source = Get-WbUsageField $Quota 'Source'; $period = Get-WbUsageField $Quota 'ResetText'
             $sourceLabel = switch ([string]$source) {
                 'manual' { '手工记录' }
@@ -251,10 +315,15 @@ function Set-WbUsagePresentationData {
                 default { if ($source) { '来源：' + [string]$source } else { '手工记录' } }
             }
             $quotaSource.Text = $sourceLabel + $(if ($period) { ' · ' + [string]$period } else { '' })
-        } else { $quotaSummary.Text = '手工录入后显示'; $quotaSource.Text = '额度未记录' }
+        } else { $quotaSummary.Text = '同步或手工录入后显示'; $quotaSource.Text = '额度未记录' }
 
-        $root.FindName('UsageStatus').Text = if ($Busy) { '查询中…' } elseif ($StatusText) { $StatusText } else { '已更新' }
-        Set-WbUsageChart -View $View -Series @(Get-WbUsageField $Data 'Series')
+        $root.FindName('UsageStatus').Text = if ($StatusText) { $StatusText } elseif ($Busy) { '查询中…' } else { '已更新' }
+        if ($View.Range -ne 'heatmap') {
+            $root.FindName('UsageChartEmpty').Text = '暂无趋势数据'
+            $series = if ((Get-WbUsageField $Data 'Range') -ne 'heatmap') { @(Get-WbUsageField $Data 'Series') }
+            Set-WbUsageChart -View $View -Series $series
+        }
+        Update-WbUsageHeatmap $View
         $incompatibleModel = Set-WbUsageModelOptions -View $View -Options @(Get-WbUsageField $Data 'ModelOptions')
         Set-WbUsageGrid -View $View -Data $Data
     } finally { $View.Rendering = $false }
@@ -290,6 +359,10 @@ function Set-WbUsageChart {
         $barHeight = if ($null -eq $tokens -or [double]$tokens -le 0) { 0 } else { [Math]::Max(2, 92 * [double]$tokens / $max) }
         $cost = Get-WbUsageField $point 'CostUsd'; $requests = Get-WbUsageField $point 'RequestCount'
         $tip = $label + "`nToken: " + $(if ($null -eq $tokens) { '—' } else { Format-WbUsageNumber $tokens }) + "`n请求: " + (Format-WbUsageNumber $requests) + "`n成本: " + (Format-WbUsageCost $cost)
+        if ($View.Data.IsTrae) {
+            $tip = "{0}`nToken 消耗 {1}`n模型调用 {2}`n读取缓存 {3}`n记录 {4}" -f $label,(Format-WbUsageNumber $tokens),(Format-WbUsageNumber $requests),(Format-WbUsageNumber $point.CacheReadTokens),(Format-WbUsageNumber $point.Records)
+            if ($label -match '^\d{4}-\d{2}-\d{2}$') { $label = $label.Substring(5) }
+        }
         $column = New-Object System.Windows.Controls.Grid
         $column.Width = 44; $column.Height = 118; $column.Margin = '1,0'; $column.ToolTip = $tip
         [void]$column.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition))
@@ -324,7 +397,7 @@ function Set-WbUsageModelOptions {
         $View.Model = $null; $selected = $all
     } else { $hadIncompatibleModel = $false }
     $combo.SelectedItem = $selected
-    return [bool]($hadIncompatibleModel -and $View.App -ne 'trae')
+    return [bool]($hadIncompatibleModel -and ($View.App -ne 'trae' -or $View.Data.IsTrae))
 }
 
 function Set-WbUsageGrid {
@@ -341,7 +414,16 @@ function Set-WbUsageGrid {
     $visibility = $View.ColumnVisibility[$tabMode]
     if ($null -eq $visibility) { $visibility = @{}; $View.ColumnVisibility[$tabMode] = $visibility }
     $grid.Columns.Clear()
-    $columns = if ($View.TableTab -eq 'models') {
+    $columns = if ($Data.IsTrae) {
+        if ($View.TableTab -eq 'models') {
+            @(@('Model','模型',180), @('Records','记录数',72))
+        } else {
+            @(@('TimeLocal','北京时间',155), @('Model','模型',170))
+        }
+        @(@('TotalTokensText','Token 消耗',110), @('RequestText','模型调用',76), @('InputText','输入',100), @('OutputText','输出',90),
+          @('CacheReadText','读取缓存',108), @('CacheWriteText','缓存写入/命中',116), @('OriginalTokens','折前消耗',115))
+        if ($View.TableTab -ne 'models') { @(@('Source','消耗来源',96), @('Client','客户端',115)) }
+    } elseif ($View.TableTab -eq 'models') {
         @(@('Model','模型', '*'), @('CostText','成本 USD',90), @('RequestText','请求数',72), @('TotalTokensText','Token 总量',92), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
     } else {
         @(@('TimestampUtc','时间 (UTC)',145), @('Model','模型','*'), @('CostText','成本 USD',90), @('InputText','输入',75), @('OutputText','输出',75), @('CacheWriteText','缓存写入',82), @('CacheReadText','缓存读取',82), @('CacheHitRateText','命中率',70))
@@ -374,6 +456,14 @@ function Set-WbUsageGrid {
         }
         $input = Get-WbUsageField $row 'InputTokens'; $output = Get-WbUsageField $row 'OutputTokens'; $write = Get-WbUsageField $row 'CacheWriteTokens'; $read = Get-WbUsageField $row 'CacheReadTokens'
         $entry['TotalTokensText'] = if ($null -eq $input -and $null -eq $output -and $null -eq $write -and $null -eq $read) { '—' } else { Format-WbUsageNumber (([double]$input)+([double]$output)+([double]$write)+([double]$read)) }
+        if ($Data.IsTrae) {
+            $entry.TotalTokensText = Format-WbUsageNumber $row.TotalTokens
+            $entry.Source = $row.Source; $entry.Client = $row.Client
+            if ($row.TimestampUtc) { $entry.TimeLocal = ([datetimeoffset]::Parse($row.TimestampUtc)).ToOffset([timespan]::FromHours(8)).ToString('yyyy-MM-dd HH:mm:ss') }
+            foreach ($field in 'Records','OriginalTokens','OriginalInput','OriginalOutput','OriginalRead','OriginalWrite') {
+                $entry[$field] = Format-WbUsageNumber $row.$field
+            }
+        }
         [pscustomobject]$entry
     }
     $formattedRows = @($formatted)
@@ -381,7 +471,7 @@ function Set-WbUsageGrid {
     $root.FindName('UsageGridEmpty').Visibility = if ($formattedRows.Length -gt 0) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
     $totalRows = Get-WbUsageField $Data 'TotalRows'; $page = Get-WbUsageField $Data 'Page'; $pageSize = Get-WbUsageField $Data 'PageSize'
     if ($null -eq $totalRows) { $totalRows = 0 }; if ($null -eq $page) { $page = $View.Page }; if ($null -eq $pageSize) { $pageSize = $View.PageSize }
-    $View.Page = [int]$page
+    if (-not $View.Busy) { $View.Page = [int]$page }
     $isModelSummary = ($tabMode -eq 'models')
     $pager = $root.FindName('UsagePager')
     $pager.Visibility = if ($isModelSummary) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }

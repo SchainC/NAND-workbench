@@ -753,6 +753,41 @@ function Test-WbUsageManualDecimalValidation {
     $script:UsageDecimalValidationPassed = $true
 }
 
+function Wait-WbUsageHeatmapTestQuery {
+    $deadline = [datetime]::Now.AddSeconds(12)
+    while ($script:Usage.Timer.IsEnabled -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    if ($script:Usage.Timer.IsEnabled -or $script:Usage.StatusText -like '读取失败：*') {
+        throw ('热力图查询未完成：' + $script:Usage.StatusText)
+    }
+    $script:Window.UpdateLayout()
+}
+
+function Invoke-WbUsageHeatmapIntegrationTest {
+    $root = $script:Usage.View.Root
+    $range = $root.FindName('UsageRange')
+    [void](Select-ComboText $range '近 53 周')
+    Wait-WbUsageHeatmapTestQuery
+    $cells = @($root.FindName('UsageHeatmapDays').Children | Where-Object { $_.Visibility -eq 'Visible' })
+    $used = $cells | Where-Object { $_.Content -gt 0 } | Select-Object -First 1
+    $unused = $cells | Where-Object { $_.Content -eq 0 } | Select-Object -First 1
+    if ($script:Usage.Data.Range -ne 'heatmap' -or $script:Usage.Data.Summary.RequestCount -ne 1 -or -not $used -or -not $unused) {
+        throw '热力图未读取隔离数据库中的合成请求。'
+    }
+    Invoke-FtClick $unused
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.RequestCount -ne 0 -or $script:Usage.Data.TotalRows -ne 0) { throw '空白日期未过滤汇总和请求明细。' }
+
+    Invoke-FtClick $used
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 31 -or $script:Usage.Data.TotalRows -ne 1 -or $script:Usage.Data.Rows[0].Id -ne 'integration-first-visit') {
+        throw '选中有用量日期后，汇总和明细未匹配合成请求。'
+    }
+    if ($used.BorderThickness.Left -le 0) { throw '选中的日期没有显示高亮。' }
+    Invoke-FtClick $root.FindName('UsageHeatmapClear')
+    Wait-WbUsageHeatmapTestQuery
+    $script:UsageHeatmapTestPassed = $true
+}
+
 function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
@@ -783,6 +818,10 @@ function Capture-Screens {
                     }
                     if (-not $script:Usage.LastScanSuccess) { throw ('AI 用量集成读取失败：' + $script:Usage.StatusText) }
                 }
+                if ($page -eq 'Usage' -and $env:WB_USAGE_TEST_HEATMAP) {
+                    if (-not $script:UsageHeatmapTestPassed) { Invoke-WbUsageHeatmapIntegrationTest }
+                    else { Wait-WbUsageHeatmapTestQuery }
+                }
                 $root = $script:Ui.RootLayout
                 $rw = [int][Math]::Ceiling($root.ActualWidth); $rh = [int][Math]::Ceiling($root.ActualHeight)
                 if ($rw -le 0 -or $rh -le 0) { continue }
@@ -804,7 +843,7 @@ function Capture-Screens {
     }
     if ($env:WB_USAGE_TEST_RESYNC -and $pages -contains 'Usage') {
         $before = $script:Usage.LastScanAttempt
-        Start-WbUsageManualSync
+        Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force
         $deadline = [datetime]::Now.AddSeconds(12)
         while ((-not $script:Usage.LastScanAttempt -or ($before -and $script:Usage.LastScanAttempt -le $before) -or $script:Usage.Active -or $script:Usage.Jobs.Count -gt 0) -and [datetime]::Now -lt $deadline) { Pump-Ui }
         if ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0 -or $script:Usage.LastSyncStatus -notlike '扫描完成*') { throw ('模拟刷新未成功：' + $script:Usage.StatusText) }
@@ -825,6 +864,7 @@ function Capture-Screens {
             DialogThemeTest = [bool]$env:WB_USAGE_TEST_MODAL_THEME
             DialogContrastRatios = @($script:UsageDialogContrastResults | ForEach-Object { @{ Name = $_.Name; Ratio = [Math]::Round($_.Ratio,2) } })
             ManualDecimalValidation = [bool]$script:UsageDecimalValidationPassed
+            HeatmapTest = [bool]$script:UsageHeatmapTestPassed
         }
         [IO.File]::WriteAllText((Join-Path $ScreenshotDir 'usage-test-result.json'), (ConvertTo-Json -InputObject $usageTestResult -Depth 3), (New-Object Text.UTF8Encoding($false)))
     }

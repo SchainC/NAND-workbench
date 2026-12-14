@@ -4521,6 +4521,7 @@ try {
             Write-Diag 'Closed'
             foreach ($timer in @($script:UiTimer, $script:ReminderTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
             Stop-SyncScan
+            if (Get-Command Stop-WbTraeBackground -ErrorAction SilentlyContinue) { Stop-WbTraeBackground }
             if (Get-Command Stop-WbUsageSupport -ErrorAction SilentlyContinue) {
                 try { Stop-WbUsageSupport } catch { Write-AppLog ('释放 AI 用量资源失败：' + $_.Exception.Message) }
             }
@@ -4577,6 +4578,8 @@ try {
             }
         })
 
+    . (Join-Path $script:WpfDir 'TraeSync.ps1')
+    Initialize-WbTraeBackground
     $script:SyncTimer.Start()
     $script:WpfApplication = [System.Windows.Application]::new()
     $script:WpfApplication.ShutdownMode = [System.Windows.ShutdownMode]::OnLastWindowClose
@@ -4589,6 +4592,7 @@ try {
         Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"')) -WorkingDirectory $PSScriptRoot
     }
 } catch {
+    if (Get-Command Stop-WbTraeBackground -ErrorAction SilentlyContinue) { Stop-WbTraeBackground }
     if (Get-Command Stop-WbUsageSupport -ErrorAction SilentlyContinue) { try { Stop-WbUsageSupport } catch { Write-AppLog ('异常退出释放 AI 用量资源失败：' + $_.Exception.Message) } }
     Stop-SyncScan
     Write-AppLog ('运行失败：' + $_.Exception.ToString())

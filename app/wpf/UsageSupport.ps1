@@ -11,8 +11,10 @@ function script:Initialize-WbUsageSupport($Root) {
         }
     }
     if (-not $script:Usage.PresentationModule) {
-        $content = [IO.File]::ReadAllText($presentationPath, [Text.Encoding]::UTF8)
-        $script:Usage.PresentationModule = New-Module -Name 'WbUsagePresentation' -ScriptBlock ([scriptblock]::Create($content))
+        $script:Usage.PresentationModule = New-Module -Name 'WbUsagePresentation' -ArgumentList $presentationPath -ScriptBlock {
+            param($Path)
+            . $Path
+        }
     }
     $onQuery = { param($query) Start-WbUsageQuery $query }.GetNewClosure()
     $onSync = { Start-WbUsageManualSync }.GetNewClosure()
@@ -29,12 +31,13 @@ function script:Initialize-WbUsageSupport($Root) {
     $script:Usage.DbPath = Join-Path $usageDir 'usage.db'
     $script:Usage.SettingsPath = Join-Path $usageDir 'settings.json'
     $script:Usage.AppDir = [IO.Path]::GetFullPath((Join-Path $script:WpfDir '..'))
-    $script:Usage.Settings = @{ Root = ''; RefreshOnVisible = $true }
+    $script:Usage.Settings = @{ Root = ''; RefreshOnVisible = $true; AutoTrae = $true }
     if ([IO.File]::Exists($script:Usage.SettingsPath)) {
         try {
             $saved = [IO.File]::ReadAllText($script:Usage.SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
             $script:Usage.Settings.Root = [string]$saved.Root
             $script:Usage.Settings.RefreshOnVisible = [bool]$saved.RefreshOnVisible
+            if ($null -ne $saved.AutoTrae) { $script:Usage.Settings.AutoTrae = [bool]$saved.AutoTrae }
         } catch { Write-AppLog ('AI 用量设置读取失败：' + $_.Exception.Message) }
     }
     $script:Usage.Timer = New-Object System.Windows.Threading.DispatcherTimer
@@ -91,6 +94,7 @@ function script:Start-WbUsageQuery($InputObject = $null) {
     $script:Usage.Generation++
     $payload = @{
         Range = [string]$InputObject.Range; Model = [string]$InputObject.Model
+        SelectionStart = $InputObject.SelectionStart; SelectionEnd = $InputObject.SelectionEnd
         App = [string]$InputObject.App; Search = [string]$InputObject.Search; Page = [int]$InputObject.Page
         PageSize = [int]$InputObject.PageSize; Root = [string]$script:Usage.Settings.Root
     }
@@ -111,6 +115,7 @@ function script:Start-WbUsageSync($InputObject = $null, [switch]$Force, [switch]
     if (-not $SameGeneration) { $script:Usage.Generation++ }
     $payload = @{
         Range = [string]$InputObject.Range; Model = [string]$InputObject.Model
+        SelectionStart = $InputObject.SelectionStart; SelectionEnd = $InputObject.SelectionEnd
         App = [string]$InputObject.App; Search = [string]$InputObject.Search; Page = [int]$InputObject.Page
         PageSize = [int]$InputObject.PageSize; Root = [string]$script:Usage.Settings.Root; Automatic = [bool]$Automatic
     }
@@ -118,7 +123,9 @@ function script:Start-WbUsageSync($InputObject = $null, [switch]$Force, [switch]
 }
 
 function script:Start-WbUsageManualSync {
-    Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force
+    $query = Get-WbUsagePresentationQuery -View $script:Usage.View
+    if ($query.App -ne 'trae') { Start-WbUsageSync $query -Force }
+    if ($query.App -ne 'claude') { Start-WbTraeRefresh }
 }
 
 function script:Add-WbUsageJob([string]$Kind, $Payload, [int]$Generation) {
@@ -126,9 +133,10 @@ function script:Add-WbUsageJob([string]$Kind, $Payload, [int]$Generation) {
     if ($Kind -eq 'Query') { $script:Usage.Jobs = @($script:Usage.Jobs | Where-Object { $_.Kind -ne 'Query' }) }
     $script:Usage.Jobs += [pscustomobject]@{ Kind = $Kind; Payload = $Payload; Generation = $Generation }
     if ((Test-WbUiVisible) -and $script:CurrentPage -eq 'Usage') {
+        $message = '正在读取本地用量数据…'
         if ($script:Usage.Data) {
-            Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText '正在读取本地用量数据…' -Busy
-        } else { $script:Usage.View.Root.FindName('UsageStatus').Text = '正在读取本地用量数据…' }
+            Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $message -Busy
+        } else { $script:Usage.View.Root.FindName('UsageStatus').Text = $message }
     }
     if ($script:Usage.Timer) { $script:Usage.Timer.Start() }
 }
@@ -160,8 +168,12 @@ function script:Start-WbUsageJobProcess($Job) {
             $availability = $true
         } else { $availability = $true }
         if ($payload.App -eq 'trae') {
-            $view = @{ Summary = @{ CostUsd = $null; RequestCount = $null; TotalTokens = $null; CacheHitRate = $null; UnpricedCount = $null }; Series = @(); Models = @(); Rows = @(); ModelOptions = @(); TotalRows = 0; Page = $payload.Page; PageSize = $payload.PageSize }
-        } else { $view = Get-WbUsageView -DbPath $dbPath -Range $payload.Range -Model $payload.Model -Search $payload.Search -Page $payload.Page -PageSize $payload.PageSize }
+            . (Join-Path $appDir 'UsageTraeStore.ps1')
+            $view = Get-WbTraeView $dbPath $payload
+        } else {
+            $view = Get-WbUsageView -DbPath $dbPath -Range $payload.Range -Model $payload.Model -Search $payload.Search `
+                -Page $payload.Page -PageSize $payload.PageSize -SelectionStart $payload.SelectionStart -SelectionEnd $payload.SelectionEnd
+        }
         $quota = Get-WbUsageTraeSnapshot -DbPath $dbPath
         $rowsImported = if ($null -ne $scan) { [int]@($scan.Rows).Count } else { 0 }
         [pscustomobject]@{ Success = $true; View = $view; Quota = $quota; Warnings = @($warnings); Files = $files; RowsImported = $rowsImported; Available = $availability }
@@ -224,7 +236,7 @@ function script:Invoke-WbUsagePump {
                 if ($active.Job.Kind -eq 'Sync') { $script:Usage.StatusText = Get-WbUsageStatusText }
                 Write-AppLog ('AI 用量后台操作失败：' + $errorText)
             }
-            if (Test-WbUiVisible -and $script:CurrentPage -eq 'Usage') {
+            if ((Test-WbUiVisible) -and $script:CurrentPage -eq 'Usage') {
                 if ($script:Usage.Data) { Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $script:Usage.StatusText }
                 else { $script:Usage.View.Root.FindName('UsageStatus').Text = $script:Usage.StatusText }
             }
@@ -263,6 +275,11 @@ function script:Set-WbUsagePageVisible([bool]$Visible) {
 }
 
 function script:Get-WbUsageStatusText {
+    if ($script:Usage.App -ne 'claude' -and $script:TraeStatus) { return $script:TraeStatus }
+    if ($script:Usage.App -eq 'trae') {
+        if ($script:Usage.Data.ExportedUtc) { return '明细更新于 ' + ([datetimeoffset]::Parse($script:Usage.Data.ExportedUtc)).ToLocalTime().ToString('MM-dd HH:mm') }
+        return '点击同步，首次使用需登录 TRAE 企业版'
+    }
     if ($script:Usage.LastScanSuccess) {
         return "$( $script:Usage.LastSyncStatus ) · 上次扫描 $($script:Usage.LastScanSuccess.ToLocalTime().ToString('HH:mm:ss'))"
     }
@@ -279,25 +296,27 @@ function script:Request-WbUsageVisibleRefresh {
 
 function script:Save-WbUsageSettings($Settings) {
     $path = [string]$script:Usage.SettingsPath
-    $json = ConvertTo-Json -InputObject @{ Root = [string]$Settings.Root; RefreshOnVisible = [bool]$Settings.RefreshOnVisible } -Depth 3
+    $values = @{ Root = [string]$Settings.Root; RefreshOnVisible = [bool]$Settings.RefreshOnVisible; AutoTrae = [bool]$Settings.AutoTrae }
+    $json = ConvertTo-Json -InputObject $values -Depth 3
     $tmp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
     try {
-        if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, $null) }
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $path) }
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
-    $script:Usage.Settings = @{ Root = [string]$Settings.Root; RefreshOnVisible = [bool]$Settings.RefreshOnVisible }
+    $script:Usage.Settings = $values
 }
 
 function script:Show-WbUsageSettings {
     $rootValue = [string]$script:Usage.Settings.Root
     $refreshValue = [bool]$script:Usage.Settings.RefreshOnVisible
     $xaml = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AI 用量设置" Width="560" Height="230" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False" Background="{DynamicResource Brush.Canvas}" Foreground="{DynamicResource Brush.Text}" FontFamily="Microsoft YaHei UI">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AI 用量设置" Width="560" Height="265" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False" Background="{DynamicResource Brush.Canvas}" Foreground="{DynamicResource Brush.Text}" FontFamily="Microsoft YaHei UI">
  <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <TextBlock Text="Claude 项目路径（留空使用默认位置）" FontWeight="SemiBold" Margin="0,0,0,8"/>
   <TextBox x:Name="RootPath" Grid.Row="1" Height="30" Padding="7,4"/>
   <CheckBox x:Name="RefreshOnVisible" Grid.Row="2" Content="页面重新显示时刷新本地数据" VerticalAlignment="Top" Margin="0,12,0,0"/>
+  <CheckBox x:Name="AutoTrae" Grid.Row="2" Content="首次同步成功后，启动时及每 30 分钟在后台检查 TRAE 用量" VerticalAlignment="Top" Margin="0,42,0,0"/>
   <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="Cancel" Content="取消" Width="78" Height="30" Margin="0,0,8,0"/><Button x:Name="Save" Content="保存" Width="78" Height="30" IsDefault="True"/></StackPanel>
  </Grid>
 </Window>
@@ -312,10 +331,13 @@ function script:Show-WbUsageSettings {
     $win.FindName('Save').Style = $win.Resources['Button.Primary']
     $win.FindName('RootPath').Text = $rootValue
     $win.FindName('RefreshOnVisible').IsChecked = $refreshValue
+    $win.FindName('AutoTrae').Style = $win.Resources['CheckBox.Base']
+    $win.FindName('AutoTrae').SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Brush.Text')
+    $win.FindName('AutoTrae').IsChecked = $script:Usage.Settings.AutoTrae
     $win.FindName('Cancel').Add_Click({ $win.DialogResult = $false }.GetNewClosure())
     $win.FindName('Save').Add_Click({ $win.DialogResult = $true }.GetNewClosure())
     if ($win.ShowDialog()) {
-        $nextSettings = @{ Root = $win.FindName('RootPath').Text.Trim(); RefreshOnVisible = [bool]$win.FindName('RefreshOnVisible').IsChecked }
+        $nextSettings = @{ Root = $win.FindName('RootPath').Text.Trim(); RefreshOnVisible = [bool]$win.FindName('RefreshOnVisible').IsChecked; AutoTrae = [bool]$win.FindName('AutoTrae').IsChecked }
         $rootChanged = ([string]$nextSettings.Root -cne [string]$script:Usage.Settings.Root)
         Save-WbUsageSettings $nextSettings
         if ($rootChanged) { Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force }
@@ -368,7 +390,7 @@ function script:Show-WbUsageCalibration {
     if ($win.ShowDialog()) {
         $script:Usage.Generation++
         $query = Get-WbUsagePresentationQuery -View $script:Usage.View
-        $payload = @{ Snapshot = $win.Tag; Range = $query.Range; App = $query.App; Model = $query.Model; Search = $query.Search; Page = $query.Page; PageSize = $query.PageSize }
+        $payload = @{ Snapshot = $win.Tag; Range = $query.Range; SelectionStart = $query.SelectionStart; SelectionEnd = $query.SelectionEnd; App = $query.App; Model = $query.Model; Search = $query.Search; Page = $query.Page; PageSize = $query.PageSize }
         Add-WbUsageJob -Kind 'Snapshot' -Payload $payload -Generation $script:Usage.Generation
     }
 }

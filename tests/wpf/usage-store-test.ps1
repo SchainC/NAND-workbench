@@ -65,6 +65,43 @@ try {
     Assert-Equal $today.Series[23].Label '23:00' 'today series ends at local 23rd hour'
     Assert-Equal (($today.Series | ForEach-Object { $_.RequestCount } | Measure-Object -Sum).Sum) 1 'today hour buckets include each current-day event once'
     Assert-Equal $today.Series[([DateTimeOffset]::Parse('2026-12-13T10:00:00Z').ToLocalTime().Hour)].RequestCount 1 'event is assigned to its local hour'
+    $heatmap = Get-WbUsageView -DbPath $db -Range heatmap -Now $now -PricingPath $fixturePricing
+    $localToday = $now.ToLocalTime().Date
+    $firstDay = $localToday.AddDays(-364 - (([int]$localToday.DayOfWeek + 6) % 7))
+    Assert-Equal $heatmap.Series[0].Label ($firstDay.ToString('yyyy-MM-dd')) 'heatmap starts on the first of 53 Mondays'
+    Assert-Equal $heatmap.Series[-1].Label ($localToday.ToString('yyyy-MM-dd')) 'heatmap stops on the current local day'
+    Assert-Equal (($heatmap.Series | ForEach-Object { $_.RequestCount } | Measure-Object -Sum).Sum) 4 'heatmap includes older requests without duplicating them'
+    Assert-Equal (($heatmap.Series | ForEach-Object { $_.TotalTokens } | Measure-Object -Sum).Sum) $heatmap.Summary.TotalTokens 'heatmap and summary token totals match'
+
+    $midnightDb = Join-Path $temp 'heatmap-midnight.sqlite'
+    $midnightRows = @(
+        @{ Id = 'outside'; LocalTime = $firstDay.AddTicks(-1); Model = 'fixture-model' },
+        @{ Id = 'first-day'; LocalTime = $firstDay; Model = 'fixture-model' },
+        @{ Id = 'before-midnight'; LocalTime = $localToday.AddTicks(-1); Model = 'fixture-model' },
+        @{ Id = 'at-midnight'; LocalTime = $localToday; Model = 'unknown-model' },
+        @{ Id = 'after-now'; LocalTime = $now.ToLocalTime().DateTime.AddMinutes(1); Model = 'fixture-model' }
+    )
+    $boundaryRows = foreach ($event in $midnightRows) {
+        [pscustomobject]@{
+            Id = $event.Id; SessionId = 'boundary'; Model = $event.Model
+            TimestampUtc = ConvertTo-WbUsageLocalBoundary $event.LocalTime
+            InputTokens = 10; OutputTokens = 1; CacheWriteTokens = 0; CacheReadTokens = 0
+            CacheBreakdownKnown = $true; IsFinal = $true
+        }
+    }
+    Save-WbUsageClaudeScan -DbPath $midnightDb -Rows @($boundaryRows) -Cursors @{}
+    $previousDay = $localToday.AddDays(-1)
+    $selected = Get-WbUsageView -DbPath $midnightDb -Range heatmap -Now $now -PricingPath $fixturePricing -SelectionStart $previousDay -SelectionEnd $previousDay
+    Assert-Equal $selected.Rows[0].Id 'before-midnight' 'selected dates include the final tick and exclude the next local midnight'
+    Assert-Equal $selected.TotalRows 1 'date filter precedes pagination'
+    Assert-Equal $selected.Summary.TotalTokens 11 'selected day summary matches its request'
+    Assert-Equal (($selected.Series | ForEach-Object { $_.RequestCount } | Measure-Object -Sum).Sum) 3 'date selection retains the full heatmap and excludes out-of-window rows'
+    Assert-Equal $selected.Series[-1].RequestCount 1 'the midnight event belongs to the next day'
+    Assert-Equal $selected.Series[-1].CostUsd $null 'unpriced day remains unknown'
+    Assert-True ($selected.ModelOptions -contains 'unknown-model') 'model options cover the whole heatmap'
+    $span = Get-WbUsageView -DbPath $midnightDb -Range heatmap -Now $now -PricingPath $fixturePricing -SelectionStart $previousDay -SelectionEnd $localToday -Model 'fixture-model'
+    Assert-Equal $span.Summary.RequestCount 1 'the selected span and model intersect'
+    Assert-Equal $span.Series[-1].RequestCount 0 'model selection also filters heatmap cells'
     $cursorRead = Get-WbUsageCursors -DbPath $db
     Assert-Equal $cursorRead.Count 2 'both sync cursors persisted'
     Assert-Equal $cursorRead[([IO.Path]::GetFullPath((Join-Path $temp 'source')))].offset 7 'opaque cursor round trips'
