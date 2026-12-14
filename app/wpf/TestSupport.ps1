@@ -1213,11 +1213,194 @@ function Run-ThemeRegression {
     [System.IO.File]::WriteAllText((Join-Path $ThemeRegressionDir 'theme-regression.json'), (ConvertTo-Json -InputObject $result -Depth 7), (New-Object System.Text.UTF8Encoding($false)))
     if ($failures.Count -gt 0) { throw ($failures -join '；') }
 }
+function Invoke-WbUsageCalibrationTest {
+    $script:UsageTestDialogFound = $false
+    $script:UsageTestSnapshotSaved = $false
+    $script:UsageCalibrationTestTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:UsageCalibrationTestTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $script:UsageCalibrationTestTimer.Add_Tick({
+        $dialog = $null
+        foreach ($candidate in [System.Windows.Application]::Current.Windows) {
+            if ($candidate.Title -eq 'TRAE 用量校准') { $dialog = $candidate; break }
+        }
+        if (-not $dialog) { return }
+        $script:UsageTestDialogFound = $true
+        $dialog.FindName('Unit').Text = 'fixture units'
+        $dialog.FindName('Total').Text = '25'
+        $dialog.FindName('Used').Text = '7'
+        $dialog.FindName('PeriodStart').Text = '2026-01-01'
+        $dialog.FindName('PeriodEnd').Text = '2026-12-31'
+        $dialog.FindName('ResetText').Text = 'integration fixture'
+        $script:UsageTestSnapshotSaved = $true
+        $dialog.FindName('Save').RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+    })
+    $script:UsageCalibrationTestTimer.Start()
+    try { Show-WbUsageCalibration }
+    finally { $script:UsageCalibrationTestTimer.Stop(); $script:UsageCalibrationTestTimer = $null }
+    if (-not $script:UsageTestDialogFound -or -not $script:UsageTestSnapshotSaved) { throw '校准对话框集成夹具没有执行保存。' }
+    $deadline = [datetime]::Now.AddSeconds(12)
+    while ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0) {
+        Pump-Ui
+        if ([datetime]::Now -ge $deadline) { throw '校准快照后台写入超时。' }
+    }
+    $saved = $script:Usage.Quota
+    if ([string](Get-WbUsageValue $saved 'Unit') -ne 'fixture units' -or [double](Get-WbUsageValue $saved 'Total') -ne 25 -or [double](Get-WbUsageValue $saved 'Used') -ne 7 -or [string](Get-WbUsageValue $saved 'Source') -ne 'manual') {
+        throw '校准对话框提交的手工额度快照未写入隔离缓存。'
+    }
+}
+
+function Get-WbUsageTestContrastRatio($ForegroundBrush, $BackgroundBrush) {
+    $getLuminance = {
+        param($brush)
+        if ($null -eq $brush -or $brush -isnot [System.Windows.Media.SolidColorBrush]) { throw 'Usage dialog contrast probe expected solid theme brushes.' }
+        $c = $brush.Color
+        $red = [double]$c.R / 255.0; $green = [double]$c.G / 255.0; $blue = [double]$c.B / 255.0
+        $r = if ($red -le 0.04045) { $red / 12.92 } else { [Math]::Pow(($red + 0.055) / 1.055, 2.4) }
+        $g = if ($green -le 0.04045) { $green / 12.92 } else { [Math]::Pow(($green + 0.055) / 1.055, 2.4) }
+        $b = if ($blue -le 0.04045) { $blue / 12.92 } else { [Math]::Pow(($blue + 0.055) / 1.055, 2.4) }
+        return (0.2126 * [double]$r) + (0.7152 * [double]$g) + (0.0722 * [double]$b)
+    }.GetNewClosure()
+    $a = & $getLuminance $ForegroundBrush
+    $b = & $getLuminance $BackgroundBrush
+    $bright = [Math]::Max($a,$b); $dark = [Math]::Min($a,$b)
+    return ($bright + 0.05) / ($dark + 0.05)
+}
+
+function Invoke-WbUsageDialogThemeTest {
+    Apply-Theme 'Dark'
+    $script:UsageDialogContrastResults = @()
+    foreach ($dialogSpec in @(
+        @{ Title = 'AI 用量设置'; Open = { Show-WbUsageSettings }; Controls = @(@('RefreshOnVisible','window'),@('RootPath','control'),@('Save','control'),@('Cancel','control')) },
+        @{ Title = 'TRAE 用量校准'; Open = { Show-WbUsageCalibration }; Controls = @(@('Unit','control'),@('Total','control'),@('Used','control'),@('Save','control'),@('Cancel','control')) }
+    )) {
+        $probe = [pscustomobject]@{ Found = $false; Error = ''; Ratios = @() }
+        $probeTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $probeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+        $probeTimer.Add_Tick({
+            $dialog = $null
+            foreach ($candidate in [System.Windows.Application]::Current.Windows) { if ($candidate.Title -eq $dialogSpec.Title) { $dialog = $candidate; break } }
+            if (-not $dialog) { return }
+            $probeTimer.Stop()
+            $probe.Found = $true
+            try {
+                foreach ($entry in $dialogSpec.Controls) {
+                    $control = $dialog.FindName($entry[0])
+                    $background = if ($entry[1] -eq 'window') { $dialog.Background } elseif ($null -eq $control.Background -or $control.Background -is [System.Windows.Media.SolidColorBrush] -and $control.Background.Color.A -eq 0) { $dialog.Background } else { $control.Background }
+                    $ratio = Get-WbUsageTestContrastRatio $control.Foreground $background
+                    $probe.Ratios += [pscustomobject]@{ Name = $entry[0]; Ratio = $ratio }
+                    if ($ratio -lt 4.5) { throw ("$($entry[0]) text contrast $([Math]::Round($ratio,2)):1 is below 4.5:1 (fg=$($control.Foreground.Color), bg=$($background.Color)).") }
+                }
+            } catch { $probe.Error = $_.Exception.Message }
+            $dialog.DialogResult = $false
+        }.GetNewClosure())
+        $probeTimer.Start()
+        try { & $dialogSpec.Open } finally { $probeTimer.Stop(); $probeTimer = $null }
+        if (-not $probe.Found) { throw ("Dark dialog did not appear for contrast probe: " + $dialogSpec.Title) }
+        if ($probe.Error) { throw ("Dark dialog contrast failed: " + $dialogSpec.Title + ' ' + $probe.Error) }
+        $script:UsageDialogContrastResults += @($probe.Ratios)
+    }
+}
+
+function Test-WbUsageManualDecimalValidation {
+    foreach ($invalid in @('NaN','Infinity','-Infinity','1e9999')) {
+        [decimal]$value = 0
+        if (TryParse-WbUsageManualDecimal $invalid ([ref]$value)) { throw ("Non-finite or out-of-range amount was accepted: " + $invalid) }
+    }
+    [decimal]$valid = 0
+    if (-not (TryParse-WbUsageManualDecimal '0.4' ([ref]$valid)) -or $valid -ne [decimal]0.4) { throw 'Invariant decimal amount 0.4 failed to parse.' }
+    $script:UsageDecimalValidationPassed = $true
+}
+
+function Wait-WbUsageHeatmapTestQuery {
+    $deadline = [datetime]::Now.AddSeconds(12)
+    while ($script:Usage.Timer.IsEnabled -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    if ($script:Usage.Timer.IsEnabled -or $script:Usage.StatusText -like '读取失败：*') {
+        throw ('热力图查询未完成：' + $script:Usage.StatusText)
+    }
+    $script:Window.UpdateLayout()
+}
+
+function Invoke-WbUsageHeatmapIntegrationTest {
+    $root = $script:Usage.View.Root
+    $range = $root.FindName('UsageRange')
+    [void](Select-ComboText $range '近 53 周')
+    Wait-WbUsageHeatmapTestQuery
+    $cells = @($root.FindName('UsageHeatmapDays').Children | Where-Object { $_.Visibility -eq 'Visible' })
+    $used = $cells | Where-Object { $_.Content -gt 0 } | Select-Object -First 1
+    $unused = $cells | Where-Object { $_.Content -eq 0 } | Select-Object -First 1
+    if ($script:Usage.Data.Range -ne 'heatmap' -or $script:Usage.Data.Summary.RequestCount -ne 1 -or -not $used -or -not $unused) {
+        throw '热力图未读取隔离数据库中的合成请求。'
+    }
+    Invoke-FtClick $unused
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.RequestCount -ne 0 -or $script:Usage.Data.TotalRows -ne 0) { throw '空白日期未过滤汇总和请求明细。' }
+
+    Invoke-FtClick $used
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 31 -or $script:Usage.Data.TotalRows -ne 1 -or $script:Usage.Data.Rows[0].Id -ne 'integration-first-visit') {
+        throw '选中有用量日期后，汇总和明细未匹配合成请求。'
+    }
+    if ($used.BorderThickness.Left -le 0) { throw '选中的日期没有显示高亮。' }
+    Invoke-FtClick $root.FindName('UsageHeatmapClear')
+    Wait-WbUsageHeatmapTestQuery
+    $nav = $script:Ui.NavUsage
+    if (-not $nav.Template.FindName('Icon', $nav).Text) { throw 'AI 用量侧栏图标为空。' }
+    $root.FindName('UsageAppTrae').IsChecked = $true
+    Wait-WbUsageHeatmapTestQuery
+    $active = @($cells | Where-Object { $_.IsEnabled })
+    $traeDay = $active | Where-Object { $_.Content -gt 0 } | Select-Object -First 1
+    if ($active.Count -ne 30 -or -not $traeDay -or $script:Usage.Data.Summary.TotalTokens -ne 240) {
+        throw 'TRAE 热力图未限制到官方导出范围，或混入其他应用数据。'
+    }
+    Invoke-FtClick $traeDay
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.TotalRows -ne 1 -or $root.FindName('UsageTokens').Text -ne '120' -or $root.FindName('UsageCacheRate').Text -ne '70') {
+        throw 'TRAE 日期下钻后 Token 或缓存数值不匹配。'
+    }
+    [void](Select-ComboText $range '近 7 天')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 120 -or $script:Usage.View.Heatmap.Start) { throw '近 7 天未清除日历选区。' }
+    [void](Select-ComboText $range '近 30 天')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 240) { throw 'TRAE 近 30 天汇总不匹配。' }
+    $root.FindName('UsageAppAll').IsChecked = $true
+    [void](Select-ComboText $range '近 53 周')
+    Wait-WbUsageHeatmapTestQuery
+    if ($script:Usage.Data.Summary.TotalTokens -ne 31) { throw '返回概览后 Claude 用量未恢复。' }
+    $script:UsageHeatmapTestPassed = $true
+}
+
+function Test-WbBakeCalendar {
+    $picker = $script:Ui.BakePutDate
+    $savedDate = $picker.SelectedDate
+    try {
+        $picker.IsDropDownOpen = $true
+        Pump-Ui
+        $popup = $picker.Template.FindName('PART_Popup', $picker)
+        $calendar = $popup.Child
+        $calendar.UpdateLayout()
+        if (-not $popup.IsOpen -or $calendar.ActualWidth -lt 276 -or -not $calendar.CalendarDayButtonStyle) {
+            throw '日期选择器没有使用工作台日历样式。'
+        }
+        $item = $calendar.Template.FindName('PART_CalendarItem', $calendar)
+        $month = $item.Template.FindName('PART_MonthView', $item)
+        $days = @($month.Children | Where-Object { $_ -is [Windows.Controls.Primitives.CalendarDayButton] })
+        if ($days.Count -ne 42 -or -not $days[10].Template.FindName('DaySurface', $days[10])) { throw '日期格模板未生效。' }
+        $next = [datetime]::Today.AddDays(1)
+        $calendar.SelectedDate = $next
+        if ($picker.SelectedDate -ne $next) { throw '选择日历日期后未回填。' }
+    } finally {
+        $picker.IsDropDownOpen = $false
+        $picker.SelectedDate = $savedDate
+        Pump-Ui
+    }
+}
+
 function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage') })
     $manifest = @()
     foreach ($theme in $themes) {
         Apply-Theme $theme
@@ -1235,6 +1418,19 @@ function Capture-Screens {
                 Show-Page $page
                 $script:Window.UpdateLayout()
                 Pump-Ui
+                if ($page -eq 'Bake' -and $env:WB_USAGE_TEST_HEATMAP) { Test-WbBakeCalendar }
+                if ($page -eq 'Usage' -and -not $script:Usage.LastScanSuccess) {
+                    $deadline = [datetime]::Now.AddSeconds(12)
+                    while (-not $script:Usage.LastScanSuccess -and [datetime]::Now -lt $deadline) {
+                        Pump-Ui
+                        if ($script:Usage.LastSyncStatus -like '扫描失败：*' -or $script:Usage.StatusText -like '后台任务启动失败：*') { break }
+                    }
+                    if (-not $script:Usage.LastScanSuccess) { throw ('AI 用量集成读取失败：' + $script:Usage.StatusText) }
+                }
+                if ($page -eq 'Usage' -and $env:WB_USAGE_TEST_HEATMAP) {
+                    if (-not $script:UsageHeatmapTestPassed) { Invoke-WbUsageHeatmapIntegrationTest }
+                    else { Wait-WbUsageHeatmapTestQuery }
+                }
                 $root = $script:Ui.RootLayout
                 $rw = [int][Math]::Ceiling($root.ActualWidth); $rh = [int][Math]::Ceiling($root.ActualHeight)
                 if ($rw -le 0 -or $rh -le 0) { continue }
@@ -1253,6 +1449,33 @@ function Capture-Screens {
             }
         }
         $manifest = Capture-Dialogs $theme $manifest
+    }
+    if ($env:WB_USAGE_TEST_RESYNC -and $pages -contains 'Usage') {
+        $before = $script:Usage.LastScanAttempt
+        Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force
+        $deadline = [datetime]::Now.AddSeconds(12)
+        while ((-not $script:Usage.LastScanAttempt -or ($before -and $script:Usage.LastScanAttempt -le $before) -or $script:Usage.Active -or $script:Usage.Jobs.Count -gt 0) -and [datetime]::Now -lt $deadline) { Pump-Ui }
+        if ($script:Usage.Active -or $script:Usage.Jobs.Count -gt 0 -or $script:Usage.LastSyncStatus -notlike '扫描完成*') { throw ('模拟刷新未成功：' + $script:Usage.StatusText) }
+    }
+    if ($env:WB_USAGE_TEST_CALIBRATION -and $pages -contains 'Usage') { Invoke-WbUsageCalibrationTest }
+    if ($env:WB_USAGE_TEST_MODAL_THEME -and $pages -contains 'Usage') {
+        Invoke-WbUsageDialogThemeTest
+        Test-WbUsageManualDecimalValidation
+    }
+    if (($env:WB_USAGE_TEST_RESYNC -or $env:WB_USAGE_TEST_CALIBRATION) -and $pages -contains 'Usage') {
+        $usageTestResult = @{
+            LastScanStatus = [string]$script:Usage.LastSyncStatus
+            LastRowsImported = [int]$script:Usage.LastRowsImported
+            LastScanSuccessUtc = $(if ($script:Usage.LastScanSuccess) { $script:Usage.LastScanSuccess.ToUniversalTime().ToString('o') } else { $null })
+            TimerEnabled = [bool]$script:Usage.Timer.IsEnabled
+            ActiveJob = [bool]$script:Usage.Active
+            QueuedJobs = [int]$script:Usage.Jobs.Count
+            DialogThemeTest = [bool]$env:WB_USAGE_TEST_MODAL_THEME
+            DialogContrastRatios = @($script:UsageDialogContrastResults | ForEach-Object { @{ Name = $_.Name; Ratio = [Math]::Round($_.Ratio,2) } })
+            ManualDecimalValidation = [bool]$script:UsageDecimalValidationPassed
+            HeatmapTest = [bool]$script:UsageHeatmapTestPassed
+        }
+        [IO.File]::WriteAllText((Join-Path $ScreenshotDir 'usage-test-result.json'), (ConvertTo-Json -InputObject $usageTestResult -Depth 3), (New-Object Text.UTF8Encoding($false)))
     }
     [System.IO.File]::WriteAllText((Join-Path $ScreenshotDir 'capture-manifest.json'), (ConvertTo-Json -InputObject @{ CapturedAt = [datetimeoffset]::Now.ToString('o'); Items = $manifest } -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
 }
