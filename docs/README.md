@@ -6,7 +6,7 @@
 
 | 目录 | 放什么 | 现有例子 |
 | --- | --- | --- |
-| `docs\fix\` | 修 bug、回归、审计问题，以及对已有功能的改进与重构（交接单、修复方案、UI 优化方案） | `dppm_regression_handoff.md`、`2026-12-13-审计问题修复交接.md`、`dppm_ui.md` |
+| `docs\fix\` | 修 bug、回归、审计问题，以及对已有功能的改进与重构（交接单、修复方案、UI 优化方案） | `2026-12-13-审计问题修复交接.md`、`ai-usage-regression.md` |
 | `docs\upgrade\` | 还没做的开发：新功能、新需求、架构迁移方案 | `nand_workbench_c_wpf.md`、`卡片式工作台小方案.md` |
 | `docs\`（根） | 剩下的现行文档：使用说明、设计规范、测试与排查记录、本说明 | `使用说明.md`、`DESIGN.md`、`测试与排查记录.md` |
 | `docs\archive\` | 已过时、不再维护的文档，只留底 | WinForms 时代的首版实施计划等 |
@@ -39,6 +39,8 @@
 - `docs\测试与排查记录.md` — 方案 7 远程同步的测试与排查记录
 - [TRAE 企业版用量同步](trae-usage-sync.md) — 登录、自动刷新和用量字段说明
 - [用量热力图方案](upgrade/用量热力图方案.md) — 日期范围、指标与真实数据来源
-- `docs\fix\` — 3 份修复 / 改进交接单
-- `docs\upgrade\` — 3 份新功能 / 架构迁移方案
-- `docs\archive\` — 6 份留底文档（含原空 README）
+- [AI 用量与个人工作台全量回归验收报告](fix/ai-usage-regression.md) — 全量回归的验收结论与基线
+- [CC Switch usage logic attribution](upgrade/cc-switch-usage-notice.md) — 用量聚合与计价逻辑的参考来源说明
+- `docs\fix\` — 2 份修复 / 改进交接单
+- `docs\upgrade\` — 4 份新功能 / 架构迁移方案
+- `docs\archive\` — 9 份留底文档（含原空 README）
