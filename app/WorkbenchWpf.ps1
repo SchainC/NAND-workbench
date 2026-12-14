@@ -2024,11 +2024,10 @@ function Show-DppmSummary {
     if ($s.ModelWarning) { $u.DppmRecordMessage.Text = '超过 1,000,000 DPPM 的上限来自泊松模型，未截断。' }
 }
 
-# 文件状态独立一行：绑定路径、待保存路径和未保存标记都在这里拼，长路径由界面省略并用提示显示全量。
+# 文件状态独立一行：绑定路径和未保存标记都在这里拼，长路径由界面省略并用提示显示全量。
 function Get-DppmFileStatusText {
     $d = $script:Dppm
-    $text = if ($d.Path) { $d.Path } else { '尚未选定保存文件（未指定本地 .xlsx 存储路径）' }
-    if ($d.PendingPath) { $text += "　待保存：$($d.PendingPath)" }
+    $text = if ($d.Path) { $d.Path } else { '尚未选定保存文件' }
     if ($d.Dirty) { $text += ' · 未保存' }
     return $text
 }
@@ -2051,14 +2050,14 @@ function Complete-DppmEdit {
             $grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true))
 }
 
-function Select-DppmWorkbookPath([bool]$Save) {
+function Select-DppmWorkbookPath([bool]$Save, [switch]$SaveAs) {
     if ($Save) {
         $dialog = [Microsoft.Win32.SaveFileDialog]::new()
-        $dialog.Title = '保存批次记录（新建文件）'
+        $dialog.Title = if ($SaveAs) { '另存为' } else { '保存批次记录（新建文件）' }
         $dialog.OverwritePrompt = $false # Write-DppmWorkbook uses File.Move, never overwrites for an unbound path.
     } else {
         $dialog = [Microsoft.Win32.OpenFileDialog]::new()
-        $dialog.Title = '加载批次记录'
+        $dialog.Title = '打开批次文件'
     }
     $dialog.Filter = 'Excel 工作簿 (*.xlsx)|*.xlsx'
     $dialog.DefaultExt = '.xlsx'; $dialog.AddExtension = $true
@@ -2069,24 +2068,7 @@ function Select-DppmWorkbookPath([bool]$Save) {
 }
 
 function Confirm-DppmDiscard {
-    return ([System.Windows.MessageBox]::Show($script:Window, '当前批次记录有未保存的修改。加载文件将替换当前记录，是否继续？', '加载批次记录', 'YesNo', 'Warning', 'No') -eq 'Yes')
-}
-
-# 「选择文件」只记录待保存的新 .xlsx 路径，显式保存成功后才绑定为可更新的专用工作簿。
-function Choose-DppmSavePath {
-    $d = $script:Dppm; $u = $script:Ui
-    try {
-        $path = Select-DppmWorkbookPath $true
-        if (-not $path) { return } # 取消：保留原绑定和未保存状态
-        if ([IO.File]::Exists($path)) { throw '该文件已存在，请选择新的保存文件名。' }
-        $d.PendingPath = $path
-        Update-DppmFileStatus
-        Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
-        $u.DppmFileMessage.Text = '已记录待保存路径；点击「保存批次记录」成功后才绑定该工作簿。'
-    } catch {
-        Set-DynamicForeground $u.DppmFileMessage 'Brush.Red'
-        $u.DppmFileMessage.Text = '无法选择保存文件：' + $_.Exception.Message
-    }
+    return ([System.Windows.MessageBox]::Show($script:Window, '当前批次记录有未保存的修改。打开文件将替换当前记录，是否继续？', '打开批次文件', 'YesNo', 'Warning', 'No') -eq 'Yes')
 }
 
 function Update-DppmRecordConfidence {
@@ -2118,7 +2100,6 @@ function Open-DppmRecords {
         $d.ConfidenceText = ($confidence * 100d).ToString('0.##########################', [Globalization.CultureInfo]::InvariantCulture)
         $d.Rows = $book.Rows; $d.Summary = $summary
         $d.Path = if ($book.IsOwned) { $path } else { '' }
-        $d.PendingPath = ''
         $u.DppmBatchConfidence.Text = $d.ConfidenceText
         $u.DppmGrid.ItemsSource = $d.Rows
         Show-DppmSummary
@@ -2132,18 +2113,18 @@ function Open-DppmRecords {
     }
 }
 
-function Save-DppmRecords {
+function Save-DppmRecords([switch]$SaveAs) {
     $d = $script:Dppm; $u = $script:Ui
     try {
         if (-not (Complete-DppmEdit)) { throw '请先提交当前单元格。' }
         Update-DppmRecordConfidence
         if ($d.ConfidenceError -or $d.Summary.Error) { throw '请先修正表格下方提示中的输入。' }
-        $replace = [bool]$d.Path -and -not $d.PendingPath
-        $path = if ($d.PendingPath) { $d.PendingPath } elseif ($d.Path) { $d.Path } else { Select-DppmWorkbookPath $true }
+        $replace = [bool]$d.Path -and -not $SaveAs
+        $path = if ($replace) { $d.Path } else { Select-DppmWorkbookPath $true -SaveAs:$SaveAs }
         if (-not $path) { return }
         Ensure-ModuleLoaded @('DppmWorkbook')
         Write-DppmWorkbook -Path $path -Confidence $d.Confidence -Rows $d.Rows -Summary $d.Summary -Replace:$replace
-        $d.Path = $path; $d.PendingPath = ''
+        $d.Path = $path
         Set-DppmDirty $false
         Set-DynamicForeground $u.DppmFileMessage 'Brush.TextMuted'
         $u.DppmFileMessage.Text = '已保存批次记录。'
@@ -2184,7 +2165,7 @@ function Add-DppmRecord {
 function Initialize-Dppm {
     $u = $script:Ui; $grid = $u.DppmGrid
     $script:Dppm = @{
-        Rows = [System.Collections.ObjectModel.ObservableCollection[object]]::new(); Path = ''; PendingPath = ''; Dirty = $false
+        Rows = [System.Collections.ObjectModel.ObservableCollection[object]]::new(); Path = ''; Dirty = $false
         Confidence = 0.95d; ConfidenceText = '95'; ConfidenceError = ''; FillingExample = $false; Summary = $null
     }
     $grid.ItemsSource = $script:Dppm.Rows
@@ -2201,7 +2182,7 @@ function Initialize-Dppm {
     }
     $u.DppmExample.Add_Click({ Set-DppmExample })
     $u.DppmLoad.Add_Click({ Open-DppmRecords }); $u.DppmSave.Add_Click({ Save-DppmRecords })
-    if ($u.DppmChooseFile) { $u.DppmChooseFile.Add_Click({ Choose-DppmSavePath }) }
+    $u.DppmSaveAs.Add_Click({ Save-DppmRecords -SaveAs })
     $u.DppmAddToBatch.Add_Click({ Add-DppmRecord })
     # 批量操作只删除勾选记录，没有勾选时不回退到高亮行。
     $u.DppmRemoveRow.Add_Click({
@@ -4034,7 +4015,7 @@ $script:UiNamesByPage = @{
         'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmUpperConfidence', 'DppmVerdictValue',
         'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo',
         'DppmRecordCount', 'DppmSelectAll', 'DppmSplitProbe',
-        'DppmHeaderRightSlot', 'DppmChooseFile', 'DppmZeroPromptText', 'DppmVerdictPill',
+        'DppmHeaderRightSlot', 'DppmSaveAs', 'DppmZeroPromptText', 'DppmVerdictPill',
         'DppmSingleCard', 'DppmZeroCard', 'DppmSingleKpiStrip', 'DppmZeroKpiStrip',
         'DppmSummaryBatches', 'DppmSummaryTotal', 'DppmSummaryDefective', 'DppmSummaryRate',
         'DppmSummaryDppm', 'DppmSummaryUpper', 'DppmSummaryPass'

@@ -571,7 +571,7 @@ function Run-DppmWorkbookUiTest {
     $script:DppmTestDialogs = @{ Path = ''; Discard = $true; PathCalls = 0; DiscardCalls = 0; LastSave = $false }
     try {
         # Substitute only the modal choices; button handlers, workbook IO and edit commits remain real.
-        function script:Select-DppmWorkbookPath([bool]$Save) {
+        function script:Select-DppmWorkbookPath([bool]$Save, [switch]$SaveAs) {
             $script:DppmTestDialogs.PathCalls++; $script:DppmTestDialogs.LastSave = $Save
             return $script:DppmTestDialogs.Path
         }
@@ -657,25 +657,28 @@ function Run-DppmWorkbookUiTest {
         $checks.RemoveCheckedOnly = $checks.RemoveCheckedOnly -and $u.DppmRemoveRow.IsEnabled
         Invoke-FtClick $u.DppmRemoveRow
         $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 30000 -and $d.Dirty
-        # 「选择文件」只记录待保存路径：取消、已存在文件都不改绑定；显式保存成功后才绑定为专用工作簿。
+        # 另存为取消或失败时保留原文件，成功后普通保存只更新新文件。
         $boundPath = $d.Path
+        $originalHash = (Get-FileHash -LiteralPath $boundPath).Hash
         $callsBefore = $dialog.PathCalls
         $dialog.Path = ''
-        Invoke-FtClick $u.DppmChooseFile
-        $checks.ChooseFilePending = $dialog.PathCalls -eq ($callsBefore + 1) -and -not $d.PendingPath -and $d.Path -ceq $boundPath -and $d.Dirty
+        Invoke-FtClick $u.DppmSaveAs
+        $checks.SaveAs = $dialog.PathCalls -eq ($callsBefore + 1) -and $dialog.LastSave -and $d.Path -ceq $boundPath -and $d.Dirty
         $dialog.Path = $external
-        Invoke-FtClick $u.DppmChooseFile
-        $checks.ChooseFilePending = $checks.ChooseFilePending -and -not $d.PendingPath -and $d.Path -ceq $boundPath -and $d.Dirty -and
-            $u.DppmFileMessage.Text -match '已存在'
-        $pending = Join-Path $script:StateDir '待保存 批次.xlsx'
-        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
-        $dialog.Path = $pending
-        Invoke-FtClick $u.DppmChooseFile
-        $checks.ChooseFilePending = $checks.ChooseFilePending -and $d.PendingPath -ceq $pending -and $d.Path -ceq $boundPath -and $d.Dirty -and
-            $u.DppmFile.Text -match '待保存' -and -not (Test-Path -LiteralPath $pending)
+        Invoke-FtClick $u.DppmSaveAs
+        $checks.SaveAs = $checks.SaveAs -and $d.Path -ceq $boundPath -and $d.Dirty -and
+            $u.DppmFileMessage.Text -match '已存在' -and (Get-FileHash -LiteralPath $external).Hash -ceq $hash
+        $copyPath = Join-Path $script:StateDir '批次副本.xlsx'
+        $dialog.Path = $copyPath
+        Invoke-FtClick $u.DppmSaveAs
+        $checks.SaveAs = $checks.SaveAs -and $d.Path -ceq $copyPath -and -not $d.Dirty -and
+            (Read-DppmWorkbook -Path $copyPath).IsOwned -and $u.DppmFile.Text -ceq $copyPath
+        $callsBefore = $dialog.PathCalls
+        $u.DppmBatchConfidence.Text = '91'
         Invoke-FtClick $u.DppmSave
-        $checks.ChooseFilePending = $checks.ChooseFilePending -and $d.Path -ceq $pending -and -not $d.PendingPath -and -not $d.Dirty -and
-            (Read-DppmWorkbook -Path $pending).IsOwned -and $u.DppmFile.Text -ceq $pending
+        $checks.SaveAs = $checks.SaveAs -and $dialog.PathCalls -eq $callsBefore -and
+            (Get-DppmConfidenceRatio (Read-DppmWorkbook -Path $copyPath).Confidence) -eq 0.91 -and
+            (Get-FileHash -LiteralPath $boundPath).Hash -ceq $originalHash
         $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
     } finally {
         Set-Item -Path Function:script:Select-DppmWorkbookPath -Value $selector

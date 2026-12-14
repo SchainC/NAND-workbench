@@ -305,7 +305,7 @@
              </StackPanel>
              <Button x:Name="DppmAddToBatch" Grid.Column="1" Content="＋ 添加到批次" Style="{StaticResource Button.Primary}"
                      Height="32" Padding="10,0" Margin="8,0,0,0" VerticalAlignment="Bottom" IsEnabled="False"
-                     ToolTip="加入下方表格；点击保存批次记录后才写入 Excel。"/>
+                     ToolTip="加入下方表格；点击「保存文件」后才写入 Excel。"/>
            </Grid>
         </StackPanel>
            <Border x:Name="DppmSingleKpiStrip" Grid.Row="2" Style="{StaticResource Dppm.KpiStrip}" Padding="10,8">
@@ -429,18 +429,20 @@
       </Grid.RowDefinitions>
       <DockPanel Grid.Row="0" Margin="0,0,0,8">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-          <Button x:Name="DppmLoad" Style="{StaticResource Button.Base}" Margin="0,0,6,0" AutomationProperties.Name="加载批次记录">
+          <Button x:Name="DppmLoad" Style="{StaticResource Button.Base}" Margin="0,0,6,0" AutomationProperties.Name="打开批次文件">
             <StackPanel Orientation="Horizontal">
               <Path Style="{StaticResource Dppm.ActionIcon}" Data="{StaticResource Dppm.FolderGlyph}"/>
-              <TextBlock Text="加载批次记录"/>
+              <TextBlock Text="打开批次文件"/>
             </StackPanel>
           </Button>
-          <Button x:Name="DppmSave" Style="{StaticResource Button.Primary}" AutomationProperties.Name="保存批次记录">
+          <Button x:Name="DppmSave" Margin="0,0,6,0" Style="{StaticResource Button.Primary}" AutomationProperties.Name="保存文件">
             <StackPanel Orientation="Horizontal">
               <Path Style="{StaticResource Dppm.ActionIcon}" Data="M 2,1 L 11,1 L 14,4 L 14,14 L 2,14 Z M 5,1 L 5,5 L 10,5 L 10,1 M 5,14 L 5,9 L 11,9 L 11,14"/>
-              <TextBlock Text="保存批次记录"/>
+              <TextBlock Text="保存文件"/>
             </StackPanel>
           </Button>
+          <Button x:Name="DppmSaveAs" Style="{StaticResource Button.Base}" Content="另存为"
+                  ToolTip="将当前批次保存到新的 Excel 文件，后续保存将更新新文件。"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock Text="批次管理" Style="{StaticResource Text.H2}" VerticalAlignment="Center"/>
@@ -454,9 +456,6 @@
       <Border Grid.Row="1" Background="{DynamicResource Brush.DppmStrip}" CornerRadius="6" Padding="9,6" Margin="0,0,0,8">
         <DockPanel HorizontalAlignment="Left">
           <Path Style="{StaticResource Dppm.ActionIcon}" Data="{StaticResource Dppm.FolderGlyph}" Stroke="{DynamicResource Brush.TextMuted}"/>
-          <Button x:Name="DppmChooseFile" DockPanel.Dock="Right" Content="选择文件" Style="{StaticResource Button.Compact}"
-                  VerticalAlignment="Center" Margin="8,0,0,0"
-                  ToolTip="只记录待保存的新 .xlsx 路径；点击「保存批次记录」成功后才会绑定为可更新的专用工作簿。"/>
           <TextBlock x:Name="DppmFile" Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                      ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </DockPanel>

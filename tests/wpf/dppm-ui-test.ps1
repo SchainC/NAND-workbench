@@ -30,7 +30,7 @@ try {
         'MinimumWindowBatchGridReachable', 'MinimumWindowRowActionsReachable', 'MinimumWindowSummaryReadable',
         'FileStatusRow', 'SummaryStructured', 'RowVerdictBadge', 'RecordCountBadge', 'SelectAllBinding', 'F2EntersEdit', 'F2IgnoresReadOnly',
         'CanceledSavePreserved', 'NewSave', 'BoundSave', 'FailedSavePreserved', 'DiscardCanceled', 'CanceledOpenPreserved', 'BadOpenPreserved',
-        'OwnedOpen', 'ExternalOpenUnbound', 'ExternalNotOverwritten', 'ImportSaveAs', 'RemoveCheckedOnly', 'ChooseFilePending', 'DeleteUpdatesSummary', 'WorkbenchStateUntouched'
+        'OwnedOpen', 'ExternalOpenUnbound', 'ExternalNotOverwritten', 'ImportSaveAs', 'RemoveCheckedOnly', 'SaveAs', 'DeleteUpdatesSummary', 'WorkbenchStateUntouched'
     )
     $failed = @($checks | Where-Object { -not $marker.DppmTest.$_ })
     if ($failed.Count) {
