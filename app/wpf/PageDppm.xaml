@@ -373,7 +373,9 @@
              <Path Style="{StaticResource Dppm.InfoIcon}"/>
              <TextBlock Text="请填写抽样目标" Style="{StaticResource Dppm.Prompt}"/>
            </StackPanel>
-           <TextBlock Text="零不良抽样评估 (Zero-Defect Sampling)" Style="{StaticResource Dppm.CardTitle}" TextWrapping="Wrap"/>
+           <TextBlock Style="{StaticResource Dppm.CardTitle}" TextWrapping="Wrap">
+             零不良抽样评估 <Run FontSize="13" FontWeight="Normal" Foreground="{DynamicResource Brush.TextMuted}">(Zero-Defect Sampling)</Run>
+           </TextBlock>
          </DockPanel>
          <Border x:Name="DppmZeroKpiStrip" Style="{StaticResource Dppm.SampleStrip}">
            <Grid>

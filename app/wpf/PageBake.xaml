@@ -171,7 +171,9 @@
                     <TextBlock x:Name="BakeHeading" Grid.Row="0" Text="预计取样" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
                     <Border Grid.Row="1" Style="{StaticResource Card.Subtle}" Padding="12,10">
                       <StackPanel>
-                        <TextBlock x:Name="BakePreview" Text="—" Style="{StaticResource Text.Metric}" Foreground="{DynamicResource Brush.Accent}" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="BakePreview" Text="—" Style="{StaticResource Text.H2}" FontSize="18"
+                                   TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
+                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.Accent}" TextWrapping="Wrap"/>
                         <TextBlock x:Name="BakeDetails" Text="" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                       </StackPanel>
                     </Border>
