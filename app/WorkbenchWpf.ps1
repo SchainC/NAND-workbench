@@ -1966,9 +1966,17 @@ function Update-DppmSelectionState {
     if ($u.DppmSelectAll) { $u.DppmSelectAll.IsChecked = ($script:Dppm.Rows.Count -gt 0 -and $selected -eq $script:Dppm.Rows.Count) }
 }
 
-function Remove-DppmRows($Rows) {
+function Remove-DppmRows($Rows, [switch]$ClearAll) {
     if (-not (Complete-DppmEdit)) { return }
-    foreach ($row in @($Rows)) { [void]$script:Dppm.Rows.Remove($row) }
+    if ($ClearAll) {
+        $count = $script:Dppm.Rows.Count
+        if ($count -eq 0) { return }
+        $message = "确定清除表中全部 $count 条批次记录吗？包括未勾选的记录。此操作不会立即修改 Excel 文件。"
+        if ([System.Windows.MessageBox]::Show($script:Window, $message, '全部清除', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+        $script:Dppm.Rows.Clear()
+    } else {
+        foreach ($row in @($Rows)) { [void]$script:Dppm.Rows.Remove($row) }
+    }
     Update-DppmDisplayedMetrics
     Update-DppmSelectionState
     Set-DppmDirty $true
@@ -2286,7 +2294,8 @@ function Initialize-Dppm {
     $u.DppmLoad.Add_Click({ Open-DppmRecords }); $u.DppmSave.Add_Click({ Save-DppmRecords })
     $u.DppmSaveAs.Add_Click({ Save-DppmRecords -SaveAs })
     $u.DppmAddToBatch.Add_Click({ Add-DppmRecord })
-    # 批量操作只删除勾选记录，没有勾选时不回退到高亮行。
+    $u.DppmClearAll.Add_Click({ Remove-DppmRows -ClearAll })
+    # 删除选中只作用于勾选记录，没有勾选时不回退到高亮行。
     $u.DppmRemoveRow.Add_Click({
         $selected = @($script:Dppm.Rows | Where-Object { $_.Selected })
         if ($selected.Count) { Remove-DppmRows $selected }
@@ -4310,7 +4319,7 @@ $script:UiNamesByPage = @{
     Dppm = @(
         'DppmTarget', 'DppmConfidence', 'DppmExample', 'DppmTotal', 'DppmDefective',
         'DppmEstimate', 'DppmIntervals', 'DppmVerdicts', 'DppmAddToBatch', 'DppmBatchError', 'DppmModelWarning', 'DppmSample', 'DppmSampleError',
-        'DppmFile', 'DppmLoad', 'DppmSave', 'DppmRemoveRow', 'DppmBatchConfidence', 'DppmGrid',
+        'DppmFile', 'DppmLoad', 'DppmSave', 'DppmRemoveRow', 'DppmClearAll', 'DppmBatchConfidence', 'DppmGrid',
         'DppmSummary', 'DppmRecordMessage', 'DppmFileMessage',
         'DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
         'DppmRateValue', 'DppmValue', 'DppmUpperValue', 'DppmUpperConfidence', 'DppmVerdictValue',

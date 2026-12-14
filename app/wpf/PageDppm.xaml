@@ -463,6 +463,14 @@
         </DockPanel>
       </Border>
       <DockPanel Grid.Row="2" Margin="0,0,0,8">
+        <Button x:Name="DppmClearAll" DockPanel.Dock="Right" Style="{StaticResource Button.Danger}" Margin="8,0,0,0"
+                IsEnabled="{Binding HasItems, ElementName=DppmGrid, FallbackValue=False}" VerticalAlignment="Center"
+                ToolTip="清除表中所有批次，包括未勾选的记录。" AutomationProperties.Name="全部清除">
+          <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource Dppm.ActionIcon}" Data="M 7,13 H 4 L 1,10 L 10,1 L 15,6 L 8,13 Z M 5,6 L 10,11 M 8,13 H 15"/>
+            <TextBlock Text="全部清除"/>
+          </StackPanel>
+        </Button>
         <Button x:Name="DppmRemoveRow" DockPanel.Dock="Right" Style="{StaticResource Button.Danger}" IsEnabled="False"
                 VerticalAlignment="Center" ToolTip="只删除已勾选的批次记录。" AutomationProperties.Name="删除选中">
           <StackPanel Orientation="Horizontal">
