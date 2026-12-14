@@ -10,7 +10,7 @@ $seed = Join-Path $Repo 'tests\wpf\seed.ps1'
 $fixtures = Join-Path $Repo 'tests\wpf\fixtures'
 $run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
 [void][IO.Directory]::CreateDirectory($run)
-$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
+$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Settings', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
 $rows = @()
 
 function Get-SmokeSpec([string]$Case) {
@@ -56,7 +56,7 @@ foreach ($case in $cases) {
         if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空：' + $m.SmokeError) }
         if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
         if ([string]$m.Page -ne $spec.Page) { $fail.Add("目标页 $($m.Page) != $($spec.Page)") }
-        if ($m.Pages -ne 6) { $fail.Add("Pages=$($m.Pages)") }
+        if ($m.Pages -ne 7) { $fail.Add("Pages=$($m.Pages)") }
         if ($case -eq 'Dppm') {
             foreach ($check in @('LazyLoaded', 'SampleMatches', 'SamplingIndependent', 'InvalidClears', 'DraftRetained', 'BatchMatches', 'InvalidTableConfidence', 'Virtualized')) {
                 if (-not $m.DppmTest.$check) { $fail.Add("DPPM 验证未通过：$check") }

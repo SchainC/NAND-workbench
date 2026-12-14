@@ -21,7 +21,7 @@ try {
     & powershell.exe -NoProfile -STA -File $app -AutoCloseSeconds 1 -MarkerPath $markerPath
     if ($LASTEXITCODE -ne 0) { throw "WPF process failed: $LASTEXITCODE" }
     $marker = [IO.File]::ReadAllText($markerPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    if ($marker.Pages -ne 6 -or $marker.Page -ne 'Dppm' -or $marker.SmokeError -or $marker.ErrorLog) {
+    if ($marker.Pages -ne 7 -or $marker.Page -ne 'Dppm' -or $marker.SmokeError -or $marker.ErrorLog) {
         throw "Unexpected WPF marker: $($marker.SmokeError) $($marker.ErrorLog)"
     }
     $checks = @(
