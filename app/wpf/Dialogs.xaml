@@ -9,6 +9,61 @@
     </ResourceDictionary>
   </Grid.Resources>
 
+  <!-- ==================== 关闭工作台确认 ==================== -->
+  <Border x:Name="CloseConfirmDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+          BorderThickness="1" CornerRadius="14" Padding="24" Margin="18" Width="390">
+    <Border.Effect>
+      <DropShadowEffect Color="#000000" BlurRadius="18" ShadowDepth="5" Opacity="0.22"/>
+    </Border.Effect>
+    <StackPanel>
+      <TextBlock Text="关闭个人工作台？" Style="{StaticResource Text.H2}" Margin="0,0,0,10"/>
+      <TextBlock Text="最小化到托盘后，工作台会继续在后台运行并按设置检查与提醒。"
+                 Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,4"/>
+      <TextBlock Text="退出应用会停止后台检查和正在进行的工作。"
+                 Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap"/>
+      <CheckBox x:Name="CloseConfirmDontAsk" Content="不再询问" Style="{StaticResource CheckBox.Base}"
+                Foreground="{DynamicResource Brush.TextMuted}" VerticalContentAlignment="Center" Margin="0,16,0,0">
+        <CheckBox.Template>
+          <ControlTemplate TargetType="{x:Type CheckBox}">
+            <Grid Background="Transparent" SnapsToDevicePixels="True">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border x:Name="Box" Grid.Column="0" Width="16" Height="16" CornerRadius="3" BorderThickness="1"
+                      Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.TextMuted}"/>
+              <Path x:Name="Check" Grid.Column="0" Data="M 1,4 L 4,7 L 9,1" Width="9" Height="8" Stretch="Uniform"
+                    StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                    Stroke="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Visibility="Collapsed" IsHitTestVisible="False"/>
+              <ContentPresenter Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                RecognizesAccessKey="True" Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}" ContentStringFormat="{TemplateBinding ContentStringFormat}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Text}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.Text}"/>
+                <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.5"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </CheckBox.Template>
+      </CheckBox>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+        <Button x:Name="CloseConfirmCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="58" Margin="0,0,8,0" IsCancel="True"/>
+        <Button x:Name="CloseConfirmExit" Content="退出应用" Style="{StaticResource Button.Danger}" MinWidth="78" Margin="0,0,8,0"/>
+        <Button x:Name="CloseConfirmTray" Content="最小化到托盘" Style="{StaticResource Button.Primary}" MinWidth="102" IsDefault="True"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
   <!-- ==================== 新建 / 编辑待办 ==================== -->
   <Border x:Name="TaskDialogPanel" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
           BorderThickness="1" CornerRadius="8" Padding="18" Width="560">

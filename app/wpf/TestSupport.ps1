@@ -188,6 +188,57 @@ function Set-DppmSmokeCell($Row, [int]$Column, [string]$Text, [bool]$Commit = $t
     if ($Commit -and -not (Complete-DppmEdit)) { throw '表格编辑未提交。' }
 }
 
+# 真实按键路由：构造 KeyEventArgs 后在元素上 RaiseEvent，走与用户按键相同的 PreviewKeyDown 通道。
+function Invoke-DppmSmokeKey($Element, [System.Windows.Input.Key]$Key) {
+    $source = [System.Windows.PresentationSource]::FromVisual($script:Window)
+    if ($null -eq $source) { return $false }
+    $types = [type[]]@([System.Windows.Input.KeyboardDevice], [System.Windows.PresentationSource], [int], [System.Windows.Input.Key])
+    $constructor = [System.Windows.Input.KeyEventArgs].GetConstructor($types)
+    $keyArgs = $constructor.Invoke(@([System.Windows.Input.Keyboard]::PrimaryDevice, $source, 0, $Key))
+    $keyArgs.RoutedEvent = [System.Windows.Input.Keyboard]::PreviewKeyDownEvent
+    $Element.RaiseEvent($keyArgs)
+    return [bool]$keyArgs.Handled
+}
+
+function Get-DppmSmokeCellText($Element) {
+    if ($null -eq $Element) { return '' }
+    if ($Element -is [System.Windows.Controls.TextBlock]) { return [string]$Element.Text }
+    if ($Element -is [System.Windows.Media.Visual]) {
+        $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Element)
+        for ($index = 0; $index -lt $count; $index++) {
+            $text = Get-DppmSmokeCellText ([System.Windows.Media.VisualTreeHelper]::GetChild($Element, $index))
+            if ($text) { return $text }
+        }
+    }
+    return ''
+}
+
+# 模板列的 GetCellContent 返回 ContentPresenter：再往下找到真正的模板根元素。
+function Get-DppmSmokeDescendant($Element, [type]$Type) {
+    if ($null -eq $Element) { return $null }
+    if ($Element -is $Type) { return $Element }
+    if ($Element -is [System.Windows.Media.Visual]) {
+        $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Element)
+        for ($index = 0; $index -lt $count; $index++) {
+            $found = Get-DppmSmokeDescendant ([System.Windows.Media.VisualTreeHelper]::GetChild($Element, $index)) $Type
+            if ($found) { return $found }
+        }
+    }
+    return $null
+}
+
+function Get-DppmActivePresetCount {
+    $u = $script:Ui
+    return @(@($u.DppmConfidencePreset60, $u.DppmConfidencePreset90, $u.DppmConfidencePreset95, $u.DppmConfidencePreset99) |
+        Where-Object { $_ -and $_.Tag -eq 'Active' }).Count
+}
+
+# 失败时把实际值写进 marker（DppmDetail），便于定位而不必重跑。
+function Add-DppmDetail([string]$Name, [string]$Detail) {
+    if (-not $script:SmokeDppmDetail) { $script:SmokeDppmDetail = @{} }
+    $script:SmokeDppmDetail[$Name] = $Detail
+}
+
 function Run-DppmSmoke {
     $checks = @{
         LazyLoaded = -not $script:PagesLoaded['Dppm'] -and -not $script:LoadedModules['DppmCore'] -and -not $script:LoadedModules['DppmWorkbook']
@@ -198,9 +249,18 @@ function Run-DppmSmoke {
     $checks.LazyLoaded = $checks.LazyLoaded -and $script:CurrentPage -eq 'Dppm' -and $script:LoadedModules['DppmCore'] -and
         -not $script:LoadedModules['DppmWorkbook'] -and $u.DppmTotal.Text -eq '' -and $u.DppmDefective.Text -eq '' -and $u.DppmTarget.Text -eq ''
     $initiallyDisabled = -not $u.DppmAddToBatch.IsEnabled
+    $checks.ZeroDefectPrompt = $u.DppmZeroPromptText.Visibility -eq 'Visible' -and $u.DppmSample.Text -eq '请填写抽样目标'
     $u.DppmTarget.Text = '500'; $u.DppmConfidence.Text = '95'
     $checks.SamplingIndependent = $u.DppmSample.Text -match '5[,\.]?992' -and -not $u.DppmEstimate.Text -and $u.DppmBatchError.Text -match '检验总数' -and -not $u.DppmAddToBatch.IsEnabled
     $presetChecks = $true
+    # 抽样校验失败：抽样卡里只有一条可见错误，建议抽样量显示占位；改回有效目标后错误消失、数值恢复。
+    $u.DppmTarget.Text = '-1'
+    $checks.SamplingErrorOnce = $u.DppmSampleError.Text -match '目标' -and $u.DppmSampleInfo.Text -eq '' -and
+        $u.DppmSampleCountValue.Text -eq ([char]0x2014) -and $u.DppmSample.Text -eq ([char]0x2014)
+    $u.DppmTarget.Text = '500'
+    $checks.SamplingErrorOnce = $checks.SamplingErrorOnce -and $u.DppmSampleError.Text -eq '' -and
+        $u.DppmSampleInfo.Text -match '单侧上限不高于目标' -and $u.DppmSampleCountValue.Text -match '5[,\.]?992'
+    $checks.ZeroDefectPrompt = $checks.ZeroDefectPrompt -and $u.DppmZeroPromptText.Visibility -eq 'Collapsed'
     foreach ($preset in @(60, 90, 95, 99)) {
         $presetButton = $u[('DppmConfidencePreset' + $preset)]
         if ($presetButton) {
@@ -210,18 +270,68 @@ function Run-DppmSmoke {
     }
     $checks.ConfidencePresets = $presetChecks
     $u.DppmConfidence.Text = '95'
+    # 手输等价数值高亮对应快捷按钮，其他值与非法值清除高亮。
+    $checks.PresetHighlight = $true
+    foreach ($case in @(@('60', '60'), @('90', '90'), @('95', '95'), @('99', '99'), @('60.0', '60'), @('60%', '60'))) {
+        $u.DppmConfidence.Text = $case[0]
+        $checks.PresetHighlight = $checks.PresetHighlight -and (Get-DppmActivePresetCount) -eq 1 -and
+            $u[('DppmConfidencePreset' + $case[1])].Tag -eq 'Active'
+    }
+    foreach ($value in @('97', 'abc', '')) {
+        $u.DppmConfidence.Text = $value
+        $checks.PresetHighlight = $checks.PresetHighlight -and (Get-DppmActivePresetCount) -eq 0
+    }
+    $u.DppmConfidence.Text = '95'
+    $checks.PresetHighlight = $checks.PresetHighlight -and $u.DppmConfidencePreset95.Tag -eq 'Active'
     Invoke-FtClick $u.DppmExample
-    $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.16914' -and $u.DppmIntervals.Text -match '139\.58253–181\.62969.+167\.30966' -and
+    $checks.PresetHighlight = $checks.PresetHighlight -and $u.DppmConfidencePreset60.Tag -eq 'Active' -and (Get-DppmActivePresetCount) -eq 1
+    # 双卡布局：卡片底边对齐，右侧指标框放在信息提示上方。
+    $script:Window.UpdateLayout(); Pump-Ui
+    $checks.DualCardLayout = [System.Windows.Controls.Grid]::GetColumnSpan($u.DppmSingleCard) -eq 1 -and
+        [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard) -eq 1 -and
+        [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard) -eq 0
+    $leftBottom = $u.DppmSingleCard.TranslatePoint([System.Windows.Point]::new(0, $u.DppmSingleCard.ActualHeight), $script:Window).Y
+    $rightBottom = $u.DppmZeroCard.TranslatePoint([System.Windows.Point]::new(0, $u.DppmZeroCard.ActualHeight), $script:Window).Y
+    $notice = $u.DppmZeroCard.FindName('DppmSampleNotice')
+    $sampleBounds = Get-ElementRectInRoot $u.DppmZeroKpiStrip $u.DppmZeroCard
+    $noticeBounds = Get-ElementRectInRoot $notice $u.DppmZeroCard
+    $buttonBounds = Get-ElementRectInRoot $u.DppmAddToBatch $u.DppmSingleCard
+    $inputBounds = Get-ElementRectInRoot $u.DppmDefective $u.DppmSingleCard
+    $resultBounds = Get-ElementRectInRoot $u.DppmSingleKpiStrip $u.DppmSingleCard
+    $metricColumns = @($u.DppmSingleKpiStrip.Child.ColumnDefinitions | Where-Object { $_.Width.IsStar })
+    $checks.KpiStripAligned = [math]::Abs($leftBottom - $rightBottom) -lt 0.5 -and ($sampleBounds.Y + $sampleBounds.H) -le $noticeBounds.Y -and
+        $buttonBounds.Y -ge ($inputBounds.Y + $inputBounds.H) -and ($buttonBounds.Y + $buttonBounds.H) -le $resultBounds.Y -and
+        [math]::Abs(($buttonBounds.X + $buttonBounds.W) - ($inputBounds.X + $inputBounds.W)) -le 1 -and
+        $metricColumns.Count -eq 4 -and @($metricColumns | Where-Object { $_.Width.Value -ne 1 }).Count -eq 0
+    Add-DppmDetail 'Layout' ("probe={0};spanL={1};colR={2};rowR={3};leftH={4};rightH={5};leftBottom={6};rightBottom={7};win={8}x{9}" -f
+        $u.DppmSplitProbe.ActualWidth, [System.Windows.Controls.Grid]::GetColumnSpan($u.DppmSingleCard),
+        [System.Windows.Controls.Grid]::GetColumn($u.DppmZeroCard), [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard),
+        $u.DppmSingleKpiStrip.ActualHeight, $u.DppmZeroKpiStrip.ActualHeight, $leftBottom, $rightBottom,
+        [int]$script:Window.ActualWidth, [int]$script:Window.ActualHeight)
+    $checks.SampleMatches = $u.DppmEstimate.Text -match '159\.17$' -and $u.DppmIntervals.Text -match '^双侧区间 139\.58–181\.63    单侧上限 167\.3 DPPM$' -and
         $u.DppmVerdicts.Text -match '点估计：达标.+有把握达标' -and $u.DppmSample.Text -match '1[,\.]?833'
-    if ($u.DppmRateValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -match '0\.0159' }
-    if ($u.DppmValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmValue.Text -match '159\.16914' }
-    if ($u.DppmUpperValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmUpperValue.Text -match '167\.30966' }
-    if ($u.DppmVerdictValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -match '有把握达标' }
-    if ($u.DppmSampleCountValue) { $checks.SampleMatches = $checks.SampleMatches -and $u.DppmSampleCountValue.Text -match '1[,\.]?833' }
+    $checks.SampleMatches = $checks.SampleMatches -and $u.DppmRateValue.Text -eq '0.0159%' -and
+        $u.DppmValue.Text -eq '159.17' -and $u.DppmUpperValue.Text -eq '167.3' -and
+        $u.DppmValue.FontFamily.Source -eq $script:Window.FontFamily.Source
+    $checks.SampleMatches = $checks.SampleMatches -and $u.DppmVerdictValue.Text -eq '合格' -and
+        $u.DppmUpperConfidence.Text -eq '(60% 置信度)' -and $u.DppmUpperValue.ToolTip -match '^167\.30965' -and
+        $u.DppmSampleCountValue.Text -match '^≥ 1[,\.]?833 件$'
     $checks.SampleMatches = $checks.SampleMatches -and $checks.ConfidencePresets
+    # 显示值等于目标也要按原始数值判定；单侧证据不足与点估计超标用不同图标。
+    $checks.VerdictPillState = $u.DppmVerdictPill.Tag -eq 'Pass' -and $u.DppmVerdictValue.Text -eq '合格'
+    $u.DppmTarget.Text = '167.30'
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmUpperValue.Text -eq '167.3' -and
+        $u.DppmVerdictPill.Tag -eq 'Warn' -and $u.DppmVerdictValue.Text -eq '无法证明达标'
+    $u.DppmTotal.Text = '10000'; $u.DppmDefective.Text = '18'
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Fail' -and $u.DppmVerdictValue.Text -eq '超标'
+    $u.DppmTarget.Text = ''
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'None' -and
+        $u.DppmVerdictValue.Text -eq '—' -and $u.DppmAddToBatch.IsEnabled
+    Invoke-FtClick $u.DppmExample
+    $checks.VerdictPillState = $checks.VerdictPillState -and $u.DppmVerdictPill.Tag -eq 'Pass'
     $u.DppmDefective.Text = '48.5'
     $checks.InvalidClears = -not $u.DppmEstimate.Text -and -not $u.DppmIntervals.Text -and -not $u.DppmVerdicts.Text -and
-        $u.DppmBatchError.Text -match '整数' -and $u.DppmSample.Text -match '1[,\.]?833'
+        $u.DppmBatchError.Text -match '整数' -and $u.DppmSample.Text -match '1[,\.]?833' -and $u.DppmVerdictPill.Tag -eq 'None'
     Show-Page 'Overview'; Show-Page 'Dppm'
     $checks.DraftRetained = $u.DppmDefective.Text -eq '48.5' -and $u.DppmTarget.Text -eq '500'
     Invoke-FtClick $u.DppmExample
@@ -247,6 +357,34 @@ function Run-DppmSmoke {
     $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $d.Rows.Count -eq 2 -and $d.Summary.Total -eq 40000 -and
         $d.Summary.Defective -eq 18 -and $d.Summary.Dppm -eq 450 -and $d.Summary.PassRate -eq 1 -and
         $u.DppmConfidence.Text -eq '60' -and $null -eq $u.PageDppm.Children[0].FindName('DppmAddRow')
+    # 文件状态独立一行可见：未绑定时提示尚未选定保存文件，并带未保存标记；长路径由提示显示全量。
+    $checks.FileStatusRow = $u.DppmFile.IsVisible -and $u.DppmFile.Text -match '尚未选定保存文件' -and
+        $u.DppmFile.Text -match '未保存' -and $u.DppmFile.ToolTip -eq $u.DppmFile.Text
+    # 结构化汇总：累计不良率与整体 DPPM 用总不良数 ÷ 总检验数，达标率分母是已判定批次。
+    $checks.SummaryStructured = $u.DppmSummaryBatches.Text -eq '2 个批次' -and $u.DppmSummaryTotal.Text -match '40[,\.]?000' -and
+        $u.DppmSummaryDefective.Text -eq '18' -and $u.DppmSummaryRate.Text -eq '0.0450%' -and
+        $u.DppmSummaryDppm.Text -eq '450.00' -and $u.DppmSummaryUpper.Text -eq '667.3' -and
+        $u.DppmSummaryPass.Text -match '100\.0%' -and $u.DppmSummaryPass.Text -match '1/1' -and
+        $u.DppmSummary.Text -match '累计汇总'
+    Add-DppmDetail 'Summary' ("batches={0};total={1};defective={2};rate={3};dppm={4};upper={5};pass={6}" -f
+        $u.DppmSummaryBatches.Text, $u.DppmSummaryTotal.Text, $u.DppmSummaryDefective.Text, $u.DppmSummaryRate.Text,
+        $u.DppmSummaryDppm.Text, $u.DppmSummaryUpper.Text, $u.DppmSummaryPass.Text)
+    # 点估计徽标既有语义状态也有可读文本。
+    $script:Window.UpdateLayout(); Pump-Ui
+    $checks.RowVerdictBadge = $row.PointVerdict -eq '达标' -and $row.VerdictState -eq 'Pass' -and $row.VerdictText -eq '合格' -and
+        $second.VerdictState -eq 'None' -and $second.VerdictText -eq ([char]0x2014)
+    $badgeCell = $u.DppmGrid.Columns[9].GetCellContent($row)
+    $badgePill = Get-DppmSmokeDescendant $badgeCell ([System.Windows.Controls.Border])
+    $checks.RowVerdictBadge = $checks.RowVerdictBadge -and $null -ne $badgePill -and
+        $badgePill.Tag -eq 'Pass' -and (Get-DppmSmokeCellText $badgeCell) -eq '合格'
+    $checks.VerdictPillState = $checks.VerdictPillState -and (Test-DppmThemeStyles $row)
+    Add-DppmDetail 'Badge' ("rowState={0};rowText={1};secondState={2};secondText={3};cellType={4};pillType={5};pillTag={6};cellText={7}" -f
+        $row.VerdictState, $row.VerdictText, $second.VerdictState, $second.VerdictText,
+        $(if ($null -eq $badgeCell) { 'null' } else { $badgeCell.GetType().Name }),
+        $(if ($null -eq $badgePill) { 'null' } else { $badgePill.GetType().Name }),
+        $(if ($null -eq $badgePill) { 'null' } else { [string]$badgePill.Tag }),
+        (Get-DppmSmokeCellText $badgeCell))
+    Test-DppmMinimumWindowLayout $row $checks
     Set-DppmSelectedRows $true
     $checks.RowSelection = @($d.Rows | Where-Object { $_.Selected }).Count -eq 2 -and (-not $u.DppmSelectAll -or [bool]$u.DppmSelectAll.IsChecked)
     Set-DppmSelectedRows $false
@@ -255,7 +393,32 @@ function Run-DppmSmoke {
     Begin-DppmRowEdit $row
     $checks.RowEditEntry = [object]::ReferenceEquals($grid.CurrentCell.Item, $row)
     [void](Complete-DppmEdit)
-    $checks.KeyboardEditSuppressed = Test-DppmEditKey ([System.Windows.Input.Key]::F2)
+    # F2：可编辑单元格进入编辑并可提交重算；只读列不响应。
+    $grid.ScrollIntoView($row, $grid.Columns[4]); $script:Window.UpdateLayout(); Pump-Ui
+    $grid.CurrentCell = [System.Windows.Controls.DataGridCellInfo]::new($row, $grid.Columns[4])
+    $script:DppmKeySeen = 'none'
+    $keyProbe = [System.Windows.Input.KeyEventHandler] { param($s, $e) $script:DppmKeySeen = ([string]$e.Key) + '/handled=' + $e.Handled }
+    $grid.AddHandler([System.Windows.Input.Keyboard]::PreviewKeyDownEvent, $keyProbe, $true)
+    $f2Handled = Invoke-DppmSmokeKey $grid ([System.Windows.Input.Key]::F2)
+    # DataGridCellInfo.IsEditing 对 (item, column) 构造的单元格恒为 false，改判编辑元素是否为 TextBox。
+    $f2Editing = $grid.Columns[4].GetCellContent($row) -is [System.Windows.Controls.TextBox]
+    $grid.RemoveHandler([System.Windows.Input.Keyboard]::PreviewKeyDownEvent, $keyProbe)
+    Add-DppmDetail 'F2Press' ("handled={0};editing={1};seen={2};col={3};hasItem={4};colReadOnly={5};gridReadOnly={6};cellValid={7}" -f
+        $f2Handled, $f2Editing, $script:DppmKeySeen, $grid.CurrentCell.Column.Header,
+        ($null -ne $grid.CurrentCell.Item), $grid.CurrentCell.Column.IsReadOnly, $grid.IsReadOnly, $grid.CurrentCell.IsValid)
+    $checks.F2EntersEdit = $f2Handled -and $f2Editing
+    if ($checks.F2EntersEdit) {
+        $grid.Columns[4].GetCellContent($row).Text = '3'
+        $checks.F2EntersEdit = (Complete-DppmEdit) -and $row.Defective -eq '3' -and $row.Dppm -eq 300
+        Set-DppmSmokeCell $row 4 '0'
+        $checks.F2EntersEdit = $checks.F2EntersEdit -and $row.Defective -eq '0' -and $row.Dppm -eq 0
+    }
+    $grid.CurrentCell = [System.Windows.Controls.DataGridCellInfo]::new($row, $grid.Columns[5])
+    $roHandled = Invoke-DppmSmokeKey $grid ([System.Windows.Input.Key]::F2)
+    $checks.F2IgnoresReadOnly = -not $roHandled -and -not ($grid.Columns[5].GetCellContent($row) -is [System.Windows.Controls.TextBox])
+    Add-DppmDetail 'F2' ("entered={0};readOnlyHandled={1};defective={2};dppm={3};upper={4};source={5}" -f
+        $checks.F2EntersEdit, $roHandled, $row.Defective, $row.Dppm, $row.UpperOne,
+        $(if ([System.Windows.PresentationSource]::FromVisual($script:Window)) { 'ok' } else { 'null' }))
     $grid.ScrollIntoView($row, $grid.Columns[0]); $script:Window.UpdateLayout(); Pump-Ui
     $firstText = $grid.Columns[0].GetCellContent($row)
     $cell = $firstText
@@ -266,9 +429,11 @@ function Run-DppmSmoke {
     [void](Complete-DppmEdit)
     Invoke-DppmRowAction 'DppmRowDelete' $second
     $checks.RowDeleteEntry = $d.Rows.Count -eq 1 -and -not ($d.Rows -contains $second)
+    # 计数徽标只由 XAML 绑定驱动：新增、删除后都带单位。
+    $checks.RecordCountBadge = $u.DppmRecordCount.Text -eq '共 1 批次'
     $d.Rows.Insert(1, $second)
     Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
-    if ($u.DppmRecordCount) { $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $u.DppmRecordCount.Text -eq '2' }
+    $checks.RecordCountBadge = $checks.RecordCountBadge -and $u.DppmRecordCount.Text -eq '共 2 批次'
     $checks.AddToBatchSnapshots = $checks.AddToBatchSnapshots -and $checks.RowSelection -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
     $before = $row.UpperOne
     $u.DppmBatchConfidence.Text = '90'; Update-DppmRecordConfidence
@@ -285,8 +450,12 @@ function Run-DppmSmoke {
     $script:Window.UpdateLayout(); Pump-Ui
     $firstContainer = $grid.ItemContainerGenerator.ContainerFromIndex(0)
     if ($firstContainer) {
+        $boundRate = $grid.Columns[5].GetCellContent($firstContainer)
+        $boundDppm = $grid.Columns[6].GetCellContent($firstContainer)
         $boundUpper = $grid.Columns[7].GetCellContent($firstContainer)
-        $checks.BatchMatches = $checks.BatchMatches -and $boundUpper.Text -match '299\.57323'
+        $checks.BatchMatches = $checks.BatchMatches -and $boundRate.Text -eq '0.0000%' -and
+            $boundDppm.Text -eq '0.00' -and $boundUpper.Text -eq '299.6' -and
+            $boundDppm.FontFamily.Source -eq $script:Window.FontFamily.Source -and $boundUpper.ToolTip -eq $row.UpperOne
     } else { $checks.BatchMatches = $false }
     $checks.Virtualized = [object]::ReferenceEquals($grid.ItemsSource, $d.Rows) -and $grid.EnableRowVirtualization -and
         [System.Windows.Controls.VirtualizingPanel]::GetVirtualizationMode($grid) -eq 'Recycling' -and
@@ -294,7 +463,102 @@ function Run-DppmSmoke {
     for ($i = $d.Rows.Count - 1; $i -ge 2; $i--) { $d.Rows.RemoveAt($i) }
     Update-DppmSummary
     Update-DppmDisplayedMetrics; Update-DppmSelectionState
-    $checks.BatchMatches = $checks.BatchMatches -and $checks.KeyboardEditSuppressed -and $checks.RowDeleteEntry -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
+    $checks.BatchMatches = $checks.BatchMatches -and $checks.F2EntersEdit -and $checks.F2IgnoresReadOnly -and $checks.RowDeleteEntry -and $checks.RowEditEntry -and $checks.DoubleClickCellEditing
+    # 全选框 IsEnabled 由 HasItems 绑定维护：空表禁用、有行启用；删除全部后恢复禁用并回到空态。
+    $emptyText = @($grid.Parent.Children | Where-Object { $_ -is [System.Windows.Controls.TextBlock] -and $_.Text -eq '暂无批次记录' })[0]
+    $checks.SelectAllBinding = $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '共 2 批次' -and
+        $null -ne $emptyText -and $emptyText.Visibility -eq 'Collapsed'
+    $keptRows = @($d.Rows)
+    foreach ($kept in $keptRows) { [void]$d.Rows.Remove($kept) }
+    $script:Window.UpdateLayout(); Pump-Ui
+    $checks.SelectAllBinding = $checks.SelectAllBinding -and -not $u.DppmSelectAll.IsEnabled -and
+        $u.DppmRecordCount.Text -eq '共 0 批次' -and $null -ne $emptyText -and $emptyText.Visibility -eq 'Visible'
+    foreach ($kept in $keptRows) { [void]$d.Rows.Add($kept) }
+    Update-DppmSummary; Update-DppmDisplayedMetrics; Update-DppmSelectionState
+    $script:Window.UpdateLayout(); Pump-Ui
+    $checks.SelectAllBinding = $checks.SelectAllBinding -and $u.DppmSelectAll.IsEnabled -and $u.DppmRecordCount.Text -eq '共 2 批次' -and
+        $emptyText.Visibility -eq 'Collapsed'
+}
+
+function Test-DppmThemeStyles($Row) {
+    $u = $script:Ui
+    $originalTheme = $script:Theme
+    $sampleNotice = $u.DppmZeroCard.FindName('DppmSampleNotice')
+    $verdictColumn = $u.DppmGrid.Columns[9]
+    $ok = $true
+    try {
+        foreach ($theme in @('Light', 'Dark', 'Light')) {
+            Apply-Theme $theme
+            $u.DppmGrid.ScrollIntoView($Row, $verdictColumn)
+            $script:Window.UpdateLayout(); Pump-Ui
+            $brushes = $script:Window.Resources['Theme.' + $theme]
+            $preset = $u.DppmConfidencePreset60.Template.FindName('Bd', $u.DppmConfidencePreset60)
+            $badgePill = Get-DppmSmokeDescendant ($verdictColumn.GetCellContent($Row)) ([System.Windows.Controls.Border])
+            $badgeIcon = Get-DppmSmokeDescendant $badgePill ([System.Windows.Controls.Control])
+            if (-not $badgeIcon) { return $false }
+            $pass = $badgeIcon.Template.FindName('Pass', $badgeIcon)
+            $circle = $pass.Children[0]
+            $ok = $ok -and $preset.Background.Color -eq $brushes['Brush.Accent'].Color -and
+                $u.DppmConfidencePreset60.Foreground.Color -eq $brushes['Brush.OnAccent'].Color -and
+                $u.DppmZeroKpiStrip.Background.Color -eq $brushes['Brush.DppmSampleSurface'].Color -and
+                $sampleNotice.Background.Color -eq $brushes['Brush.AccentSoft'].Color -and
+                $badgePill.Background.Color -eq $brushes['Brush.GreenSoft'].Color -and
+                $pass.Visibility -eq 'Visible' -and $circle.Fill.Color -eq $brushes['Brush.DppmPassIcon'].Color
+            Add-DppmDetail "Theme-$theme" ("preset={0}/{1};sample={2};notice={3};badge={4};icon={5}/{6}" -f
+                $preset.Background.Color, $u.DppmConfidencePreset60.Foreground.Color, $u.DppmZeroKpiStrip.Background.Color,
+                $sampleNotice.Background.Color, $badgePill.Background.Color, $pass.Visibility, $circle.Fill.Color)
+        }
+        return $ok
+    } finally {
+        Apply-Theme $originalTheme
+        $script:Window.UpdateLayout(); Pump-Ui
+    }
+}
+
+function Test-DppmMinimumWindowLayout($Row, [hashtable]$Checks) {
+    $window = $script:Window; $u = $script:Ui; $grid = $u.DppmGrid
+    $pageScroll = $grid.FindName('DppmPageScroll')
+    $tableScroll = $grid.Template.FindName('DG_ScrollViewer', $grid)
+    $width = $window.Width; $height = $window.Height
+    try {
+        $window.Width = $window.MinWidth; $window.Height = $window.MinHeight
+        $window.UpdateLayout(); Pump-Ui
+        $grid.BringIntoView()
+        $window.UpdateLayout(); Pump-Ui
+        $bounds = $grid.TransformToAncestor($pageScroll).TransformBounds([System.Windows.Rect]::new($grid.RenderSize))
+        $Checks.MinimumWindowBatchGridReachable = [System.Windows.Controls.Grid]::GetRow($u.DppmZeroCard) -eq 1 -and
+            $pageScroll.VerticalOffset -gt 0 -and $grid.ActualHeight -ge 100 -and
+            $bounds.Top -ge 0 -and $bounds.Bottom -le ($pageScroll.ViewportHeight + 1) -and $u.DppmSelectAll.IsEnabled
+
+        $actionColumn = $grid.Columns[$grid.Columns.Count - 1]
+        $tableScroll.ScrollToRightEnd()
+        $window.UpdateLayout(); Pump-Ui
+        $actionCell = $actionColumn.GetCellContent($Row)
+        $actions = Get-DppmSmokeDescendant $actionCell ([System.Windows.Controls.StackPanel])
+        $Checks.MinimumWindowRowActionsReachable = $false
+        if ($actions) {
+            $actionBounds = $actions.TransformToAncestor($tableScroll).TransformBounds([System.Windows.Rect]::new($actions.RenderSize))
+            $Checks.MinimumWindowRowActionsReachable = $tableScroll.HorizontalOffset -gt 0 -and
+                $actionBounds.Left -ge 0 -and $actionBounds.Right -le ($tableScroll.ViewportWidth + 1) -and
+                $actions.Children.Count -eq 2 -and @($actions.Children | Where-Object { $_.IsVisible -and $_.IsEnabled }).Count -eq 2
+        }
+
+        $pass = $u.DppmSummaryPass
+        $pass.BringIntoView()
+        $window.UpdateLayout(); Pump-Ui
+        $passBounds = $pass.TransformToAncestor($pageScroll).TransformBounds([System.Windows.Rect]::new($pass.RenderSize))
+        $Checks.MinimumWindowSummaryReadable = $pass.Text -match '1/1' -and $pass.TextWrapping -eq 'Wrap' -and $pass.TextTrimming -eq 'None' -and
+            $pass.ActualHeight -ge $pass.DesiredSize.Height - $pass.Margin.Top -and
+            $passBounds.Top -ge 0 -and $passBounds.Bottom -le ($pageScroll.ViewportHeight + 1)
+        Add-DppmDetail 'MinimumWindow' ("grid={0};pageY={1};tableX={2};lastColumn={3};pass={4}" -f
+            $bounds, $pageScroll.VerticalOffset, $tableScroll.HorizontalOffset, $Checks.MinimumWindowRowActionsReachable, $passBounds)
+    } finally {
+        $window.Width = $width; $window.Height = $height
+        $window.UpdateLayout(); Pump-Ui
+        $tableScroll.ScrollToLeftEnd()
+        $pageScroll.ScrollToTop()
+        $window.UpdateLayout(); Pump-Ui
+    }
 }
 
 function Run-DppmWorkbookUiTest {
@@ -321,6 +585,7 @@ function Run-DppmWorkbookUiTest {
         Set-DppmSmokeCell $row 2 '测试料号' $false
         Invoke-FtClick $u.DppmSave
         $checks.CanceledSavePreserved = $dialog.PathCalls -eq 1 -and $dialog.LastSave -and -not $d.Path -and $d.Dirty -and $row.Product -ceq '测试料号' -and -not $script:LoadedModules['DppmWorkbook']
+        $checks.FileStatusRow = $checks.FileStatusRow -and $u.DppmFile.Text -match '尚未选定保存文件' -and $u.DppmFile.Text -match '未保存'
         $dialog.Path = $path
         Invoke-FtClick $u.DppmSave
         $saved = Read-DppmWorkbook -Path $path
@@ -328,6 +593,7 @@ function Run-DppmWorkbookUiTest {
             $saved.Rows[0].Lot -ceq '0007' -and $saved.Rows[0].Product -ceq '测试料号' -and $saved.Rows[0].Date -ceq '2026-12-11' -and
             $saved.Rows[0].Total -ceq '10000' -and $saved.Rows[0].Defective -ceq '0' -and $saved.Rows[0].Target -ceq '500' -and
             $saved.Rows[1].Total -ceq '30000' -and $saved.Rows[1].Defective -ceq '18' -and $saved.Rows[1].Target -ceq ''
+        $checks.FileStatusRow = $checks.FileStatusRow -and $u.DppmFile.Text -ceq $path -and $u.DppmFile.Text -notmatch '未保存'
         Set-DppmSmokeCell $row 4 '1' $false
         Invoke-FtClick $u.DppmSave
         $saved = Read-DppmWorkbook -Path $path
@@ -353,7 +619,8 @@ function Run-DppmWorkbookUiTest {
         $checks.BadOpenPreserved = $d.Dirty -and $d.Path -ceq $path -and [object]::ReferenceEquals($d.Rows[0], $row) -and $u.DppmFileMessage.Text -match '无法加载'
         $dialog.Path = $path
         Invoke-FtClick $u.DppmLoad
-        $checks.OwnedOpen = $d.Path -ceq $path -and -not $d.Dirty -and $d.Rows[0].Defective -eq '1' -and $d.Rows[0].Dppm -eq 100
+        $checks.OwnedOpen = $d.Path -ceq $path -and -not $d.Dirty -and $d.Rows[0].Defective -eq '1' -and $d.Rows[0].Dppm -eq 100 -and
+            $u.DppmFile.Text -ceq $path -and $u.DppmFile.Text -notmatch '未保存'
 
         # Simulate an external workbook by removing the ownership marker from a synthetic copy.
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -370,17 +637,45 @@ function Run-DppmWorkbookUiTest {
         $hash = (Get-FileHash -LiteralPath $external).Hash
         $dialog.Path = $external
         Invoke-FtClick $u.DppmLoad
-        $checks.ExternalOpenUnbound = -not $d.Path -and $d.Dirty -and $d.Rows[0].Dppm -eq 100 -and $u.DppmFileMessage.Text -match '已导入'
+        $checks.ExternalOpenUnbound = -not $d.Path -and $d.Dirty -and $d.Rows[0].Dppm -eq 100 -and $u.DppmFileMessage.Text -match '已导入' -and
+            $u.DppmFile.Text -match '尚未选定保存文件' -and $u.DppmFile.Text -match '未保存'
         Invoke-FtClick $u.DppmSave
         $checks.ExternalNotOverwritten = $dialog.LastSave -and -not $d.Path -and $d.Dirty -and
             (Get-FileHash -LiteralPath $external).Hash -ceq $hash -and $u.DppmFileMessage.Text -match '无法保存'
         $dialog.Path = Join-Path $script:StateDir '另存的 批次.xlsx'
         Invoke-FtClick $u.DppmSave
         $checks.ImportSaveAs = $d.Path -ceq $dialog.Path -and -not $d.Dirty -and (Read-DppmWorkbook -Path $dialog.Path).IsOwned
+        # 批量删除只认勾选：只有高亮、没有勾选时按钮禁用，点击不删任何行。
+        $d.Rows[0].Selected = $false; $d.Rows[1].Selected = $false
+        $u.DppmGrid.SelectedItem = $d.Rows[1]
+        Update-DppmSelectionState
+        $checks.RemoveCheckedOnly = -not $u.DppmRemoveRow.IsEnabled
+        Invoke-FtClick $u.DppmRemoveRow
+        $checks.RemoveCheckedOnly = $checks.RemoveCheckedOnly -and $d.Rows.Count -eq 2
         $d.Rows[0].Selected = $true
         Update-DppmSelectionState
+        $checks.RemoveCheckedOnly = $checks.RemoveCheckedOnly -and $u.DppmRemoveRow.IsEnabled
         Invoke-FtClick $u.DppmRemoveRow
         $checks.DeleteUpdatesSummary = $d.Rows.Count -eq 1 -and $d.Summary.Total -eq 30000 -and $d.Dirty
+        # 「选择文件」只记录待保存路径：取消、已存在文件都不改绑定；显式保存成功后才绑定为专用工作簿。
+        $boundPath = $d.Path
+        $callsBefore = $dialog.PathCalls
+        $dialog.Path = ''
+        Invoke-FtClick $u.DppmChooseFile
+        $checks.ChooseFilePending = $dialog.PathCalls -eq ($callsBefore + 1) -and -not $d.PendingPath -and $d.Path -ceq $boundPath -and $d.Dirty
+        $dialog.Path = $external
+        Invoke-FtClick $u.DppmChooseFile
+        $checks.ChooseFilePending = $checks.ChooseFilePending -and -not $d.PendingPath -and $d.Path -ceq $boundPath -and $d.Dirty -and
+            $u.DppmFileMessage.Text -match '已存在'
+        $pending = Join-Path $script:StateDir '待保存 批次.xlsx'
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+        $dialog.Path = $pending
+        Invoke-FtClick $u.DppmChooseFile
+        $checks.ChooseFilePending = $checks.ChooseFilePending -and $d.PendingPath -ceq $pending -and $d.Path -ceq $boundPath -and $d.Dirty -and
+            $u.DppmFile.Text -match '待保存' -and -not (Test-Path -LiteralPath $pending)
+        Invoke-FtClick $u.DppmSave
+        $checks.ChooseFilePending = $checks.ChooseFilePending -and $d.Path -ceq $pending -and -not $d.PendingPath -and -not $d.Dirty -and
+            (Read-DppmWorkbook -Path $pending).IsOwned -and $u.DppmFile.Text -ceq $pending
         $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
     } finally {
         Set-Item -Path Function:script:Select-DppmWorkbookPath -Value $selector
@@ -1263,6 +1558,28 @@ function Run-Prop1UxTest {
 
         # 7. 设置页 autoArchiveOnDone 开关 + 自动归档 + 撤销恢复
         Show-Page 'Settings'
+        $closeMode = $script:Ui.SettingsCloseBehavior
+        Add-FtCheck '设置页默认选择每次询问' ((Get-ComboSelectedTag $closeMode) -eq 'Ask' -and [bool]$script:State.settings.confirmClose)
+        $exitItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Exit' })[0]
+        $closeMode.SelectedItem = $exitItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '选择退出应用会保存直接退出模式' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Exit')
+        $trayItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Tray' })[0]
+        $closeMode.SelectedItem = $trayItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '选择最小化到托盘会保存托盘模式' (-not [bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Tray')
+        $askItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Ask' })[0]
+        $closeMode.SelectedItem = $askItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '选择每次询问会保留上次动作' ([bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Ask')
+        Set-CloseDialogPreference 'Exit' $true
+        Add-FtCheck '不再询问并退出保存为退出应用' (-not [bool]$script:State.settings.confirmClose -and -not [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Exit')
+        Set-CloseDialogPreference 'Tray' $false
+        Add-FtCheck '询问模式下仍记住最后选择的托盘动作' (-not [bool]$script:State.settings.confirmClose -and [bool]$script:State.settings.closeToTray -and (Get-ComboSelectedTag $closeMode) -eq 'Tray')
+        $askItem = @($closeMode.Items | Where-Object { [string]$_.Tag -eq 'Ask' })[0]
+        $closeMode.SelectedItem = $askItem
+        $script:Window.UpdateLayout(); Pump-Ui
+        Add-FtCheck '设置选择每次询问后启用确认' ([bool]$script:State.settings.confirmClose -and (Get-ComboSelectedTag $closeMode) -eq 'Ask')
         $chk = $script:Ui.SettingsAutoArchiveOnDone
         Add-FtCheck '设置页 autoArchiveOnDone 默认未勾选' (-not [bool]$chk.IsChecked -and -not [bool]$script:State.settings.autoArchiveOnDone)
         $chk.IsChecked = $true

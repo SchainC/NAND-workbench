@@ -17,7 +17,7 @@ function New-WbState {
         settings      = @{
             logRoot = $null; logRoots = @(); planRoot = $null; syncMinutes = 30; lastSessionDir = $null; lastJsonDir = $null
             autoArchiveOnDone = $false
-            notifyPopup = $true; notifyFlash = $true; notifyBalloon = $true; closeToTray = $true; notifyMuted = $false
+            notifyPopup = $true; notifyFlash = $true; notifyBalloon = $true; closeToTray = $true; confirmClose = $true; notifyMuted = $false
             sessionSources = @(); syncSourceStatus = @{}
         }
         tasks         = @()
@@ -96,6 +96,7 @@ function Update-WbStateDefaults($State) {
     if ($null -eq $State['settings'] -or $State['settings'] -isnot [hashtable]) { $State['settings'] = @{ logRoot = $null; syncMinutes = 30 } }
     foreach ($k in @($fresh['settings'].Keys)) { if (-not $State['settings'].ContainsKey($k)) { $State['settings'][$k] = $fresh['settings'][$k] } }
     $State['settings']['autoArchiveOnDone'] = [bool]$State['settings']['autoArchiveOnDone']
+    $State['settings']['confirmClose'] = [bool]$State['settings']['confirmClose']
     if ($State['settings']['sessionSources'] -isnot [System.Array]) { $State['settings']['sessionSources'] = @() }
     [void](Set-WbLogRoots -State $State -Roots @(Get-WbLogRoots $State))
     if ($null -eq $State['settings']['syncSourceStatus'] -or $State['settings']['syncSourceStatus'] -isnot [hashtable]) { $State['settings']['syncSourceStatus'] = @{} }

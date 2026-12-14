@@ -98,16 +98,18 @@ try {
     Assert-True ($state.tasks[2].binding.pending -eq $null) 'Estimated 保持正常 pending 状态'
 
     $defaults = New-WbState
-    Assert-True ($defaults.schemaVersion -eq 1 -and $defaults.settings.closeToTray -and $defaults.settings.notifyPopup -and $defaults.settings.notifyFlash -and $defaults.settings.notifyBalloon -and -not $defaults.settings.notifyMuted) '提醒默认值与 schemaVersion 正确'
+    Assert-True ($defaults.schemaVersion -eq 1 -and $defaults.settings.closeToTray -and $defaults.settings.confirmClose -and $defaults.settings.notifyPopup -and $defaults.settings.notifyFlash -and $defaults.settings.notifyBalloon -and -not $defaults.settings.notifyMuted) '提醒和关闭确认默认值与 schemaVersion 正确'
+    $legacyDefaults = New-WbState; [void]$legacyDefaults.settings.Remove('confirmClose'); Update-WbStateDefaults $legacyDefaults
     $settingsDir = Join-Path $run 'settings-state'
     $defaults.settings.closeToTray = $false
+    $defaults.settings.confirmClose = $false
     $defaults.settings.notifyPopup = $false
     $defaults.settings.notifyFlash = $false
     $defaults.settings.notifyBalloon = $false
     $defaults.settings.notifyMuted = $true
     Save-WbState $settingsDir $defaults
     $loadedSettings = (Load-WbState $settingsDir).State
-    Assert-True (-not $loadedSettings.settings.closeToTray -and -not $loadedSettings.settings.notifyPopup -and -not $loadedSettings.settings.notifyFlash -and -not $loadedSettings.settings.notifyBalloon -and $loadedSettings.settings.notifyMuted) '五项提醒设置跨保存与加载持久化'
+    Assert-True ($legacyDefaults.settings.confirmClose -and -not $loadedSettings.settings.closeToTray -and -not $loadedSettings.settings.confirmClose -and -not $loadedSettings.settings.notifyPopup -and -not $loadedSettings.settings.notifyFlash -and -not $loadedSettings.settings.notifyBalloon -and $loadedSettings.settings.notifyMuted) '提醒与关闭确认设置兼容旧状态并跨保存加载'
 
     $notifyPath = Join-Path $Repo 'app\wpf\NotifySupport.ps1'
     $notifySource = [System.IO.File]::ReadAllText($notifyPath, [System.Text.Encoding]::UTF8)
@@ -117,6 +119,9 @@ try {
     $context.BaseUri = [Uri]::new((Join-Path $Repo 'app\wpf') + '\', [UriKind]::Absolute)
     $stream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\MainWindow.xaml'))
     try { $main = [System.Windows.Markup.XamlReader]::Load($stream, $context) } finally { $stream.Dispose() }
+    $dialogStream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\Dialogs.xaml'))
+    try { $dialogs = [System.Windows.Markup.XamlReader]::Load($dialogStream, $context) } finally { $dialogStream.Dispose() }
+    Assert-True ($null -ne $dialogs.FindName('CloseConfirmDialogPanel') -and $null -ne $dialogs.FindName('CloseConfirmDontAsk') -and $null -ne $dialogs.FindName('CloseConfirmExit') -and $null -ne $dialogs.FindName('CloseConfirmTray')) '关闭确认弹窗 XAML 包含复选框和两种关闭动作'
     $main.Width = 420; $main.Height = 300; $main.Left = -10000; $main.Top = 0
     $main.Show()
     Pump-Wpf 200
