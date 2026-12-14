@@ -29,6 +29,7 @@
     <SolidColorBrush x:Key="Brush.Done" Color="#6D6D77"/>
     <SolidColorBrush x:Key="Brush.WarnBg" Color="#FFF5E5"/>
     <SolidColorBrush x:Key="Brush.NavSelected" Color="#DCE9FA"/>
+    <SolidColorBrush x:Key="Brush.NavIcon" Color="#50647A"/>
     <SolidColorBrush x:Key="Brush.GridAlt" Color="#FAFAFC"/>
     <SolidColorBrush x:Key="Brush.WindowBorder" Color="#C7C7CF"/>
     <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF"/>
@@ -67,6 +68,7 @@
     <SolidColorBrush x:Key="Brush.Done" Color="#A2A2AD"/>
     <SolidColorBrush x:Key="Brush.WarnBg" Color="#3C3024"/>
     <SolidColorBrush x:Key="Brush.NavSelected" Color="#283D56"/>
+    <SolidColorBrush x:Key="Brush.NavIcon" Color="#B6C6D9"/>
     <SolidColorBrush x:Key="Brush.GridAlt" Color="#2D2D32"/>
     <SolidColorBrush x:Key="Brush.WindowBorder" Color="#4A4A53"/>
     <SolidColorBrush x:Key="Brush.OnAccent" Color="#141417"/>
@@ -423,10 +425,16 @@
                 <ColumnDefinition x:Name="IconCol" Width="32"/>
                 <ColumnDefinition x:Name="TextCol" Width="*"/>
               </Grid.ColumnDefinitions>
-              <Border x:Name="IconTile" Width="23" Height="23" CornerRadius="6" Background="{DynamicResource Brush.SurfaceSubtle}"
+              <Border x:Name="IconTile" Width="23" Height="23" CornerRadius="6" Background="{DynamicResource Brush.SurfaceAlt}"
                       HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
-                <TextBlock x:Name="Icon" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <Grid Width="14" Height="14" TextElement.Foreground="{DynamicResource Brush.NavIcon}" x:Name="IconHost">
+                  <TextBlock x:Name="Icon" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  <Path x:Name="UsageIcon" Visibility="Collapsed" StrokeThickness="1.15"
+                        Stroke="{Binding Path=(TextElement.Foreground), ElementName=IconHost}"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                        Data="M 1,1 V 11.5 Q 1,13 2.5,13 H 13 M 4.5,10 V 7.5 M 8,10 V 2 M 11.5,10 V 5"/>
+                </Grid>
               </Border>
               <ContentPresenter x:Name="ContentHost" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
             </Grid>
@@ -444,42 +452,32 @@
             </Trigger>
             <Trigger Property="Tag" Value="Overview">
               <Setter TargetName="Icon" Property="Text" Value="&#xE80F;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
             </Trigger>
             <Trigger Property="Tag" Value="Nand">
               <Setter TargetName="Icon" Property="Text" Value="&#xE916;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
             </Trigger>
             <Trigger Property="Tag" Value="Bake">
               <Setter TargetName="Icon" Property="Text" Value="&#xE9CA;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.OrangeSoft}"/>
             </Trigger>
             <Trigger Property="Tag" Value="Todo">
               <Setter TargetName="Icon" Property="Text" Value="&#xE73A;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Green}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.GreenSoft}"/>
             </Trigger>
             <Trigger Property="Tag" Value="Settings">
               <Setter TargetName="Icon" Property="Text" Value="&#xE713;"/>
             </Trigger>
             <Trigger Property="Tag" Value="Dppm">
               <Setter TargetName="Icon" Property="Text" Value="&#xE8EF;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
             </Trigger>
             <Trigger Property="Tag" Value="Usage">
-              <Setter TargetName="Icon" Property="Text" Value="&#xE9D2;"/>
-              <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
-              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+              <Setter TargetName="UsageIcon" Property="Visibility" Value="Visible"/>
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.NavSelected}"/>
+              <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="IconHost" Property="TextElement.Foreground" Value="{DynamicResource Brush.OnAccent}"/>
               <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
               <Setter Property="FontWeight" Value="Medium"/>
             </Trigger>

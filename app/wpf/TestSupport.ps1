@@ -1347,7 +1347,8 @@ function Invoke-WbUsageHeatmapIntegrationTest {
     Invoke-FtClick $root.FindName('UsageHeatmapClear')
     Wait-WbUsageHeatmapTestQuery
     $nav = $script:Ui.NavUsage
-    if (-not $nav.Template.FindName('Icon', $nav).Text) { throw 'AI 用量侧栏图标为空。' }
+    $usageIcon = $nav.Template.FindName('UsageIcon', $nav)
+    if (-not $usageIcon -or -not $usageIcon.IsVisible -or -not $usageIcon.Stroke -or $usageIcon.Data.IsEmpty()) { throw 'AI 用量侧栏图标为空。' }
     $root.FindName('UsageAppTrae').IsChecked = $true
     Wait-WbUsageHeatmapTestQuery
     $active = @($cells | Where-Object { $_.IsEnabled })
