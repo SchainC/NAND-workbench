@@ -6,7 +6,6 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="Controls.xaml"/>
       </ResourceDictionary.MergedDictionaries>
-      <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource ScrollBar.Settings}"/>
     </ResourceDictionary>
   </Grid.Resources>
               <Grid.RowDefinitions>

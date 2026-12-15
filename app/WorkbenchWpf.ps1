@@ -131,18 +131,25 @@ function Save-CurrentState {
     }
     try { [void](Request-ReminderSchedule) } catch { Write-AppLog ('安排下次提醒失败：' + $_.Exception.Message) }
 }
-function Save-State {
-    try { Save-CurrentState; return $true }
+function Save-State([switch]$PassThru) {
+    try {
+        Save-CurrentState
+        if ($PassThru) { return $true }
+    }
     catch {
         Write-AppLog ('状态保存失败：' + $_.Exception.Message)
         if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = '状态保存失败：' + $_.Exception.Message }
-        return $false
+        if ($PassThru) { return $false }
     }
 }
 
 function Get-CurrentThemeName { return $script:Theme }
 function Sync-TraySettingsUi {
-    if ($script:PagesLoaded['Settings']) { Update-Settings }
+    if ($script:PagesLoaded['Settings']) {
+        $saveError = $(if ($script:Ui.StatusText) { [string]$script:Ui.StatusText.Text } else { '' })
+        Update-Settings
+        if ($saveError -like '状态保存失败：*' -and $script:Ui.StatusText) { $script:Ui.StatusText.Text = $saveError }
+    }
 }
 function Initialize-Notifications {
     if ($script:NotifyInitialized -or $env:WB_DISABLE_TRAY) { return }
@@ -817,7 +824,7 @@ function Remove-TasksWithConfirm($Tasks) {
     }
     $script:State.tasks = @($script:State.tasks | Where-Object { -not $ids.Contains([string]$_.id) })
     Remove-WbShownForDeletedTasks $script:State @($ids)
-    if (-not (Save-State)) {
+    if (-not (Save-State -PassThru)) {
         $saveError = [string]$script:Ui.StatusText.Text
         $script:State.tasks = $beforeTasks
         $script:State.shown = $beforeShown
@@ -937,16 +944,25 @@ function Invoke-UndoAction {
         foreach ($entry in @($st.Shown)) {
             if (-not $script:State.shown.ContainsKey($entry.Key)) { $script:State.shown[$entry.Key] = $entry.Value }
         }
-        if (-not (Save-State)) {
+        if (-not (Save-State -PassThru)) {
             $script:State.tasks = $beforeTasks
             $script:State.shown = $beforeShown
             $script:StateNeedsSave = $dirtyBefore
+            Show-UndoToast $st
             return
         }
         Hide-UndoToast
         Request-TaskUiRefresh
         return
     }
+    $dirtyBefore = [bool]$script:StateNeedsSave
+    $snapshots = @(
+        foreach ($snap in @($st.Tasks)) {
+            $t = $snap.Task
+            if ($null -eq $t) { continue }
+            @{ Task = $t; Status = $t.status; Done = $t.done; CompletedAt = $t.completedAt; Archived = $t.archived; ArchivedAt = $t.archivedAt; WasSessionCompleted = ($script:SessionCompletedIds -and $script:SessionCompletedIds.Contains([string]$t.id)) }
+        }
+    )
     foreach ($snap in @($st.Tasks)) {
         $t = $snap.Task
         if ($null -eq $t) { continue }
@@ -957,7 +973,21 @@ function Invoke-UndoAction {
         $t.archivedAt = $snap.PrevArchivedAt
         if (-not $t.done -and $script:SessionCompletedIds) { [void]$script:SessionCompletedIds.Remove([string]$t.id) }
     }
-    Save-State
+    if (-not (Save-State -PassThru)) {
+        foreach ($snapshot in $snapshots) {
+            $t = $snapshot.Task
+            $t.status = $snapshot.Status
+            $t.done = $snapshot.Done
+            $t.completedAt = $snapshot.CompletedAt
+            $t.archived = $snapshot.Archived
+            $t.archivedAt = $snapshot.ArchivedAt
+            if ($snapshot.WasSessionCompleted) { [void]$script:SessionCompletedIds.Add([string]$t.id) }
+            elseif ($script:SessionCompletedIds) { [void]$script:SessionCompletedIds.Remove([string]$t.id) }
+        }
+        $script:StateNeedsSave = $dirtyBefore
+        Show-UndoToast $st
+        return
+    }
     Hide-UndoToast
     Request-TaskUiRefresh
 }
@@ -3257,6 +3287,8 @@ function Complete-NandFolderScanIfReady($Job) {
     try {
         $out = $Job.Ps.EndInvoke($Job.Async)
         if (@($out).Count -gt 0) { $res = @($out)[0] }
+        if ($null -eq $scanError -and $Job.Ps -and $Job.Ps.Streams.Error.Count -gt 0) { $scanError = $Job.Ps.Streams.Error[0].ToString() }
+        if ($null -eq $scanError -and $null -eq $res) { $scanError = '后台扫描未返回结果' }
     } catch {
         $scanError = $_.Exception.Message
     } finally {
@@ -3278,6 +3310,11 @@ function Complete-NandFolderScanIfReady($Job) {
         $script:Ui.NandDetail.Text = "所选文件夹及子目录中没有找到 session*.dat。$warn"
     } else {
         Add-NandSessions @($res.Items | ForEach-Object { [string]$_.Path }) 'Continue' '' -Prepared @($res.Items) -ResolvedJson ([string]$res.FirstJson) -InitialSkipped ([int]$res.Skipped)
+        if ($script:NandDetailState -eq 'Loading') {
+            Set-NandDetailState 'Normal'
+            if ($script:Nand.Timing) { Update-NandDetail }
+            else { $script:Ui.NandDetail.Text = $script:Ui.StatusText.Text }
+        }
         if ($skippedDirs.Count -gt 0) {
             Set-NandDetailState 'Warning'
             $script:Ui.NandDetail.Text += " 警告：有 $($skippedDirs.Count) 个子目录无权限或路径过长已跳过。"
@@ -3307,7 +3344,7 @@ function Start-NandFolderScan([string]$FolderPath) {
         Invoke-NandScanStartCheckpoint 'CreatePowerShell' $job
         $job.Ps = [powershell]::Create()
         Invoke-NandScanStartCheckpoint 'AddScript' $job
-        $workerScript = "param([string]`$FolderPath, [string[]]`$ExistingPaths, [string]`$SelectedJson, [string]`$PlanRoot)"
+        $workerScript = "param([string]`$FolderPath, [string[]]`$ExistingPaths, [string]`$SelectedJson, [string]`$PlanRoot)`r`n`$ErrorActionPreference = 'Stop'"
         foreach ($name in @('ConvertTo-WbLogTime', 'Read-WbSessionPrefix', 'ConvertFrom-WbSessionHeader', 'Read-WbSessionHeader', 'Find-WbSessionPlanPath', 'Find-NandSessionFilesInFolder', 'Prepare-NandFolderImports')) {
             $body = (Get-Command $name -CommandType Function).Definition
             $workerScript += "`r`nfunction $name {`r`n$body`r`n}"
@@ -4564,16 +4601,24 @@ function Initialize-Nand {
             $script:Ui.NandDetail.Text = '请选择 session 日志和测试 JSON。'
         })
     $u.NandResume.Add_Click({
+            Invalidate-NandInput
             $r = Show-ResumeDialog
             if ($null -eq $r) { return }
             if ($script:Nand.Segments.Count -eq 0) {
-                Invalidate-NandInput
-                $script:Nand.Segments = @(New-NandSegment $r.SessionPath 'Continue' '' ([guid]::NewGuid().ToString('N')))
-                try {
-                    $planRoot = [string]$script:State.settings.planRoot
-                    $sc = Find-WbSessionPlanPath (Read-WbSessionHeader $r.SessionPath) '' $planRoot
-                    if ($sc) { $script:Ui.NandJson.Text = $sc } elseif ($r.Json) { $script:Ui.NandJson.Text = $r.Json }
-                } catch { }
+                $segJson = $(if ($r.Json -and [System.IO.File]::Exists([string]$r.Json)) { [string]$r.Json } else { '' })
+                $script:Nand.Segments = @(New-NandSegment $r.SessionPath 'Continue' $segJson ([guid]::NewGuid().ToString('N')))
+                if ($segJson) {
+                    $script:Ui.NandJson.Text = $segJson
+                } else {
+                    if (-not ([bool]$script:Nand.ManualJson -and [System.IO.File]::Exists($script:Ui.NandJson.Text.Trim()))) {
+                        $script:Nand.ManualJson = $false
+                    }
+                    try {
+                        $planRoot = [string]$script:State.settings.planRoot
+                        $sc = Find-WbSessionPlanPath (Read-WbSessionHeader $r.SessionPath) ([string]$script:Ui.NandJson.Text) $planRoot
+                        if ($sc) { $script:Ui.NandJson.Text = $sc }
+                    } catch { }
+                }
                 Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
             } else {
                 $selected = Get-NandSelection

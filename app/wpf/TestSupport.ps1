@@ -118,6 +118,56 @@ function Run-NandMultiFolderTest {
         $dedupPreserved = ($firstCount -eq 2 -and $script:Nand.Segments.Count -eq 2 -and $script:Nand.Results.Count -eq 2 -and $null -ne $script:Nand.Timing)
         Add-NandCheck '重复追加自动去重并保留已有结果' $dedupPreserved "count=$($script:Nand.Segments.Count) results=$($script:Nand.Results.Count)"
 
+        # 已有 Timing 时重复扫描全部已导入目录不能残留 Loading 文案。
+        $repeatDir = Split-Path -Parent $sA
+        $null = Start-CompletedNandScanForTest $repeatDir
+        $repeatDeadline = [datetime]::Now.AddSeconds(5)
+        while ($script:Nand.ScanJob -and [datetime]::Now -lt $repeatDeadline) { & $pump }
+        if ($script:Nand.ScanJob) { throw '重复扫描未在限时内结束' }
+        $repeatClean = ($null -ne $script:Nand.Timing -and $script:Nand.Segments.Count -eq 2 -and $script:NandDetailState -ne 'Loading' -and [string]$script:Ui.NandDetail.Text -notmatch '正在扫描文件夹')
+        Add-NandCheck '已有计时结果时重复扫描恢复详情状态' $repeatClean "state=$script:NandDetailState count=$($script:Nand.Segments.Count) detail=$($script:Ui.NandDetail.Text)"
+
+        # 非终止错误也必须走扫描失败分支，不能误报空目录。
+        $errorPs = [System.Management.Automation.PowerShell]::Create()
+        $null = $errorPs.AddScript("Write-Error 'test stream error'")
+        $errorAsync = $errorPs.BeginInvoke()
+        if (-not $errorAsync.AsyncWaitHandle.WaitOne(5000)) { throw '测试扫描错误未在限时内完成' }
+        $errorJob = @{ Gen = $script:Nand.ScanGen; InputVersion = $script:Nand.InputVersion; RecalcGen = $script:Nand.Generation; Ps = $errorPs; Async = $errorAsync; Timer = $null; Tick = $null; Released = $false }
+        $script:Nand.ScanJob = $errorJob; Set-NandDetailState 'Loading'; $script:Ui.NandDetail.Text = '正在扫描文件夹并识别 session*.dat：错误测试'
+        Complete-NandFolderScanIfReady $errorJob
+        $streamErrorShown = ($script:NandDetailState -eq 'Error' -and $script:Ui.NandDetail.Text -like '扫描文件夹失败：*test stream error*' -and $script:Ui.NandDetail.Text -notmatch '没有找到 session\*\.dat')
+        Add-NandCheck '后台扫描 Streams.Error 显示失败原文而非空结果' $streamErrorShown "state=$script:NandDetailState detail=$($script:Ui.NandDetail.Text)"
+
+        # 续跑弹窗打开前必须取消在途扫描，且空列表首次续跑保留有效手选 JSON。
+        $resumeFn = (Get-Item 'function:Show-ResumeDialog').ScriptBlock
+        $script:NandResumeCancelledBeforeDialog = $false
+        $script:NandResumeGenBeforeDialog = -1
+        $script:NandResumeStubResult = $null
+        try {
+            function script:Show-ResumeDialog {
+                $script:NandResumeCancelledBeforeDialog = ($null -eq $script:Nand.ScanJob)
+                $script:NandResumeGenBeforeDialog = $script:Nand.ScanGen
+                return $script:NandResumeStubResult
+            }
+            Start-NandFolderScan $scanDir
+            $resumeGen = $script:Nand.ScanGen
+            $script:Ui.NandResume.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            Add-NandCheck '续跑弹窗打开前取消在途扫描' ($script:NandResumeCancelledBeforeDialog -and $script:NandResumeGenBeforeDialog -gt $resumeGen -and $null -eq $script:Nand.ScanJob) "inside=$script:NandResumeCancelledBeforeDialog gen=$resumeGen/$script:NandResumeGenBeforeDialog"
+
+            $manualSession = Join-Path $root 'manual-resume.dat'
+            [IO.File]::WriteAllText($manualSession, "<Script>missing-resume.json`r`n<Die>85`r`n[20261203-100000]program_0001 <block>1 <cycle>1", (New-Object Text.UTF8Encoding($false)))
+            $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+            $script:Nand.ManualJson = $true
+            $script:Ui.NandJson.Text = $planA
+            $script:NandResumeStubResult = @{ SessionPath = $manualSession; Json = $planA; Relation = 'Continue' }
+            $script:Ui.NandResume.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            Start-NandRecalc; & $waitNand
+            Add-NandCheck '空列表首次续跑保留手选 JSON 并成功计算' ($script:Nand.Segments.Count -eq 1 -and [string]$script:Nand.Segments[0].Json -ceq $planA -and $null -ne $script:Nand.Timing -and [string]$script:Nand.Results[0].Error -eq '') "segJson=$($script:Nand.Segments[0].Json) err=$($script:Nand.Results[0].Error)"
+        } finally {
+            Set-Item -Path 'function:script:Show-ResumeDialog' -Value $resumeFn -Force
+            Stop-NandFolderScan
+        }
+
         # 独立链错误隔离：1 个正常 + 1 个缺 JSON + 1 个损坏（要求精确 ok=1, bad=2）
         $missingPath = Join-Path $inputDir 'Die99\session999999.dat'
         $badPath = Join-Path $inputDir 'Die98\sessionbad.dat'
@@ -1575,7 +1625,8 @@ function Run-TodoFeatures {
     $script:FtResults = New-Object System.Collections.Generic.List[object]
     try {
         $saveStateOutput = @(Save-State)
-        Add-FtCheck '状态保存只返回单一布尔值' ($saveStateOutput.Count -eq 1 -and $saveStateOutput[0] -is [bool] -and $saveStateOutput[0])
+        $saveStatePassThru = @(Save-State -PassThru)
+        Add-FtCheck '状态保存默认无输出且 PassThru 返回单一布尔值' ($saveStateOutput.Count -eq 0 -and $saveStatePassThru.Count -eq 1 -and $saveStatePassThru[0] -is [bool] -and $saveStatePassThru[0])
         Show-Page 'Todo'
         $testGrid = $script:Ui.TodoGrid
         $personalGrid = $script:Ui.TodoGrid
@@ -1742,36 +1793,56 @@ function Run-TodoFeatures {
         $script:State.shown[$keyA] = 'A'; $script:State.shown[$keyB] = 'B'
         Save-State
         $origConfirm = (Get-Item 'function:Confirm-TasksDelete').ScriptBlock
-        $origSave = (Get-Item 'function:Save-State').ScriptBlock
+        $origSaveCurrent = (Get-Item 'function:Save-CurrentState').ScriptBlock
+        $origWriteLog = (Get-Item 'function:Write-AppLog').ScriptBlock
+        $script:FtExpectedSaveLogs = New-Object System.Collections.Generic.List[string]
         try {
-            function Confirm-TasksDelete([string]$Prompt) { $script:FtDeletePrompt = $Prompt; return $true }
+            function script:Confirm-TasksDelete([string]$Prompt) { $script:FtDeletePrompt = $Prompt; return $true }
+            function script:Write-AppLog([string]$Text) { [void]$script:FtExpectedSaveLogs.Add($Text) }
             Select-FtRows @('FT 删除撤销 A', 'FT 删除撤销 B')
             $originalIds = @($script:State.tasks | ForEach-Object { [string]$_.id })
+            function script:Save-CurrentState { throw '测试错误' }
+            [void](Remove-TasksWithConfirm @($deleteA, $deleteB))
+            Add-FtCheck '批量删除确认显示待办标题' ($script:FtDeletePrompt -match 'FT 删除撤销 A' -and $script:FtDeletePrompt -match 'FT 删除撤销 B' -and $script:FtDeletePrompt -match '删除选中的 2 项')
+            Add-FtCheck '删除保存失败时回滚且不显示撤销' ($null -ne (Get-FtTask 'FT 删除撤销 A') -and $null -ne (Get-FtTask 'FT 删除撤销 B') -and $script:UndoState.Kind -ne 'Delete' -and [string]$script:Ui.StatusText.Text -eq '状态保存失败：测试错误')
+            Set-Item -Path 'function:script:Save-CurrentState' -Value $origSaveCurrent -Force
             [void](Remove-TasksWithConfirm @($deleteA, $deleteB))
             $deleted = -not (Get-FtTask 'FT 删除撤销 A') -and -not (Get-FtTask 'FT 删除撤销 B')
-            $promptOk = $script:FtDeletePrompt -match 'FT 删除撤销 A' -and $script:FtDeletePrompt -match 'FT 删除撤销 B'
-            Add-FtCheck '批量删除确认显示待办标题' ($promptOk -and $script:FtDeletePrompt -match '删除选中的 2 项')
             Add-FtCheck '批量删除成功显示撤销并清除提醒键' ($deleted -and $script:UndoState.Kind -eq 'Delete' -and -not $script:State.shown.ContainsKey($keyA) -and -not $script:State.shown.ContainsKey($keyB))
-            function Save-State { return $false }
+            function script:Save-CurrentState { throw '测试错误' }
             Invoke-UndoAction
-            Add-FtCheck '撤销保存失败时保留撤销入口' (-not (Get-FtTask 'FT 删除撤销 A') -and $script:UndoState.Kind -eq 'Delete')
-            Set-Item -Path 'function:Save-State' -Value $origSave -Force
+            Add-FtCheck '删除撤销保存失败时保持删除态并保留撤销条' (-not (Get-FtTask 'FT 删除撤销 A') -and $script:UndoState.Kind -eq 'Delete' -and [string]$script:Ui.StatusText.Text -eq '状态保存失败：测试错误')
+            Set-Item -Path 'function:script:Save-CurrentState' -Value $origSaveCurrent -Force
             Invoke-UndoAction
             $restoredIds = @($script:State.tasks | ForEach-Object { [string]$_.id })
             Add-FtCheck '撤销恢复原位置任务及提醒键' (($originalIds -join '|') -ceq ($restoredIds -join '|') -and $script:State.shown[$keyA] -eq 'A' -and $script:State.shown[$keyB] -eq 'B' -and -not $script:UndoState)
 
-            $script:State.tasks = @($script:State.tasks) + @((New-WbTask -Title 'FT 删除保存失败' -Due ([datetimeoffset]::Now.AddDays(1)) -Now ([datetimeoffset]::Now)))
-            $failedSaveTask = Get-FtTask 'FT 删除保存失败'
-            Save-State
-            function Save-State { $script:Ui.StatusText.Text = '状态保存失败：测试错误'; return $false }
-            [void](Remove-TasksWithConfirm @($failedSaveTask))
-            Add-FtCheck '删除保存失败时保留待办与错误提示' ($null -ne (Get-FtTask 'FT 删除保存失败') -and $script:UndoState.Kind -ne 'Delete' -and [string]$script:Ui.StatusText.Text -eq '状态保存失败：测试错误')
+            $undoTask = Get-FtTask 'FT 进行中 五星'
+            $undoSnapshot = New-TaskUndoSnapshot $undoTask
+            $undoTask.status = 'Done'; $undoTask.done = $true; $undoTask.completedAt = [datetimeoffset]::Now.ToString('o')
+            Show-UndoToast @{ Kind = 'Complete'; Tasks = @($undoSnapshot); Message = '测试撤销'; CanQuickArchive = $false }
+            $script:UndoTimer.Stop()
+            $script:UndoTimer.Interval = [TimeSpan]::FromMilliseconds(350)
+            $script:UndoTimer.Start()
+            $waitUntil = [datetime]::Now.AddMilliseconds(220)
+            while ([datetime]::Now -lt $waitUntil) { Pump-Ui }
+            $statusBeforeUndo = $undoTask.status; $doneBeforeUndo = [bool]$undoTask.done; $completedBeforeUndo = $undoTask.completedAt
+            function script:Save-CurrentState { throw '测试错误' }
+            Invoke-UndoAction
+            $graceUntil = [datetime]::Now.AddMilliseconds(280)
+            while ([datetime]::Now -lt $graceUntil) { Pump-Ui }
+            $keptAfterOldDeadline = ($null -ne $script:UndoState -and $script:Ui.TodoUndoBar.Visibility -eq 'Visible' -and $script:UndoTimer.IsEnabled)
+            Add-FtCheck '非删除撤销保存失败回滚并延续撤销窗口' ($undoTask.status -ceq $statusBeforeUndo -and [bool]$undoTask.done -eq $doneBeforeUndo -and $undoTask.completedAt -ceq $completedBeforeUndo -and $keptAfterOldDeadline -and [string]$script:Ui.StatusText.Text -eq '状态保存失败：测试错误')
+            Set-Item -Path 'function:script:Save-CurrentState' -Value $origSaveCurrent -Force
+            Invoke-UndoAction
+            Add-FtCheck '非删除撤销保存成功后收起撤销条' ($null -eq $script:UndoState -and -not $undoTask.done)
+            Add-FtCheck '保存失败日志进入内存收集器' (@($script:FtExpectedSaveLogs | Where-Object { $_ -match '状态保存失败：测试错误' }).Count -ge 3)
         } finally {
-            Set-Item -Path 'function:Confirm-TasksDelete' -Value $origConfirm -Force
-            Set-Item -Path 'function:Save-State' -Value $origSave -Force
+            Set-Item -Path 'function:script:Confirm-TasksDelete' -Value $origConfirm -Force
+            Set-Item -Path 'function:script:Save-CurrentState' -Value $origSaveCurrent -Force
+            Set-Item -Path 'function:script:Write-AppLog' -Value $origWriteLog -Force
             Hide-UndoToast
         }
-        if ($failedSaveTask) { $script:State.tasks = @($script:State.tasks | Where-Object { $_.id -ne $failedSaveTask.id }); Save-State }
 
         # 13. 右键删除回归（已完成且已过提醒时间的任务，经 GetNewClosure 上下文菜单删除不应报 $script:Window null）
         $nowCtx = [datetimeoffset]::Now

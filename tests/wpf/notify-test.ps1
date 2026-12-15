@@ -167,12 +167,24 @@ try {
     Assert-True ($main.IsVisible) '打开个人工作台菜单恢复主窗口'
     (& $findItem 'scan').PerformClick()
     Assert-True ($script:ScanCount -eq 1) '立即检查日志菜单触发手动扫描'
+    $trayItem = & $findItem 'toggle-tray'
+    $state.settings.confirmClose = $true
+    $state.settings.closeToTray = $true
+    Assert-True (-not $trayItem.Checked) 'Ask 状态下托盘关闭选项未勾选'
+    $saveBeforeTray = $script:SaveCount
+    $syncBeforeTray = $script:SyncUiCount
+    $trayItem.PerformClick()
+    Assert-True ((-not $state.settings.confirmClose) -and $state.settings.closeToTray -and $trayItem.Checked -and $script:SaveCount -eq ($saveBeforeTray + 1) -and $script:SyncUiCount -eq ($syncBeforeTray + 1)) 'Ask 点击后切至 Tray 并保存同步'
+    $trayItem.PerformClick()
+    Assert-True ((-not $state.settings.confirmClose) -and (-not $state.settings.closeToTray) -and (-not $trayItem.Checked)) 'Tray 再次点击后切至 Exit'
+    $trayItem.PerformClick()
+    Assert-True ((-not $state.settings.confirmClose) -and $state.settings.closeToTray -and $trayItem.Checked) 'Exit 再次点击后切回 Tray'
     $muteBefore = [bool]$state.settings.notifyMuted
     (& $findItem 'toggle-mute').PerformClick()
-    Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq 1 -and $script:SyncUiCount -eq 1) '静音提醒开关切换、保存并同步界面'
+    Assert-True (([bool]$state.settings.notifyMuted -ne $muteBefore) -and $script:SaveCount -eq ($saveBeforeTray + 4) -and $script:SyncUiCount -eq ($syncBeforeTray + 4)) '静音提醒开关切换、保存并同步界面'
     $popupBefore = [bool]$state.settings.notifyPopup
     (& $findItem 'toggle-popup').PerformClick()
-    Assert-True (([bool]$state.settings.notifyPopup -ne $popupBefore) -and $script:SaveCount -eq 2) '桌面提醒弹窗开关切换并保存设置'
+    Assert-True (([bool]$state.settings.notifyPopup -ne $popupBefore) -and $script:SaveCount -eq ($saveBeforeTray + 5)) '桌面提醒弹窗开关切换并保存设置'
     $state.settings.notifyPopup = $true
     $state.settings.notifyMuted = $false
     $navNand = $jumpItem.SubItems | Where-Object { $_.Id -eq 'nav-nand' } | Select-Object -First 1

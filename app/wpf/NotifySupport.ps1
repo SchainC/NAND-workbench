@@ -497,7 +497,16 @@ function global:Build-WbTrayMenuItems {
         (& $makeItem 'sep-2' '' 'Separator' '' $null),
         (& $makeItem 'toggle-popup' '桌面提醒弹窗' 'Toggle' '' { & $toggleSetting 'notifyPopup' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyPopup }),
         (& $makeItem 'toggle-flash' '任务栏闪烁' 'Toggle' '' { & $toggleSetting 'notifyFlash' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyFlash }),
-        (& $makeItem 'toggle-tray' '关闭到托盘' 'Toggle' '' { & $toggleSetting 'closeToTray' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.closeToTray }),
+        (& $makeItem 'toggle-tray' '关闭到托盘' 'Toggle' '' {
+                $s = $global:WbNotify.State
+                if ($s -and $s.settings) {
+                    $directToTray = (-not [bool]$s.settings.confirmClose) -and [bool]$s.settings.closeToTray
+                    $s.settings.confirmClose = $false
+                    $s.settings.closeToTray = -not $directToTray
+                    if ($global:WbNotify.SaveAction) { & $global:WbNotify.SaveAction }
+                    if ($global:WbNotify.SyncUiAction) { & $global:WbNotify.SyncUiAction }
+                }
+            }.GetNewClosure() $false $false { (-not [bool]$global:WbNotify.State.settings.confirmClose) -and [bool]$global:WbNotify.State.settings.closeToTray }),
         (& $makeItem 'toggle-mute' '静音提醒' 'Toggle' '' { & $toggleSetting 'notifyMuted' }.GetNewClosure() $false $false { [bool]$global:WbNotify.State.settings.notifyMuted }),
         (& $makeItem 'sep-3' '' 'Separator' '' $null),
         (& $makeItem 'dirs' '打开目录' 'Submenu' 'M3,7 C3,5.9 3.9,5 5,5 H9.5 L11.5,7.5 H19 C20.1,7.5 21,8.4 21,9.5 V18 C21,19.1 20.1,20 19,20 H5 C3.9,20 3,19.1 3,18 Z' $null $false $false $null $null $dirItems),
