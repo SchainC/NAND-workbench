@@ -58,11 +58,20 @@ function script:Get-WbUsagePresentationQuery($View = $null) {
     return (& $command -View $View)
 }
 
-function script:Set-WbUsagePresentationData($Data, $Quota, [string]$StatusText = '', [switch]$Busy) {
+function script:Set-WbUsagePresentationData($Data, $Quota, [string]$StatusText = '', [switch]$Busy, [AllowNull()][object]$SyncAt = $null) {
     $command = $script:Usage.PresentationModule.ExportedCommands['Set-WbUsagePresentationData']
     $arguments = @{ View = $script:Usage.View; Data = $Data; Quota = $Quota; StatusText = $StatusText }
     if ($Busy) { $arguments.Busy = $true }
+    if ($PSBoundParameters.ContainsKey('SyncAt')) { $arguments.SyncAt = $SyncAt }
     & $command @arguments
+}
+
+function script:Get-WbUsageSyncMoment {
+    if ($script:Usage.App -eq 'trae') {
+        if ($script:TraeStatus -and $script:TraeStatus -match '^TRAE (已更新|已检查)') { return $script:Usage.LastSuccess }
+        return $null
+    }
+    return $script:Usage.LastScanSuccess
 }
 
 function script:Get-WbUsageValue($Object, [string]$Name) {
@@ -242,7 +251,7 @@ function script:Invoke-WbUsagePump {
                 Write-AppLog ('AI 用量后台操作失败：' + $errorText)
             }
             if ((Test-WbUiVisible) -and $script:CurrentPage -eq 'Usage') {
-                if ($script:Usage.Data) { Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $script:Usage.StatusText }
+                if ($script:Usage.Data) { Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $script:Usage.StatusText -SyncAt (Get-WbUsageSyncMoment) }
                 else { $script:Usage.View.Root.FindName('UsageStatus').Text = $script:Usage.StatusText }
             }
         } elseif ($active.Job.Kind -eq 'Sync' -and (Test-WbUiVisible) -and $script:CurrentPage -eq 'Usage') {
@@ -270,7 +279,7 @@ function script:Set-WbUsagePageVisible([bool]$Visible) {
     if (-not $script:Usage.View) { return }
     if (-not $Visible -or -not (Test-WbUiVisible)) { return }
     if ($script:Usage.Data) {
-        Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $script:Usage.StatusText
+        Set-WbUsagePresentationData -Data $script:Usage.Data -Quota $script:Usage.Quota -StatusText $script:Usage.StatusText -SyncAt (Get-WbUsageSyncMoment)
     } else {
         $script:Usage.View.Root.FindName('UsageStatus').Text = $script:Usage.StatusText
     }
@@ -312,42 +321,75 @@ function script:Save-WbUsageSettings($Settings) {
     $script:Usage.Settings = $values
 }
 
-function script:Show-WbUsageSettings {
-    $rootValue = [string]$script:Usage.Settings.Root
-    $refreshValue = [bool]$script:Usage.Settings.RefreshOnVisible
-    $xaml = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AI 用量设置" Width="560" Height="265" WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False" Background="{DynamicResource Brush.Canvas}" Foreground="{DynamicResource Brush.Text}" FontFamily="Microsoft YaHei UI">
- <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <TextBlock Text="Claude 项目路径（留空使用默认位置）" FontWeight="SemiBold" Margin="0,0,0,8"/>
-  <TextBox x:Name="RootPath" Grid.Row="1" Height="30" Padding="7,4"/>
-  <CheckBox x:Name="RefreshOnVisible" Grid.Row="2" Content="页面重新显示时刷新本地数据" VerticalAlignment="Top" Margin="0,12,0,0"/>
-  <CheckBox x:Name="AutoTrae" Grid.Row="2" Content="首次同步成功后，启动时及每 30 分钟在后台检查 TRAE 用量" VerticalAlignment="Top" Margin="0,42,0,0"/>
-  <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="Cancel" Content="取消" Width="78" Height="30" Margin="0,0,8,0"/><Button x:Name="Save" Content="保存" Width="78" Height="30" IsDefault="True"/></StackPanel>
- </Grid>
-</Window>
-'@
-    $win = [System.Windows.Markup.XamlReader]::Parse($xaml)
-    $win.Owner = $script:Window
-    Set-WbUsageDialogTheme $win
-    $win.FindName('RootPath').Style = $win.Resources['TextBox.Base']
-    $win.FindName('RefreshOnVisible').Style = $win.Resources['CheckBox.Base']
-    $win.FindName('RefreshOnVisible').SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Brush.Text')
-    $win.FindName('Cancel').Style = $win.Resources['Button.Base']
-    $win.FindName('Save').Style = $win.Resources['Button.Primary']
-    $win.FindName('RootPath').Text = $rootValue
-    $win.FindName('RefreshOnVisible').IsChecked = $refreshValue
-    $win.FindName('AutoTrae').Style = $win.Resources['CheckBox.Base']
-    $win.FindName('AutoTrae').SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Brush.Text')
-    $win.FindName('AutoTrae').IsChecked = $script:Usage.Settings.AutoTrae
-    $win.FindName('Cancel').Add_Click({ $win.DialogResult = $false }.GetNewClosure())
-    $win.FindName('Save').Add_Click({ $win.DialogResult = $true }.GetNewClosure())
-    if ($win.ShowDialog()) {
-        $nextSettings = @{ Root = $win.FindName('RootPath').Text.Trim(); RefreshOnVisible = [bool]$win.FindName('RefreshOnVisible').IsChecked; AutoTrae = [bool]$win.FindName('AutoTrae').IsChecked }
-        $rootChanged = ([string]$nextSettings.Root -cne [string]$script:Usage.Settings.Root)
-        Save-WbUsageSettings $nextSettings
-        if ($rootChanged) { Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force }
-        else { Start-WbUsageQuery (Get-WbUsagePresentationQuery -View $script:Usage.View) }
+function script:Commit-WbUsageSettingsSheet {
+    $root = $script:Usage.View.Root
+    $nextSettings = @{
+        Root = $root.FindName('RootPath').Text.Trim()
+        RefreshOnVisible = [bool]$root.FindName('RefreshOnVisible').IsChecked
+        AutoTrae = [bool]$root.FindName('AutoTrae').IsChecked
     }
+    $prior = $script:Usage.Settings
+    $rootChanged = ([string]$nextSettings.Root -cne [string]$prior.Root)
+    $changed = $rootChanged -or ($nextSettings.RefreshOnVisible -ne [bool]$prior.RefreshOnVisible) -or ($nextSettings.AutoTrae -ne [bool]$prior.AutoTrae)
+    if ($changed) { Save-WbUsageSettings $nextSettings }
+    return @{ Changed = $changed; RootChanged = $rootChanged }
+}
+
+function script:Commit-WbUsageSettingsSheetChanges {
+    $change = Commit-WbUsageSettingsSheet
+    if ($change.RootChanged) { Start-WbUsageSync (Get-WbUsagePresentationQuery -View $script:Usage.View) -Force }
+    return $change
+}
+
+function script:Close-WbUsageSettingsSheet {
+    $null = Commit-WbUsageSettingsSheetChanges
+    $script:Usage.View.Root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Collapsed
+}
+
+function script:Connect-WbUsageSettingsSheet {
+    if ($script:Usage.SettingsControlsBound) { return }
+    $script:Usage.SettingsControlsBound = $true
+    $root = $script:Usage.View.Root
+    $root.FindName('UsageSettingsClose').Add_Click({ Close-WbUsageSettingsSheet })
+    $root.FindName('UsageSettingsScrim').Add_MouseLeftButtonDown({ Close-WbUsageSettingsSheet })
+    $root.FindName('RefreshOnVisible').Add_Click({ $null = Commit-WbUsageSettingsSheetChanges })
+    $root.FindName('AutoTrae').Add_Click({ $null = Commit-WbUsageSettingsSheetChanges })
+    $root.FindName('RootPath').Add_LostFocus({ $null = Commit-WbUsageSettingsSheetChanges })
+    $root.FindName('RootPath').Add_KeyDown({
+        param($sender, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Enter) { $null = Commit-WbUsageSettingsSheetChanges; $e.Handled = $true }
+    })
+    $root.Add_PreviewKeyDown({
+        param($sender, $e)
+        $overlay = $script:Usage.View.Root.FindName('UsageSettingsOverlay')
+        if ($e.Key -eq [System.Windows.Input.Key]::Escape -and $overlay.Visibility -eq [System.Windows.Visibility]::Visible) { $null = Commit-WbUsageSettingsSheetChanges }
+    })
+    $root.FindName('UsageSettingsSync').Add_Click({
+        Start-WbUsageManualSync
+        $script:Usage.View.Root.FindName('UsageSettingsSyncStatus').Text = '已触发同步，结果会显示在用量页顶部。'
+    })
+    $root.FindName('UsageSettingsOfficial').Add_Click({ Open-WbUsageOfficial })
+    $root.FindName('UsageSettingsCalibrate').Add_Click({
+        $script:Usage.View.Root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Collapsed
+        Show-WbUsageCalibration
+    })
+}
+
+function script:Show-WbUsageSettings {
+    if (-not $script:Usage.View) { return }
+    $root = $script:Usage.View.Root
+    $root.FindName('UsageDetailOverlay').Visibility = [System.Windows.Visibility]::Collapsed
+    $root.FindName('RootPath').Text = [string]$script:Usage.Settings.Root
+    $root.FindName('RefreshOnVisible').IsChecked = [bool]$script:Usage.Settings.RefreshOnVisible
+    $root.FindName('AutoTrae').IsChecked = [bool]$script:Usage.Settings.AutoTrae
+    $quotaSummary = $root.FindName('UsageQuotaSummary').Text
+    $quotaSource = $root.FindName('UsageQuotaSource').Text
+    $root.FindName('UsageSettingsQuota').Text = if ($quotaSummary -eq '同步或手工录入后显示') { $quotaSummary } else { $quotaSummary + ' · ' + $quotaSource }
+    $syncStatus = if ($script:Usage.LastSyncStatus) { [string]$script:Usage.LastSyncStatus } else { '点击立即同步 Claude 本地日志和 TRAE 用量。' }
+    if ($script:TraeStatus -and $script:Usage.App -ne 'claude') { $syncStatus = [string]$script:TraeStatus }
+    $root.FindName('UsageSettingsSyncStatus').Text = $syncStatus
+    Connect-WbUsageSettingsSheet
+    $root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Visible
 }
 
 function script:Show-WbUsageCalibration {
@@ -406,6 +448,10 @@ function script:Open-WbUsageOfficial {
 
 function script:Stop-WbUsageSupport {
     if (-not $script:Usage) { return }
+    if ($script:Usage.View -and $script:Usage.View.ClockTimer) {
+        try { $script:Usage.View.ClockTimer.Stop() } catch { }
+        $script:Usage.View.ClockTimer = $null
+    }
     if ($script:Usage.Timer) { $script:Usage.Timer.Stop(); $script:Usage.Timer = $null }
     if ($script:Usage.Active) {
         try { $script:Usage.Active.Ps.Stop() } catch { }

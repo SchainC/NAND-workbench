@@ -44,6 +44,8 @@
     <SolidColorBrush x:Key="Brush.DppmPassIcon" Color="#15803D"/>
     <SolidColorBrush x:Key="Brush.DppmWarnIcon" Color="#B45309"/>
     <SolidColorBrush x:Key="Brush.DppmFailIcon" Color="#DC2626"/>
+    <SolidColorBrush x:Key="Brush.UsageChart" Color="#0891B2"/>
+    <SolidColorBrush x:Key="Brush.Scrim" Color="#5C000000"/>
   </ResourceDictionary>
 
   <ResourceDictionary x:Key="Theme.Dark">
@@ -83,6 +85,8 @@
     <SolidColorBrush x:Key="Brush.DppmPassIcon" Color="#4ADE80"/>
     <SolidColorBrush x:Key="Brush.DppmWarnIcon" Color="#FBBF24"/>
     <SolidColorBrush x:Key="Brush.DppmFailIcon" Color="#F87171"/>
+    <SolidColorBrush x:Key="Brush.UsageChart" Color="#38BDF8"/>
+    <SolidColorBrush x:Key="Brush.Scrim" Color="#99000000"/>
   </ResourceDictionary>
 
   <FontFamily x:Key="Font.UI">./fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei UI</FontFamily>

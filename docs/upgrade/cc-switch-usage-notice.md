@@ -1,6 +1,8 @@
 # CC Switch usage logic attribution
 
-This workbench's usage aggregation and API-equivalent pricing concepts are adapted in part from **CC Switch v4.0.53**. Adapted source files: `src-tauri/src/services/session_usage.rs`, `src-tauri/src/services/usage_stats.rs`, and `src-tauri/src/proxy/usage/calculator.rs`. The local implementation is in `app/UsageStore.ps1` and `app/UsageSqlite.cs`; it does not execute or bundle CC Switch code.
+This workbench's usage aggregation and API-equivalent pricing concepts are adapted in part from **CC Switch v4.0.53**. Adapted backend source files: `src-tauri/src/services/session_usage.rs`, `src-tauri/src/services/usage_stats.rs`, and `src-tauri/src/proxy/usage/calculator.rs`. The local implementation is in `app/UsageStore.ps1` and `app/UsageSqlite.cs`; it does not execute or bundle CC Switch code.
+
+The UI structure and interaction patterns of the local AI usage page (`app/wpf/PageUsage.xaml`, `app/wpf/UsagePresentation.ps1`, `app/wpf/UsageHeatmap.ps1`) are adapted from CC Switch v4.0.53's usage page and shared usage components under `src/components/usage/` (for example `UsageDashboard.tsx`, `UsageHero.tsx`, `UsageTrendChart.tsx`, `UsageHeatmap.tsx`, `UsageDateRangePicker.tsx`, `RequestLogTable.tsx`, `TablePagination.tsx`, `RequestDetailPanel.tsx`, `UsageSettingsSheet.tsx`, `ChecklistMenu.tsx`, `rememberedChoice.ts`, `statsSort.ts`, `requestLogColumns.ts`) and token choices from `src/index.css`. The local implementation rewrites these interactions for WPF and the workbench theme; it does not execute or bundle CC Switch frontend code.
 
 The upstream project's license is reproduced below in full. Pricing values are not copied as defaults; `app/UsagePricing.json` is an empty, user-managed override because this implementation has not independently verified current official API rates.
 

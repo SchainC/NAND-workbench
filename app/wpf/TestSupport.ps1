@@ -1322,36 +1322,67 @@ function Get-WbUsageTestContrastRatio($ForegroundBrush, $BackgroundBrush) {
 function Invoke-WbUsageDialogThemeTest {
     Apply-Theme 'Dark'
     $script:UsageDialogContrastResults = @()
-    foreach ($dialogSpec in @(
-        @{ Title = 'AI 用量设置'; Open = { Show-WbUsageSettings }; Controls = @(@('RefreshOnVisible','window'),@('RootPath','control'),@('Save','control'),@('Cancel','control')) },
-        @{ Title = 'TRAE 用量校准'; Open = { Show-WbUsageCalibration }; Controls = @(@('Unit','control'),@('Total','control'),@('Used','control'),@('Save','control'),@('Cancel','control')) }
-    )) {
-        $probe = [pscustomobject]@{ Found = $false; Error = ''; Ratios = @() }
-        $probeTimer = New-Object System.Windows.Threading.DispatcherTimer
-        $probeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
-        $probeTimer.Add_Tick({
-            $dialog = $null
-            foreach ($candidate in [System.Windows.Application]::Current.Windows) { if ($candidate.Title -eq $dialogSpec.Title) { $dialog = $candidate; break } }
-            if (-not $dialog) { return }
-            $probeTimer.Stop()
-            $probe.Found = $true
-            try {
-                foreach ($entry in $dialogSpec.Controls) {
-                    $control = $dialog.FindName($entry[0])
-                    $background = if ($entry[1] -eq 'window') { $dialog.Background } elseif ($null -eq $control.Background -or $control.Background -is [System.Windows.Media.SolidColorBrush] -and $control.Background.Color.A -eq 0) { $dialog.Background } else { $control.Background }
-                    $ratio = Get-WbUsageTestContrastRatio $control.Foreground $background
-                    $probe.Ratios += [pscustomobject]@{ Name = $entry[0]; Ratio = $ratio }
-                    if ($ratio -lt 4.5) { throw ("$($entry[0]) text contrast $([Math]::Round($ratio,2)):1 is below 4.5:1 (fg=$($control.Foreground.Color), bg=$($background.Color)).") }
-                }
-            } catch { $probe.Error = $_.Exception.Message }
-            $dialog.DialogResult = $false
-        }.GetNewClosure())
-        $probeTimer.Start()
-        try { & $dialogSpec.Open } finally { $probeTimer.Stop(); $probeTimer = $null }
-        if (-not $probe.Found) { throw ("Dark dialog did not appear for contrast probe: " + $dialogSpec.Title) }
-        if ($probe.Error) { throw ("Dark dialog contrast failed: " + $dialogSpec.Title + ' ' + $probe.Error) }
-        $script:UsageDialogContrastResults += @($probe.Ratios)
-    }
+    $sheetProbe = [pscustomobject]@{ Error = ''; Ratios = @() }
+    try {
+        Show-WbUsageSettings
+        $root = $script:Usage.View.Root
+        $sheet = $root.FindName('UsageSettingsSheet')
+        $overlay = $root.FindName('UsageSettingsOverlay')
+        if ($overlay.Visibility -ne [System.Windows.Visibility]::Visible) { throw 'Dark usage settings sheet did not appear for contrast probe.' }
+        $script:Window.UpdateLayout()
+        $sheetBackground = $sheet.Background
+        foreach ($name in @('RootPath','RootPathLabel','RefreshOnVisibleLabel','AutoTraeLabel','UsageSettingsSync','UsageSettingsOfficial','UsageSettingsCalibrate','UsageSettingsClose','UsageSettingsQuota')) {
+            $control = $root.FindName($name)
+            if (-not $control) { throw ("Usage settings control missing: " + $name) }
+            $background = $sheetBackground
+            if ($control.Background -is [System.Windows.Media.SolidColorBrush] -and $control.Background.Color.A -gt 0) { $background = $control.Background }
+            $ratio = Get-WbUsageTestContrastRatio $control.Foreground $background
+            $sheetProbe.Ratios += [pscustomobject]@{ Name = $name; Ratio = $ratio }
+            if ($ratio -lt 4.5) { throw ("$name text contrast $([Math]::Round($ratio,2)):1 is below 4.5:1 (fg=$($control.Foreground.Color), bg=$($background.Color)).") }
+        }
+        $originalRefresh = [bool]$script:Usage.Settings.RefreshOnVisible
+        $refreshToggle = $root.FindName('RefreshOnVisible')
+        try {
+            $refreshToggle.IsChecked = -not $originalRefresh
+            $refreshToggle.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+            $saved = [IO.File]::ReadAllText($script:Usage.SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ([bool]$saved.RefreshOnVisible -ne (-not $originalRefresh)) { throw '用量设置抽屉的修改没有立即保存到 settings.json。' }
+        } finally {
+            $refreshToggle.IsChecked = $originalRefresh
+            $refreshToggle.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        }
+        $root.FindName('UsageSettingsClose').RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        if ($overlay.Visibility -ne [System.Windows.Visibility]::Collapsed) { throw '用量设置抽屉的关闭按钮没有关闭抽屉。' }
+    } catch { $sheetProbe.Error = $_.Exception.Message }
+    if ($sheetProbe.Error) { throw ("Dark dialog contrast failed: 用量设置 " + $sheetProbe.Error) }
+    $script:UsageDialogContrastResults += @($sheetProbe.Ratios)
+
+    $dialogSpec = @{ Title = 'TRAE 用量校准'; Open = { Show-WbUsageCalibration }; Controls = @(@('Unit','control'),@('Total','control'),@('Used','control'),@('Save','control'),@('Cancel','control')) }
+    $probe = [pscustomobject]@{ Found = $false; Error = ''; Ratios = @() }
+    $probeTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $probeTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $probeTimer.Add_Tick({
+        $dialog = $null
+        foreach ($candidate in [System.Windows.Application]::Current.Windows) { if ($candidate.Title -eq $dialogSpec.Title) { $dialog = $candidate; break } }
+        if (-not $dialog) { return }
+        $probeTimer.Stop()
+        $probe.Found = $true
+        try {
+            foreach ($entry in $dialogSpec.Controls) {
+                $control = $dialog.FindName($entry[0])
+                $background = if ($entry[1] -eq 'window') { $dialog.Background } elseif ($null -eq $control.Background -or $control.Background -is [System.Windows.Media.SolidColorBrush] -and $control.Background.Color.A -eq 0) { $dialog.Background } else { $control.Background }
+                $ratio = Get-WbUsageTestContrastRatio $control.Foreground $background
+                $probe.Ratios += [pscustomobject]@{ Name = $entry[0]; Ratio = $ratio }
+                if ($ratio -lt 4.5) { throw ("$($entry[0]) text contrast $([Math]::Round($ratio,2)):1 is below 4.5:1 (fg=$($control.Foreground.Color), bg=$($background.Color)).") }
+            }
+        } catch { $probe.Error = $_.Exception.Message }
+        $dialog.DialogResult = $false
+    }.GetNewClosure())
+    $probeTimer.Start()
+    try { & $dialogSpec.Open } finally { $probeTimer.Stop(); $probeTimer = $null }
+    if (-not $probe.Found) { throw ("Dark dialog did not appear for contrast probe: " + $dialogSpec.Title) }
+    if ($probe.Error) { throw ("Dark dialog contrast failed: " + $dialogSpec.Title + ' ' + $probe.Error) }
+    $script:UsageDialogContrastResults += @($probe.Ratios)
 }
 
 function Test-WbUsageManualDecimalValidation {
@@ -1373,10 +1404,14 @@ function Wait-WbUsageHeatmapTestQuery {
     $script:Window.UpdateLayout()
 }
 
+function Set-WbUsageTestRange([object]$Root, [string]$PresetName) {
+    Invoke-FtClick $Root.FindName('UsageRange')
+    Invoke-FtClick $Root.FindName($PresetName)
+}
+
 function Invoke-WbUsageHeatmapIntegrationTest {
     $root = $script:Usage.View.Root
-    $range = $root.FindName('UsageRange')
-    [void](Select-ComboText $range '近 53 周')
+    Set-WbUsageTestRange $root 'UsageRangeHeatmap'
     Wait-WbUsageHeatmapTestQuery
     $cells = @($root.FindName('UsageHeatmapDays').Children | Where-Object { $_.Visibility -eq 'Visible' })
     $used = $cells | Where-Object { $_.Content -gt 0 } | Select-Object -First 1
@@ -1387,6 +1422,9 @@ function Invoke-WbUsageHeatmapIntegrationTest {
     Invoke-FtClick $unused
     Wait-WbUsageHeatmapTestQuery
     if ($script:Usage.Data.Summary.RequestCount -ne 0 -or $script:Usage.Data.TotalRows -ne 0) { throw '空白日期未过滤汇总和请求明细。' }
+    if ($root.FindName('UsageOverviewCard').Visibility -ne [System.Windows.Visibility]::Visible -or $root.FindName('UsageHeatmap').Visibility -ne [System.Windows.Visibility]::Visible) {
+        throw '热力图选中空白日期时不应隐藏热力图与概览面板。'
+    }
 
     Invoke-FtClick $used
     Wait-WbUsageHeatmapTestQuery
@@ -1411,14 +1449,14 @@ function Invoke-WbUsageHeatmapIntegrationTest {
     if ($script:Usage.Data.TotalRows -ne 1 -or $root.FindName('UsageTokens').Text -ne '120' -or $root.FindName('UsageCacheRate').Text -ne '70') {
         throw 'TRAE 日期下钻后 Token 或缓存数值不匹配。'
     }
-    [void](Select-ComboText $range '近 7 天')
+    Set-WbUsageTestRange $root 'UsageRange7d'
     Wait-WbUsageHeatmapTestQuery
     if ($script:Usage.Data.Summary.TotalTokens -ne 120 -or $script:Usage.View.Heatmap.Start) { throw '近 7 天未清除日历选区。' }
-    [void](Select-ComboText $range '近 30 天')
+    Set-WbUsageTestRange $root 'UsageRange30d'
     Wait-WbUsageHeatmapTestQuery
     if ($script:Usage.Data.Summary.TotalTokens -ne 240) { throw 'TRAE 近 30 天汇总不匹配。' }
     $root.FindName('UsageAppAll').IsChecked = $true
-    [void](Select-ComboText $range '近 53 周')
+    Set-WbUsageTestRange $root 'UsageRangeHeatmap'
     Wait-WbUsageHeatmapTestQuery
     if ($script:Usage.Data.Summary.TotalTokens -ne 31) { throw '返回概览后 Claude 用量未恢复。' }
     $script:UsageHeatmapTestPassed = $true

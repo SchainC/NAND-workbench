@@ -1,4 +1,5 @@
 ﻿# 用量页的周历布局和交互，数据来自 UsageStore 的本地日期分桶。
+# 格子着色跟随指标条当前选中的指标（与 CC Switch 的趋势图/热力图共用指标一致）。
 function Initialize-WbUsageHeatmap {
     param($View, [scriptblock]$QueryAction)
 
@@ -66,20 +67,6 @@ function Initialize-WbUsageHeatmap {
         & $selectDay -View $View
         & $QueryAction
     }.GetNewClosure())
-    foreach ($entry in @(@('UsageKpiTokens','TotalTokens'), @('UsageKpiRequests','RequestCount'), @('UsageKpiCost','CostUsd'), @('UsageKpiCache','CacheHitRate'))) {
-        $metric = $entry[1]
-        $card = $root.FindName($entry[0])
-        $card.ToolTip = '在「近 53 周」中按此指标着色'
-        $card.Add_Click({
-            if ($View.Range -ne 'heatmap') { return }
-            $state.Metric = $metric
-            if ($View.App -eq 'trae') {
-                if ($metric -eq 'CostUsd') { $state.Metric = 'Records' }
-                if ($metric -eq 'CacheHitRate') { $state.Metric = 'CacheReadTokens' }
-            }
-            & $paint $View
-        }.GetNewClosure())
-    }
 }
 
 function Set-WbUsageHeatmapSelection {
@@ -96,7 +83,7 @@ function Set-WbUsageHeatmapSelection {
         $state.End = [datetime]::new([Math]::Max($state.Anchor.Ticks, $Date.Ticks))
     }
     $View.Page = 1
-    $View.Root.FindName('UsageDetailDrawer').Visibility = 'Collapsed'
+    $View.Root.FindName('UsageDetailOverlay').Visibility = 'Collapsed'
     Update-WbUsageHeatmap $View
 }
 
@@ -105,18 +92,25 @@ function Update-WbUsageHeatmap {
 
     $root = $View.Root
     $state = $View.Heatmap
-    $active = ($View.Range -eq 'heatmap')
-    $root.FindName('UsageTrendScroll').Visibility = if ($active) { 'Collapsed' } else { 'Visible' }
-    $panel = $root.FindName('UsageHeatmap')
-    if (-not $active) { $panel.Visibility = 'Collapsed'; return }
-
+    $active = ([string]$View.Range -eq 'heatmap')
+    $heatmap = $root.FindName('UsageHeatmap')
+    $chart = $root.FindName('UsageChart')
     $empty = $root.FindName('UsageChartEmpty')
-    $root.FindName('UsageChartTitle').Text = '用量热力图 · ' + @{
-        TotalTokens = 'Token 总量'; RequestCount = $(if ($View.App -eq 'trae') { '模型调用' } else { '请求数' }); Records = '记录数'; CacheReadTokens = '读取缓存'; CostUsd = '记录成本'; CacheHitRate = '缓存命中率'
-    }[$state.Metric]
+    if (-not $active) {
+        if ($heatmap) { $heatmap.Visibility = 'Collapsed' }
+        return
+    }
+    $chart.Visibility = 'Collapsed'
+
+    $metricKey = [string]$View.MetricKey
+    $field = Get-WbUsageMetricField -View $View -Key $metricKey
+    $metricLabel = Get-WbUsageMetricLabel -View $View -Key $metricKey
+    $root.FindName('UsageChartTitle').Text = '用量热力图 · ' + $metricLabel
+
     $series = @(Get-WbUsageField $View.Data 'Series')
-    if (($View.App -eq 'trae' -and -not $View.Data.ExportedUtc) -or (Get-WbUsageField $View.Data 'Range') -ne 'heatmap' -or -not $series.Count) {
-        $panel.Visibility = 'Collapsed'
+    $isTrae = [bool](Get-WbUsageField $View.Data 'IsTrae')
+    if (($View.App -eq 'trae' -and -not (Get-WbUsageField $View.Data 'ExportedUtc')) -or (Get-WbUsageField $View.Data 'Range') -ne 'heatmap' -or -not $series.Count) {
+        $heatmap.Visibility = 'Collapsed'
         $empty.Text = if ($View.App -eq 'trae') { 'TRAE 暂无逐日用量数据，可查看套餐额度' } elseif ($View.Busy) { '正在读取逐日用量…' } else { '暂无逐日用量数据' }
         $empty.Visibility = 'Visible'
         return
@@ -127,7 +121,7 @@ function Update-WbUsageHeatmap {
         Initialize-WbUsageHeatmap -View $View -QueryAction $state.QueryAction
         $state.Initialized = $true
     }
-    $panel.Visibility = 'Visible'
+    $heatmap.Visibility = 'Visible'
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $first = [datetime]::ParseExact($series[0].Label, 'yyyy-MM-dd', $culture)
     if ($state.FirstDate -ne $first) {
@@ -147,10 +141,11 @@ function Update-WbUsageHeatmap {
         $state.FirstDate = $first
     }
 
-    $changed = -not [object]::ReferenceEquals($state.PaintedData, $View.Data) -or $state.PaintedMetric -ne $state.Metric
+    $paintedKey = $field
+    $changed = -not [object]::ReferenceEquals($state.PaintedData, $View.Data) -or $state.PaintedKey -ne $paintedKey
     $cells = $root.FindName('UsageHeatmapDays').Children
     if ($changed) {
-        $positive = @($series | ForEach-Object { $_.($state.Metric) } | Where-Object { $_ -gt 0 } | Sort-Object)
+        $positive = @($series | ForEach-Object { $_.$field } | Where-Object { $_ -gt 0 } | Sort-Object)
         $cutoffs = @(0.25, 0.5, 0.75 | ForEach-Object {
             if ($positive.Count) { $positive[[int][Math]::Floor(($positive.Count - 1) * $_)] }
         })
@@ -161,7 +156,7 @@ function Update-WbUsageHeatmap {
             if ($index -ge $series.Count) { continue }
             $point = $series[$index]
             $button.Tag = $first.AddDays($index)
-            $value = $point.($state.Metric)
+            $value = $point.$field
             $button.Content = if ($null -eq $value -or $value -le 0) { 0.0 } elseif ($value -ge $cutoffs[2]) { 1.0 } elseif ($value -ge $cutoffs[1]) { 0.72 } elseif ($value -ge $cutoffs[0]) { 0.48 } else { 0.28 }
             $unknown = $null -eq $value -and $point.RequestCount -gt 0
             $hasUnknown = $hasUnknown -or $unknown
@@ -170,7 +165,7 @@ function Update-WbUsageHeatmap {
             $detail = '{0}  ·  {1} 次请求  ·  {2} Token  ·  成本 {3}  ·  命中率 {4}' -f
                 $point.Label, (Format-WbUsageNumber $point.RequestCount), (Format-WbUsageNumber $point.TotalTokens), (Format-WbUsageCost $point.CostUsd), $rateText
             $button.IsEnabled = -not $point.OutsideRange
-            if ($View.Data.IsTrae) {
+            if ($isTrae) {
                 $detail = if ($point.OutsideRange) { $point.Label + ' · 不在近 30 天导出范围' } else {
                     '{0} · {1} 条 · {2} 次模型调用 · {3} Token · 读取缓存 {4}' -f $point.Label,(Format-WbUsageNumber $point.Records),(Format-WbUsageNumber $point.RequestCount),(Format-WbUsageNumber $point.TotalTokens),(Format-WbUsageNumber $point.CacheReadTokens)
                 }
@@ -181,7 +176,7 @@ function Update-WbUsageHeatmap {
         }
         $state.UnknownLegend.Visibility = if ($hasUnknown) { 'Visible' } else { 'Collapsed' }
         $state.PaintedData = $View.Data
-        $state.PaintedMetric = $state.Metric
+        $state.PaintedKey = $paintedKey
     }
 
     $hasSelection = $null -ne $state.Start
@@ -195,7 +190,20 @@ function Update-WbUsageHeatmap {
     } else {
         '已选 ' + $state.Start.ToString('yyyy-MM-dd', $culture) + ' 至 ' + $state.End.ToString('yyyy-MM-dd', $culture)
     }
-    if ($View.Data.IsTrae -and -not $hasSelection) { $selectionLabel = '仅显示近 30 天导出范围' }
+    if ($hasSelection) {
+        $sumTokens = [double]0; $sumRequests = [double]0; $sumMetric = [double]0
+        foreach ($point in $series) {
+            $d = [datetime]::MinValue
+            if (-not [datetime]::TryParseExact($point.Label, 'yyyy-MM-dd', $culture, [Globalization.DateTimeStyles]::None, [ref]$d)) { continue }
+            if ($d -lt $state.Start -or $d -gt $state.End) { continue }
+            $sumTokens += [double]$point.TotalTokens
+            if ($null -ne $point.RequestCount) { $sumRequests += [double]$point.RequestCount }
+            $v = $point.$field
+            if ($null -ne $v) { $sumMetric += [double]$v }
+        }
+        $selectionLabel += ' · ' + (Format-WbUsageCompact $sumTokens) + ' Token · ' + (Format-WbUsageNumber $sumRequests) + ' 次请求'
+    }
+    if ($isTrae -and -not $hasSelection) { $selectionLabel = '仅显示近 30 天导出范围' }
     $root.FindName('UsageHeatmapSelection').Text = $selectionLabel
     $root.FindName('UsageHeatmapClear').Visibility = if ($hasSelection) { 'Visible' } else { 'Collapsed' }
 }

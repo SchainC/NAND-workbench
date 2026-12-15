@@ -5,6 +5,174 @@
   <Grid.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Controls.xaml"/></ResourceDictionary.MergedDictionaries>
+
+      <!-- 指标条单元：整格可点，选中时底部一条 2px 正文色线（对齐 CC Switch 的指标条交互） -->
+      <Style x:Key="Usage.MetricCell" TargetType="{x:Type RadioButton}">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type RadioButton}">
+              <Grid Background="Transparent">
+                <Border x:Name="Hover" Background="Transparent"/>
+                <Border x:Name="Focus" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" CornerRadius="6" Visibility="Collapsed"/>
+                <ContentPresenter Margin="14,9,12,11" VerticalAlignment="Center"/>
+                <Border x:Name="Underline" Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Brush.Text}" Visibility="Collapsed"/>
+              </Grid>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="Focus" Property="Visibility" Value="Visible"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="Usage.MetricLabel" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Caption}">
+        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type RadioButton}}}"/>
+      </Style>
+      <Style x:Key="Usage.MetricValue" TargetType="{x:Type TextBlock}">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+        <Setter Property="FontSize" Value="22"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Margin" Value="0,4,0,0"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type RadioButton}}}"/>
+      </Style>
+      <Style x:Key="Usage.SubMetricLabel" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Caption}">
+        <Setter Property="FontSize" Value="11"/>
+      </Style>
+      <Style x:Key="Usage.SubMetricValue" TargetType="{x:Type TextBlock}">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+        <Setter Property="Margin" Value="0,2,0,0"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      </Style>
+      <Style x:Key="Usage.HelpBadge" TargetType="{x:Type Border}">
+        <Setter Property="Width" Value="14"/>
+        <Setter Property="Height" Value="14"/>
+        <Setter Property="CornerRadius" Value="7"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Margin" Value="4,0,0,0"/>
+        <Setter Property="Cursor" Value="Help"/>
+      </Style>
+
+      <!-- 应用/范围分段控件 -->
+      <Style x:Key="Usage.Segment" TargetType="{x:Type RadioButton}">
+        <Setter Property="Height" Value="26"/>
+        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type RadioButton}">
+              <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="5">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.Surface}"/>
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+                  <Setter Property="FontWeight" Value="SemiBold"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="Usage.Preset" TargetType="{x:Type RadioButton}">
+        <Setter Property="Height" Value="26"/>
+        <Setter Property="Margin" Value="0,0,6,6"/>
+        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="FontSize" Value="11.5"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type RadioButton}">
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+                  <Setter Property="FontWeight" Value="Medium"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+
+      <!-- 弹出菜单项（模型 / 恢复默认列） -->
+      <Style x:Key="Usage.MenuItem" TargetType="{x:Type Button}">
+        <Setter Property="Height" Value="30"/>
+        <Setter Property="Padding" Value="8,0"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type Button}">
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="5">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="Usage.PagerButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Ghost}">
+        <Setter Property="Width" Value="28"/>
+        <Setter Property="Height" Value="26"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="FontSize" Value="14"/>
+      </Style>
+
+      <!-- 热力图日期格与标签 -->
       <Style x:Key="Usage.HeatmapDay" TargetType="Button">
         <Setter Property="Margin" Value="1"/>
         <Setter Property="Cursor" Value="Hand"/>
@@ -15,7 +183,7 @@
             <ControlTemplate TargetType="Button">
               <Border CornerRadius="2" Background="{TemplateBinding Background}">
                 <Grid>
-                  <Border x:Name="Intensity" CornerRadius="2" Background="{DynamicResource Brush.Accent}" Opacity="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"/>
+                  <Border x:Name="Intensity" CornerRadius="2" Background="{DynamicResource Brush.UsageChart}" Opacity="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"/>
                   <Border x:Name="Outline" CornerRadius="2" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
                 </Grid>
               </Border>
@@ -33,132 +201,430 @@
       </Style>
     </ResourceDictionary>
   </Grid.Resources>
-  <Grid Margin="18,12,18,14">
+
+  <Grid>
     <Grid.RowDefinitions>
-      <RowDefinition Height="34"/><RowDefinition Height="38"/><RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+      <RowDefinition Height="34"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
-    <Grid Grid.Row="0">
+
+    <!-- ==================== 页头 ==================== -->
+    <Grid Grid.Row="0" Margin="18,10,18,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <TextBlock Text="AI 用量" Style="{StaticResource Text.H1}"/>
-        <Border Margin="8,0,0,0" Width="17" Height="17" CornerRadius="9" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" VerticalAlignment="Center" ToolTip="Claude Code 数据来自本地统计；选择 TRAE CN 查看官方用量明细。首次同步需要登录，之后工作台会在后台检查更新。"><TextBlock Text="?" AutomationProperties.Name="用量说明" TextAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"/></Border>
-      </StackPanel>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-        <Button x:Name="UsageSync" Content="↻ 同步" Style="{StaticResource Button.Base}" Height="28" AutomationProperties.Name="同步"/>
-        <Border Width="1" Height="18" Margin="5,0" Background="{DynamicResource Brush.Line}"/>
-        <Button x:Name="UsageSettings" Content="⚙" ToolTip="用量设置" AutomationProperties.Name="用量设置" Style="{StaticResource Button.Base}" Height="28" MinWidth="34" Padding="6,0"/>
-      </StackPanel>
-    </Grid>
-    <Grid Grid.Row="1" Margin="0,3,0,4">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <ComboBox x:Name="UsageRange" Grid.Column="0" Style="{StaticResource ComboBox.Base}" Width="108" Height="29" SelectedIndex="0" AutomationProperties.Name="日期范围"><ComboBoxItem Tag="today" Content="当天"/><ComboBoxItem Tag="7d" Content="近 7 天"/><ComboBoxItem Tag="30d" Content="近 30 天"/><ComboBoxItem Tag="heatmap" Content="近 53 周"/></ComboBox>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0" VerticalAlignment="Center">
-        <RadioButton x:Name="UsageAppAll" GroupName="UsageApp" Content="概览" ToolTip="Claude 本地统计和 TRAE 套餐额度。点同步可更新两者。" IsChecked="True" Style="{StaticResource Button.Tab}"/>
-        <RadioButton x:Name="UsageAppClaude" GroupName="UsageApp" Content="Claude Code" Style="{StaticResource Button.Tab}" Margin="3,0,0,0"/>
-        <RadioButton x:Name="UsageAppTrae" GroupName="UsageApp" Content="TRAE CN" Style="{StaticResource Button.Tab}" Margin="3,0,0,0"/>
-      </StackPanel>
-      <ComboBox x:Name="UsageModel" Grid.Column="2" Style="{StaticResource ComboBox.Base}" Width="172" Height="29" SelectedIndex="0" AutomationProperties.Name="筛选模型" ToolTip="模型选项与日期范围保持联动"><ComboBoxItem Tag="" Content="全部模型"/></ComboBox>
-      <TextBlock Grid.Column="3" Grid.ColumnSpan="2" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" x:Name="UsageStatus" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Text="待查询" Margin="12,0,0,0" AutomationProperties.LiveSetting="Polite"/>
-    </Grid>
-    <Border Grid.Row="2" Style="{StaticResource Card}" Padding="10,7" Margin="0,0,0,8">
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <TextBlock Text="TRAE 套餐额度" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-        <TextBlock x:Name="UsageQuotaSummary" Grid.Column="1" Style="{StaticResource Text.Body}" VerticalAlignment="Center" Text="同步或手工录入后显示"/>
-        <TextBlock x:Name="UsageQuotaSource" TextTrimming="CharacterEllipsis" Grid.Column="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="14,0,0,0" Text="额度未记录"/>
-        <StackPanel Grid.Column="3" Orientation="Horizontal">
-          <Button x:Name="UsageBilling" Content="账期详情" Visibility="Collapsed" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0"/>
-          <Button x:Name="UsageOfficial" Content="查看官方用量" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0" Margin="0,0,4,0"/>
-          <Button x:Name="UsageCalibrate" Content="手工录入" Style="{StaticResource Button.Base}" Height="26" Padding="8,0"/>
-        </StackPanel>
-      </Grid>
-    </Border>
-    <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0" Margin="0,0,0,8">
-      <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition Height="28"/><RowDefinition Height="132"/></Grid.RowDefinitions>
-        <UniformGrid Grid.Row="0" Columns="4">
-          <Button x:Name="UsageKpiCost" Style="{StaticResource Button.Ghost}" Height="Auto" VerticalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,7"><StackPanel><TextBlock x:Name="UsageCostLabel" Text="记录成本 · USD" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="UsageCost" Text="—" Style="{StaticResource Text.Metric}"/></StackPanel></Button>
-          <Button x:Name="UsageKpiRequests" Style="{StaticResource Button.Ghost}" Height="Auto" VerticalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,7"><StackPanel><TextBlock x:Name="UsageRequestLabel" Text="请求数" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource Text.Metric}"/></StackPanel></Button>
-          <Button x:Name="UsageKpiTokens" Style="{StaticResource Button.Ghost}" Height="Auto" VerticalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,7"><StackPanel><TextBlock Text="Token 总量" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource Text.Metric}"/></StackPanel></Button>
-          <Button x:Name="UsageKpiCache" Style="{StaticResource Button.Ghost}" Height="Auto" VerticalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,7"><StackPanel><TextBlock x:Name="UsageCacheLabel" Text="缓存命中率" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource Text.Metric}"/></StackPanel></Button>
-        </UniformGrid>
-        <Border Grid.Row="1" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0">
-          <Grid><TextBlock x:Name="UsageChartTitle" Text="趋势 · Token 总量" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="14,0"/><Button x:Name="UsageChartToggle" Grid.Column="1" Content="⌃" Style="{StaticResource Button.Ghost}" Width="26" Height="24" HorizontalAlignment="Right" Margin="0,1,8,0" AutomationProperties.Name="折叠趋势"/></Grid>
+        <Border Margin="8,0,0,0" Width="17" Height="17" CornerRadius="9" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" VerticalAlignment="Center"
+                ToolTip="Claude Code 数据来自本地统计；选择 TRAE CN 查看官方用量明细。首次同步需要登录，之后工作台会在后台检查更新。">
+          <TextBlock Text="?" AutomationProperties.Name="用量说明" TextAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" FontSize="10.5"/>
         </Border>
-        <Grid x:Name="UsageChartPanel" Grid.Row="2" Margin="12,0,10,4">
-          <TextBlock x:Name="UsageChartEmpty" Text="暂无趋势数据" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
-          <ScrollViewer x:Name="UsageTrendScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="UsageChart" Orientation="Horizontal" VerticalAlignment="Bottom"/>
-          </ScrollViewer>
-          <Grid x:Name="UsageHeatmap" Visibility="Collapsed">
-            <Grid.RowDefinitions><RowDefinition Height="16"/><RowDefinition Height="91"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Grid x:Name="UsageHeatmapMonths" Grid.Column="1" ClipToBounds="True"/>
-            <UniformGrid x:Name="UsageHeatmapWeekdays" Grid.Row="1" Rows="7" Columns="1">
-              <TextBlock Text="周一" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
-              <TextBlock Text="周三" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
-              <TextBlock Text="周五" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
-              <TextBlock Text="周日" Style="{StaticResource Usage.HeatmapLabel}"/>
-            </UniformGrid>
-            <Grid x:Name="UsageHeatmapDays" Grid.Row="1" Grid.Column="1" UseLayoutRounding="True" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained"/>
-            <Grid Grid.Row="2" Grid.ColumnSpan="2">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <TextBlock x:Name="UsageHeatmapSelection" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-              <Button x:Name="UsageHeatmapClear" Grid.Column="1" Content="清除选区" Style="{StaticResource Button.Ghost}" Height="21" Padding="5,0" Margin="4,0"/>
-              <StackPanel x:Name="UsageHeatmapLegend" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Border Grid.Column="1" VerticalAlignment="Center" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+              BorderThickness="1" CornerRadius="7">
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="UsageSync" Style="{StaticResource Button.Ghost}" Height="30" MinWidth="0" Padding="10,0" BorderThickness="0" AutomationProperties.Name="同步" ToolTip="点击立即同步">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Text="↻" FontSize="12" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"/>
+              <TextBlock x:Name="UsageSyncLabel" Text="立即同步" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <Border Width="1" Background="{DynamicResource Brush.Border}" Margin="0,5"/>
+          <Button x:Name="UsageSettings" Content="⚙" ToolTip="用量设置" AutomationProperties.Name="用量设置" Style="{StaticResource Button.Ghost}"
+                  Height="30" MinWidth="0" Width="32" Padding="0" BorderThickness="0" FontSize="13"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- ==================== 筛选行 ==================== -->
+    <Grid Grid.Row="1" Margin="18,6,18,8" MinHeight="34">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <Button x:Name="UsageRange" Grid.Column="0" Style="{StaticResource Button.Base}" Height="30" Padding="10,0" AutomationProperties.Name="日期范围">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="&#xE787;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <TextBlock x:Name="UsageRangeLabel" Text="当天" VerticalAlignment="Center"/>
+          <TextBlock Text="▾" FontSize="9" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+        </StackPanel>
+      </Button>
+      <Border Grid.Column="1" Width="1" Height="16" Background="{DynamicResource Brush.Line}" Margin="8,0"/>
+      <Border Grid.Column="2" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="8" Padding="2">
+        <StackPanel Orientation="Horizontal">
+          <RadioButton x:Name="UsageAppAll" GroupName="UsageApp" Content="概览" IsChecked="True" Style="{StaticResource Usage.Segment}"
+                       ToolTip="Claude 本地统计和 TRAE 套餐额度。"/>
+          <RadioButton x:Name="UsageAppClaude" GroupName="UsageApp" Content="Claude Code" Style="{StaticResource Usage.Segment}"/>
+          <RadioButton x:Name="UsageAppTrae" GroupName="UsageApp" Content="TRAE CN" Style="{StaticResource Usage.Segment}"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="3" Width="1" Height="16" Background="{DynamicResource Brush.Line}" Margin="8,0"/>
+      <Button x:Name="UsageModel" Grid.Column="4" Style="{StaticResource Button.Base}" Height="30" Padding="10,0" ToolTip="按模型筛选（随日期和应用联动）" AutomationProperties.Name="筛选模型">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="&#xE71C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <TextBlock x:Name="UsageModelLabel" Text="全部模型" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="180"/>
+          <TextBlock Text="▾" FontSize="9" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+        </StackPanel>
+      </Button>
+      <TextBlock x:Name="UsageStatus" Grid.Column="5" Grid.ColumnSpan="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Text="待查询" Margin="12,0,0,0"
+                 HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+    </Grid>
+
+    <!-- ==================== 主体（页面级滚动，和 CC Switch 一致） ==================== -->
+    <ScrollViewer x:Name="UsageBody" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="18,0,18,14">
+
+        <!-- TRAE 套餐额度（本地特有，保留原功能，只按新版卡片样式整理） -->
+        <Border x:Name="UsageQuotaCard" Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,10">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="TRAE 套餐额度" Style="{StaticResource Text.Caption}" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <TextBlock x:Name="UsageQuotaSummary" Grid.Column="1" Style="{StaticResource Text.Body}" VerticalAlignment="Center" Text="同步或手工录入后显示"/>
+            <TextBlock x:Name="UsageQuotaSource" Grid.Column="2" TextTrimming="CharacterEllipsis" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="14,0,0,0" Text="额度未记录"/>
+            <StackPanel Grid.Column="3" Orientation="Horizontal">
+              <Button x:Name="UsageBilling" Content="账期详情" Visibility="Collapsed" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0"/>
+              <Button x:Name="UsageOfficial" Content="查看官方用量" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0" Margin="0,0,4,0"/>
+              <Button x:Name="UsageCalibrate" Content="手工录入" Style="{StaticResource Button.Base}" Height="26" Padding="8,0"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- 空状态（对齐 CC Switch 的空态结构） -->
+        <Border x:Name="UsageEmpty" Style="{StaticResource Card}" Padding="24" Margin="0,0,0,10" Visibility="Collapsed">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460" Margin="0,26,0,26">
+            <Border Width="44" Height="44" CornerRadius="22" Background="{DynamicResource Brush.SurfaceSubtle}" HorizontalAlignment="Center">
+              <TextBlock Text="&#xE9D2;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource Brush.TextMuted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock x:Name="UsageEmptyTitle" Text="还没有用量数据" Style="{StaticResource Text.Section}" FontSize="14" HorizontalAlignment="Center" Margin="0,12,0,4"/>
+            <TextBlock x:Name="UsageEmptyBody" Text="Claude Code 本地会话日志会自动汇总到这里。" Style="{StaticResource Text.Wrap}" Foreground="{DynamicResource Brush.TextMuted}" TextAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+              <Button x:Name="UsageEmptySync" Content="立即同步" Style="{StaticResource Button.Primary}" Height="30" Margin="0,0,8,0"/>
+              <Button x:Name="UsageEmptySecondary" Content="打开用量设置" Style="{StaticResource Button.Base}" Height="30"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 概览面板：指标条 + 可展开 Token 明细 + 趋势图 / 热力图 -->
+        <Border x:Name="UsageOverviewCard" Style="{StaticResource Card}" Padding="0" Margin="0,0,0,10">
+          <StackPanel>
+            <Grid x:Name="UsageMetricStrip">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <RadioButton x:Name="UsageKpiCost" Grid.Column="0" GroupName="UsageMetric" Style="{StaticResource Usage.MetricCell}" AutomationProperties.Name="成本指标">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="UsageCostLabel" Text="总成本 · USD" Style="{StaticResource Usage.MetricLabel}"/>
+                  </StackPanel>
+                  <TextBlock x:Name="UsageCost" Text="—" Style="{StaticResource Usage.MetricValue}"/>
+                </StackPanel>
+              </RadioButton>
+              <RadioButton x:Name="UsageKpiRequests" Grid.Column="1" GroupName="UsageMetric" Style="{StaticResource Usage.MetricCell}" AutomationProperties.Name="请求数指标">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="UsageRequestLabel" Text="总请求数" Style="{StaticResource Usage.MetricLabel}"/>
+                  </StackPanel>
+                  <TextBlock x:Name="UsageRequests" Text="—" Style="{StaticResource Usage.MetricValue}"/>
+                </StackPanel>
+              </RadioButton>
+              <RadioButton x:Name="UsageKpiTokens" Grid.Column="2" GroupName="UsageMetric" Style="{StaticResource Usage.MetricCell}" AutomationProperties.Name="Token 指标">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="UsageTokensLabel" Text="Token 总量" Style="{StaticResource Usage.MetricLabel}"/>
+                    <Border x:Name="UsageTokensHelp" Style="{StaticResource Usage.HelpBadge}" ToolTip="新增输入 + 输出 + 缓存写入 + 缓存命中。">
+                      <TextBlock Text="?" FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"/>
+                    </Border>
+                  </StackPanel>
+                  <TextBlock x:Name="UsageTokens" Text="—" Style="{StaticResource Usage.MetricValue}"/>
+                </StackPanel>
+              </RadioButton>
+              <RadioButton x:Name="UsageKpiCache" Grid.Column="3" GroupName="UsageMetric" Style="{StaticResource Usage.MetricCell}" AutomationProperties.Name="缓存指标">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="UsageCacheLabel" Text="缓存命中率" Style="{StaticResource Usage.MetricLabel}"/>
+                    <Border x:Name="UsageCacheHelp" Style="{StaticResource Usage.HelpBadge}" ToolTip="缓存命中 ÷（新增输入 + 缓存写入 + 缓存命中）。">
+                      <TextBlock Text="?" FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"/>
+                    </Border>
+                  </StackPanel>
+                  <TextBlock x:Name="UsageCacheRate" Text="—" Style="{StaticResource Usage.MetricValue}"/>
+                </StackPanel>
+              </RadioButton>
+            </Grid>
+
+            <Grid x:Name="UsageMetricMore" Visibility="Collapsed">
+              <Border BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0">
+                <UniformGrid Columns="4">
+                  <StackPanel Margin="14,8,10,10">
+                    <TextBlock x:Name="UsageSubInputLabel" Text="新增输入" Style="{StaticResource Usage.SubMetricLabel}"/>
+                    <TextBlock x:Name="UsageSubInput" Text="—" Style="{StaticResource Usage.SubMetricValue}"/>
+                  </StackPanel>
+                  <StackPanel Margin="14,8,10,10">
+                    <TextBlock x:Name="UsageSubOutputLabel" Text="输出" Style="{StaticResource Usage.SubMetricLabel}"/>
+                    <TextBlock x:Name="UsageSubOutput" Text="—" Style="{StaticResource Usage.SubMetricValue}"/>
+                  </StackPanel>
+                  <StackPanel Margin="14,8,10,10">
+                    <TextBlock x:Name="UsageSubCacheWriteLabel" Text="缓存写入" Style="{StaticResource Usage.SubMetricLabel}"/>
+                    <TextBlock x:Name="UsageSubCacheWrite" Text="—" Style="{StaticResource Usage.SubMetricValue}"/>
+                  </StackPanel>
+                  <StackPanel Margin="14,8,10,10">
+                    <TextBlock x:Name="UsageSubCacheReadLabel" Text="缓存命中" Style="{StaticResource Usage.SubMetricLabel}"/>
+                    <TextBlock x:Name="UsageSubCacheRead" Text="—" Style="{StaticResource Usage.SubMetricValue}"/>
+                  </StackPanel>
+                </UniformGrid>
+              </Border>
+            </Grid>
+
+            <Grid Height="24">
+              <Border Height="1" VerticalAlignment="Center" Background="{DynamicResource Brush.Line}"/>
+              <Button x:Name="UsageMetricMoreToggle" Width="24" Height="24" MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Style="{StaticResource Button.Base}" Content="⌄" ToolTip="更多指标" AutomationProperties.Name="展开 Token 明细"/>
+            </Grid>
+
+            <Grid Margin="14,8,14,10">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <TextBlock x:Name="UsageChartTitle" Text="Token 总量 · 按天" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+              <Grid x:Name="UsageChartPanel" Grid.Row="1" Height="152">
+                <TextBlock x:Name="UsageChartEmpty" Text="暂无趋势数据" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <Grid x:Name="UsageChart" Height="150">
+                  <Grid.RowDefinitions><RowDefinition Height="124"/><RowDefinition Height="26"/></Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Canvas x:Name="UsageChartAxis" Grid.Row="0" Grid.Column="0" ClipToBounds="False" IsHitTestVisible="False"/>
+                  <Canvas x:Name="UsageChartPlot" Grid.Row="0" Grid.Column="1" ClipToBounds="True" Background="Transparent"/>
+                  <Canvas x:Name="UsageChartLabels" Grid.Row="1" Grid.Column="1" ClipToBounds="False" IsHitTestVisible="False"/>
+                </Grid>
+                <Grid x:Name="UsageHeatmap" Visibility="Collapsed">
+                  <Grid.RowDefinitions><RowDefinition Height="16"/><RowDefinition Height="98"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid x:Name="UsageHeatmapMonths" Grid.Column="1" ClipToBounds="True"/>
+                  <UniformGrid x:Name="UsageHeatmapWeekdays" Grid.Row="1" Rows="7" Columns="1">
+                    <TextBlock Text="周一" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
+                    <TextBlock Text="周三" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
+                    <TextBlock Text="周五" Style="{StaticResource Usage.HeatmapLabel}"/><TextBlock/>
+                    <TextBlock Text="周日" Style="{StaticResource Usage.HeatmapLabel}"/>
+                  </UniformGrid>
+                  <Grid x:Name="UsageHeatmapDays" Grid.Row="1" Grid.Column="1" UseLayoutRounding="True" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                  <Grid Grid.Row="2" Grid.ColumnSpan="2">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="UsageHeatmapSelection" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <Button x:Name="UsageHeatmapClear" Grid.Column="1" Content="清除选区" Style="{StaticResource Button.Ghost}" Height="21" Padding="5,0" Margin="4,0"/>
+                    <StackPanel x:Name="UsageHeatmapLegend" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"/>
+                  </Grid>
+                </Grid>
+              </Grid>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- 明细面板：页签（带计数）+ 工具栏 + 表格 + 翻页 -->
+        <Border x:Name="UsageDetailCard" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="14,0,10,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <RadioButton x:Name="UsageTabRows" GroupName="UsageTableTab" IsChecked="True" Style="{StaticResource Button.Tab}" Height="32" Padding="10,0">
+                  <RadioButton.Content>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock x:Name="UsageTabRowsText" Text="请求日志" VerticalAlignment="Center"/>
+                      <Border Background="{DynamicResource Brush.SurfaceSubtle}" CornerRadius="4" Margin="6,0,0,0" Padding="5,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="UsageTabRowsCount" Text="0" Style="{StaticResource Text.Caption}" FontSize="10.5" VerticalAlignment="Center"/>
+                      </Border>
+                    </StackPanel>
+                  </RadioButton.Content>
+                </RadioButton>
+                <RadioButton x:Name="UsageTabModels" GroupName="UsageTableTab" Style="{StaticResource Button.Tab}" Height="32" Padding="10,0" Margin="4,0,0,0">
+                  <RadioButton.Content>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock x:Name="UsageTabModelsText" Text="模型" VerticalAlignment="Center"/>
+                      <Border Background="{DynamicResource Brush.SurfaceSubtle}" CornerRadius="4" Margin="6,0,0,0" Padding="5,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="UsageTabModelsCount" Text="0" Style="{StaticResource Text.Caption}" FontSize="10.5" VerticalAlignment="Center"/>
+                      </Border>
+                    </StackPanel>
+                  </RadioButton.Content>
+                </RadioButton>
+              </StackPanel>
+              <TextBlock x:Name="UsageDrill" Grid.Column="2" Text="Claude Code 本地统计" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"/>
+              <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBox x:Name="UsageSearch" Style="{StaticResource TextBox.Base}" Height="27" Width="170" Margin="0,0,6,0" AutomationProperties.Name="搜索请求或模型" ToolTip="只搜索明细记录（模型、ID、结束原因）"/>
+                <Button x:Name="UsageColumnsButton" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="0" Padding="7,0" ToolTip="显示的列" AutomationProperties.Name="显示的列">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="▦" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                    <TextBlock Text="显示的列" FontSize="11.5" VerticalAlignment="Center"/>
+                    <TextBlock Text="▾" FontSize="9" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                  </StackPanel>
+                </Button>
+              </StackPanel>
+            </Grid>
+            <Grid Grid.Row="1" Margin="1,0">
+              <DataGrid x:Name="UsageGrid" Style="{StaticResource DataGrid.Base}" RowHeight="30" ColumnHeaderHeight="32"
+                        MinHeight="120" MaxHeight="420" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="用量明细"/>
+              <TextBlock x:Name="UsageGridEmpty" Text="暂无符合条件的请求记录" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            </Grid>
+            <Grid x:Name="UsagePager" Grid.Row="2" Margin="12,0" Height="38">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="UsagePageText" Text="共 0 条记录" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+              <ComboBox x:Name="UsagePageSize" Grid.Column="1" Style="{StaticResource ComboBox.Base}" Width="104" Height="26" Margin="8,0,0,0" SelectedIndex="1" AutomationProperties.Name="每页条数">
+                <ComboBoxItem Tag="10" Content="每页 10 条"/>
+                <ComboBoxItem Tag="20" Content="每页 20 条"/>
+                <ComboBoxItem Tag="50" Content="每页 50 条"/>
+              </ComboBox>
+              <Button x:Name="UsagePagePrev" Grid.Column="3" Content="‹" Style="{StaticResource Usage.PagerButton}" ToolTip="上一页" AutomationProperties.Name="上一页"/>
+              <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+                <TextBox x:Name="UsagePageInput" Style="{StaticResource TextBox.Base}" Width="42" Height="24" Padding="0,2" TextAlignment="Center" Text="1" AutomationProperties.Name="页码"/>
+                <TextBlock Text="/" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="5,0"/>
+                <TextBlock x:Name="UsagePageTotalPages" Text="1" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+              </StackPanel>
+              <Button x:Name="UsagePageNext" Grid.Column="5" Content="›" Style="{StaticResource Usage.PagerButton}" ToolTip="下一页" AutomationProperties.Name="下一页"/>
             </Grid>
           </Grid>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+
+  <!-- ==================== 弹出层 ==================== -->
+  <Popup x:Name="UsageRangePopup" Placement="Bottom" AllowsTransparency="True"
+         StaysOpen="False" PopupAnimation="Fade" VerticalOffset="4">
+    <Border Style="{StaticResource Card}" Padding="12" MinWidth="270">
+      <StackPanel>
+        <TextBlock Text="时间范围" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <WrapPanel>
+          <RadioButton x:Name="UsageRangeToday" GroupName="UsageRangePreset" Content="当天" Style="{StaticResource Usage.Preset}"/>
+          <RadioButton x:Name="UsageRange7d" GroupName="UsageRangePreset" Content="近 7 天" Style="{StaticResource Usage.Preset}"/>
+          <RadioButton x:Name="UsageRange30d" GroupName="UsageRangePreset" Content="近 30 天" Style="{StaticResource Usage.Preset}"/>
+          <RadioButton x:Name="UsageRangeHeatmap" GroupName="UsageRangePreset" Content="近 53 周" Style="{StaticResource Usage.Preset}"/>
+        </WrapPanel>
+        <TextBlock Text="近 53 周显示热力图，其余范围显示趋势图。" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+      </StackPanel>
+    </Border>
+  </Popup>
+
+  <Popup x:Name="UsageModelPopup" Placement="Bottom" AllowsTransparency="True"
+         StaysOpen="False" PopupAnimation="Fade" VerticalOffset="4">
+    <Border Style="{StaticResource Card}" Padding="6" MinWidth="240" MaxHeight="320">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="UsageModelOptions"/>
+      </ScrollViewer>
+    </Border>
+  </Popup>
+
+  <Popup x:Name="UsageColumnPopup" Placement="Bottom" AllowsTransparency="True"
+         StaysOpen="False" PopupAnimation="Fade" VerticalOffset="4" HorizontalOffset="-120">
+    <Border Style="{StaticResource Card}" Padding="6" MinWidth="190">
+      <StackPanel>
+        <TextBlock Text="显示的列" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="8,2,8,4"/>
+        <StackPanel x:Name="UsageColumnOptions"/>
+        <Border Height="1" Background="{DynamicResource Brush.Line}" Margin="0,4"/>
+        <Button x:Name="UsageColumnsReset" Content="恢复默认" Style="{StaticResource Usage.MenuItem}" Tag="reset"/>
+      </StackPanel>
+    </Border>
+  </Popup>
+
+  <!-- ==================== 请求详情抽屉 ==================== -->
+  <Grid x:Name="UsageDetailOverlay" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="10">
+    <Border x:Name="UsageDetailScrim" Background="{DynamicResource Brush.Scrim}"/>
+    <Border x:Name="UsageDetailDrawer" Width="420" HorizontalAlignment="Right" Background="{DynamicResource Brush.Surface}"
+            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,0,0">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="18,0,10,0">
+          <TextBlock x:Name="UsageDetailTitle" Text="请求详情" Style="{StaticResource Text.H2}" FontSize="15" VerticalAlignment="Center"/>
+          <Button x:Name="UsageDetailClose" Content="×" Style="{StaticResource Button.Ghost}" Height="30" Width="30" MinWidth="0" Padding="0"
+                  HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="16" ToolTip="关闭" AutomationProperties.Name="关闭详情"/>
         </Grid>
+        <Border Grid.Row="0" VerticalAlignment="Bottom" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1"/>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="UsageDetailFields" Margin="18,14,18,12"/>
+        </ScrollViewer>
+        <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="18,10">
+          <TextBlock Text="仅展示用量元数据，不含对话正文或凭据。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
+        </Border>
       </Grid>
     </Border>
-    <Border Grid.Row="4" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+  </Grid>
+
+  <!-- ==================== 用量设置抽屉 ==================== -->
+  <Grid x:Name="UsageSettingsOverlay" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="11">
+    <Border x:Name="UsageSettingsScrim" Background="{DynamicResource Brush.Scrim}"/>
+    <Border x:Name="UsageSettingsSheet" Width="440" HorizontalAlignment="Right" Background="{DynamicResource Brush.Surface}"
+            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,0,0">
       <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/><RowDefinition Height="30"/></Grid.RowDefinitions>
-        <Grid Grid.Row="0" Margin="10,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <RadioButton x:Name="UsageTabRows" Content="请求明细" GroupName="UsageTableTab" IsChecked="True" Style="{StaticResource Button.Tab}" Height="30" Padding="10,0"/>
-            <RadioButton x:Name="UsageTabModels" Content="模型汇总" GroupName="UsageTableTab" Style="{StaticResource Button.Tab}" Height="30" Padding="10,0"/>
+        <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="18,0,10,0">
+          <TextBlock Text="用量设置" Style="{StaticResource Text.H2}" FontSize="15" VerticalAlignment="Center"/>
+          <Button x:Name="UsageSettingsClose" Content="×" Style="{StaticResource Button.Ghost}" Height="30" Width="30" MinWidth="0" Padding="0"
+                  HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="16" ToolTip="关闭" AutomationProperties.Name="关闭用量设置"/>
+        </Grid>
+        <Border Grid.Row="0" VerticalAlignment="Bottom" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1"/>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="18,14,18,16">
+            <TextBlock Text="数据来源" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,16">
+              <StackPanel>
+                <StackPanel Margin="14,12,14,12">
+                  <TextBlock x:Name="RootPathLabel" Text="Claude 项目路径" FontWeight="SemiBold"/>
+                  <TextBlock Text="留空使用默认位置；修改后自动保存并重新扫描本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,6"/>
+                  <TextBox x:Name="RootPath" Style="{StaticResource TextBox.Base}" Height="30"/>
+                </StackPanel>
+                <Border Height="1" Background="{DynamicResource Brush.Line}"/>
+                <Grid Margin="14,10,14,10">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="RefreshOnVisibleLabel" Text="页面重新显示时刷新本地数据" FontWeight="SemiBold"/>
+                    <TextBlock Text="每次进入 AI 用量页扫描 Claude 本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                  <CheckBox x:Name="RefreshOnVisible" Grid.Column="1" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"
+                            AutomationProperties.Name="页面重新显示时刷新本地数据"/>
+                </Grid>
+                <Border Height="1" Background="{DynamicResource Brush.Line}"/>
+                <Grid Margin="14,10,14,10">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="AutoTraeLabel" Text="自动检查 TRAE 用量" FontWeight="SemiBold"/>
+                    <TextBlock Text="首次同步成功后，启动时及每 30 分钟在后台检查。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                  <CheckBox x:Name="AutoTrae" Grid.Column="1" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"
+                            AutomationProperties.Name="自动检查 TRAE 用量"/>
+                </Grid>
+                <Border Height="1" Background="{DynamicResource Brush.Line}"/>
+                <Grid Margin="14,10,14,10">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="同步当前数据" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="UsageSettingsSyncStatus" Text="点击立即同步 Claude 本地日志和 TRAE 用量。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                  <Button x:Name="UsageSettingsSync" Grid.Column="1" Content="立即同步" Style="{StaticResource Button.Base}" Height="28" Padding="10,0" VerticalAlignment="Center"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <TextBlock Text="TRAE 套餐" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,14">
+              <StackPanel>
+                <StackPanel Margin="14,12,14,12">
+                  <TextBlock Text="套餐额度" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="UsageSettingsQuota" Text="同步或手工录入后显示" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"/>
+                </StackPanel>
+                <Border Height="1" Background="{DynamicResource Brush.Line}"/>
+                <Grid Margin="14,10,14,10">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="用量维护" FontWeight="SemiBold"/>
+                    <TextBlock Text="查看官方控制台，或按控制台数字手工录入额度。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="UsageSettingsOfficial" Content="查看官方用量" Style="{StaticResource Button.Ghost}" Height="28" Padding="8,0" Margin="0,0,4,0"/>
+                    <Button x:Name="UsageSettingsCalibrate" Content="手工录入" Style="{StaticResource Button.Base}" Height="28" Padding="8,0"/>
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <TextBlock Text="修改设置会立即保存。" Style="{StaticResource Text.Caption}"/>
           </StackPanel>
-          <TextBlock x:Name="UsageDrill" Grid.Column="1" Text="Claude Code 本地统计" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0"/>
-          <TextBox x:Name="UsageSearch" Grid.Column="2" Style="{StaticResource TextBox.Base}" Height="27" Width="186" Margin="6,0" AutomationProperties.Name="搜索请求或模型" ToolTip="只搜索明细记录"/>
-          <Button x:Name="UsageColumnsButton" Grid.Column="3" Content="列显示 ▾" Style="{StaticResource Button.Base}" Height="27" Padding="8,0"/>
-        </Grid>
-        <Grid Grid.Row="1" Margin="7,0">
-          <DataGrid x:Name="UsageGrid" Style="{StaticResource DataGrid.Base}" RowHeight="29" ColumnHeaderHeight="30" AutomationProperties.Name="用量明细">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="时间 (UTC)" Binding="{Binding TimestampUtc}" Width="145"/>
-              <DataGridTextColumn Header="模型" Binding="{Binding Model}" Width="*" MinWidth="115"/>
-              <DataGridTextColumn Header="成本 USD" Binding="{Binding CostText}" Width="90"/>
-              <DataGridTextColumn Header="输入" Binding="{Binding InputText}" Width="75"/>
-              <DataGridTextColumn Header="输出" Binding="{Binding OutputText}" Width="75"/>
-              <DataGridTextColumn Header="缓存写入" Binding="{Binding CacheWriteText}" Width="82"/>
-              <DataGridTextColumn Header="缓存读取" Binding="{Binding CacheReadText}" Width="82"/>
-              <DataGridTextColumn Header="命中率" Binding="{Binding CacheHitRateText}" Width="70"/>
-            </DataGrid.Columns>
-          </DataGrid>
-          <TextBlock x:Name="UsageGridEmpty" Text="暂无符合条件的请求记录" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
-        </Grid>
-        <Grid x:Name="UsagePager" Grid.Row="2" Margin="10,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <TextBlock x:Name="UsagePageText" Text="0 条记录" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
-          <Button x:Name="UsagePageFirst" Grid.Column="1" Content="|‹" Style="{StaticResource Button.Ghost}" Height="24" Width="28"/>
-          <Button x:Name="UsagePagePrev" Grid.Column="2" Content="‹" Style="{StaticResource Button.Ghost}" Height="24" Width="28"/>
-          <TextBlock x:Name="UsagePageNumber" Grid.Column="3" Text="1" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="6,0"/>
-          <Button x:Name="UsagePageNext" Grid.Column="4" Content="›" Style="{StaticResource Button.Ghost}" Height="24" Width="28"/>
-        </Grid>
-        <Border x:Name="UsageColumnMenu" Grid.Row="0" Grid.RowSpan="3" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,32,8,0" Style="{StaticResource Card}" Padding="8" Panel.ZIndex="3" Visibility="Collapsed">
-          <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="UsageColumnOptions"/></ScrollViewer>
-        </Border>
-        <Border x:Name="UsageDetailDrawer" Grid.RowSpan="3" HorizontalAlignment="Right" Width="350" Style="{StaticResource Card}" Margin="0,0,0,0" Visibility="Collapsed" Panel.ZIndex="4">
-          <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Grid><TextBlock x:Name="UsageDetailTitle" Text="请求详情" Style="{StaticResource Text.H2}" VerticalAlignment="Center"/><Button x:Name="UsageDetailClose" Content="×" Style="{StaticResource Button.Ghost}" Height="26" Width="28" HorizontalAlignment="Right"/></Grid>
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="UsageDetailFields" Margin="0,8"/></ScrollViewer>
-            <TextBlock Grid.Row="2" Text="仅展示用量元数据，不含对话正文或凭据。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
-          </Grid>
-        </Border>
+        </ScrollViewer>
       </Grid>
     </Border>
   </Grid>

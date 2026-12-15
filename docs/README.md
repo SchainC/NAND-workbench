@@ -40,7 +40,8 @@
 - [TRAE 企业版用量同步](trae-usage-sync.md) — 登录、自动刷新和用量字段说明
 - [用量热力图方案](upgrade/用量热力图方案.md) — 日期范围、指标与真实数据来源
 - [AI 用量与个人工作台全量回归验收报告](fix/ai-usage-regression.md) — 全量回归的验收结论与基线
+- [AI 用量页按 CC Switch 对齐 UI 与交互](fix/2026-12-15-ai-usage-cc-switch-alignment.md) — 差异对比、本次 UI/交互对齐范围与暂缓项
 - [CC Switch usage logic attribution](upgrade/cc-switch-usage-notice.md) — 用量聚合与计价逻辑的参考来源说明
-- `docs\fix\` — 2 份修复 / 改进交接单
+- `docs\fix\` — 3 份修复 / 改进交接单
 - `docs\upgrade\` — 4 份新功能 / 架构迁移方案
 - `docs\archive\` — 9 份留底文档（含原空 README）
