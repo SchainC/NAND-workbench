@@ -294,8 +294,33 @@ try {
     Add-Result 'Ctrl+6 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
     if ($usage) { $usage.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait('^7')
+    $linksSearch = Wait-ById $win 'LinksSearch'
+    Add-Result 'Ctrl+7 切换到常用网址' ($linksSearch -and -not $linksSearch.Current.IsOffscreen)
+    Invoke-ById $win 'LinksAdd'
+    $dialog = Wait-Window '新增网址'
+    Set-Text $dialog 'LinkNameInput' '分组验证'
+    Set-Text $dialog 'LinkUrlInput' 'example.com'
+    Set-Text $dialog 'LinkGroupInput' '工程测试'
+    Invoke-ById $dialog 'LinkOk'
+    $linksPath = Join-Path $state 'links.json'
+    $deadline = [datetime]::Now.AddSeconds(5)
+    while (-not [IO.File]::Exists($linksPath) -and [datetime]::Now -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Add-Result '新增网址可直接输入新分组' ($links.items.Count -eq 1 -and $links.items[0].group -eq '工程测试')
+    Invoke-ById $win 'LinksAdd'
+    $dialog = Wait-Window '新增网址'
+    (Wait-ById $dialog 'LinkGroupInput').SetFocus()
+    Set-Text $dialog 'LinkGroupInput' '工测'
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+    Add-Result '隔字搜索可选中刚保存的分组' ((Get-Text $dialog 'LinkGroupInput') -eq '工程测试')
+    Set-Text $dialog 'LinkGroupInput' '不应保存'
+    Invoke-ById $dialog 'LinkCancel'
+    $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Add-Result '取消新增不写入分组' ($links.items.Count -eq 1 -and $links.items[0].group -eq '工程测试')
+    if ($linksSearch) { $linksSearch.SetFocus() }
+    [System.Windows.Forms.SendKeys]::SendWait('^8')
     $settings = Wait-ById $win 'SettingsRootGrid'
-    Add-Result 'Ctrl+7 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
+    Add-Result 'Ctrl+8 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
     Stop-App $win
 
     # 8. NAND 单日志计算与一键转待办

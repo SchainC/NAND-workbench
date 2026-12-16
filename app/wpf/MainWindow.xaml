@@ -154,8 +154,12 @@
                              ToolTip="AI 用量 (Ctrl+6)" AutomationProperties.Name="AI 用量">
                   <TextBlock x:Name="NavTextUsage" Text="AI 用量" FontSize="12.5"/>
                 </RadioButton>
+                <RadioButton x:Name="NavLinks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Links"
+                             ToolTip="常用网址 (Ctrl+7)" AutomationProperties.Name="常用网址">
+                  <TextBlock x:Name="NavTextLinks" Text="常用网址" FontSize="12.5"/>
+                </RadioButton>
                 <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings"
-                             ToolTip="设置 (Ctrl+7)" AutomationProperties.Name="设置">
+                             ToolTip="设置 (Ctrl+8)" AutomationProperties.Name="设置">
                   <TextBlock x:Name="NavTextSettings" Text="设置" FontSize="12.5"/>
                 </RadioButton>
               </StackPanel>
@@ -229,7 +233,7 @@
             </Grid>
           </Border>
 
-          <!-- 七个页面 -->
+          <!-- 八个页面 -->
           <Grid Grid.Row="1">
 
             <!-- ==================== 总览 ==================== -->
@@ -375,6 +379,7 @@
             <Grid x:Name="PageSettings" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageDppm" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageUsage" Visibility="Collapsed" Margin="16,12,16,12"/>
+            <Grid x:Name="PageLinks" Visibility="Collapsed" Margin="16,12,16,12"/>
           </Grid>
         </Grid>
       </Grid>
