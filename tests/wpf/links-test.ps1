@@ -81,6 +81,53 @@ try {
     $rawJson = [IO.File]::ReadAllText($store.FilePath, [Text.Encoding]::UTF8)
     Assert-True ((-not $hasBom) -and $rawJson.Contains('门户首页-新版')) 'links.json 为无 BOM UTF-8 且中文可读'
 
+    $renameDir = Join-Path $run 'rename'
+    $renameStore = New-Object Workbench.Links.LinkStore($renameDir)
+    foreach ($group in @('TooLs', 'tools', '学习')) {
+        $link = New-Object Workbench.Links.LinkItem
+        $link.Name = "示例 $group"
+        $link.Url = 'https://example.com'
+        $link.Group = $group
+        $link.Note = '保存原备注'
+        [void]$renameStore.Upsert($link)
+    }
+    $before = $renameStore.Load()
+    $changed = $renameStore.RenameGroup('tools', '  TOOLS  ')
+    $after = (New-Object Workbench.Links.LinkStore($renameDir)).Load()
+    Assert-True ($changed -eq 2 -and $after[0].Group -ceq 'TOOLS' -and $after[1].Group -ceq 'TOOLS') '同时更新组内多个网址，支持大小写修正和去掉首尾空格'
+    $metadataPreserved = $after.Count -eq $before.Count
+    for ($i = 0; $i -lt $before.Count; $i++) {
+        foreach ($property in @('Id', 'Name', 'Url', 'Note', 'SortOrder', 'CreatedAt')) {
+            $metadataPreserved = $metadataPreserved -and $before[$i].$property -ceq $after[$i].$property
+        }
+    }
+    Assert-True ($metadataPreserved -and $after[2].Group -ceq '学习' -and $after[2].UpdatedAt -ceq $before[2].UpdatedAt) '保留网址内容、顺序和其他分组'
+
+    $originalJson = [IO.File]::ReadAllText($renameStore.FilePath, [Text.Encoding]::UTF8)
+    $originalBackup = [IO.File]::ReadAllText($renameStore.BackupPath, [Text.Encoding]::UTF8)
+    foreach ($case in @(
+        @{ From = 'TOOLS'; To = '  '; Detail = '空名称' },
+        @{ From = 'TOOLS'; To = ('甲' * 41); Detail = '超过 40 字符' },
+        @{ From = '学习'; To = 'tools'; Detail = '已有分组重名' },
+        @{ From = 'TOOLS'; To = '常用网址'; Detail = '默认分组作为目标' },
+        @{ From = '常用网址'; To = '默认'; Detail = '默认分组改名' }
+    )) {
+        $rejected = $false
+        try { [void]$renameStore.RenameGroup($case.From, $case.To) }
+        catch { $rejected = $_.Exception.GetBaseException() -is [ArgumentException] }
+        Assert-True $rejected ("拒绝重命名：" + $case.Detail)
+    }
+    Assert-True ($renameStore.RenameGroup('TOOLS', 'TOOLS') -eq 0 -and $renameStore.RenameGroup('不存在的组', '归档') -eq 0) '同名或找不到源分组时没有变更'
+    Assert-True ($originalJson -ceq [IO.File]::ReadAllText($renameStore.FilePath, [Text.Encoding]::UTF8) -and
+                 $originalBackup -ceq [IO.File]::ReadAllText($renameStore.BackupPath, [Text.Encoding]::UTF8)) '无效操作保留主文件和备份'
+    $longName = ('甲' * 40)
+    $changed = $renameStore.RenameGroup('TOOLS', $longName)
+    $renamed = $renameStore.BuildGroups($renameStore.Load(), $longName)
+    Assert-True ($changed -eq 2 -and $renamed.Count -eq 1 -and $renamed[0].Count -eq 2) '40 字符的新分组名称可保存和搜索'
+    [IO.File]::WriteAllText($renameStore.FilePath, '{broken', (New-Object Text.UTF8Encoding($false)))
+    $restored = $renameStore.Load()
+    Assert-True ($renameStore.RecoveredFromBackup -and $restored[0].Group -ceq 'TOOLS' -and $restored[1].Group -ceq 'TOOLS') '重命名后可从备份恢复整个旧分组'
+
     # 7. 删除并验证备份恢复保护
     $deleted = $store.Delete($savedD.Id)
     Assert-True ($deleted -and $store.Load().Count -eq 3 -and [IO.File]::Exists($store.BackupPath)) '删除生效并生成备份文件'

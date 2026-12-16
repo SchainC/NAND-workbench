@@ -6,6 +6,8 @@ namespace Workbench.Links
 {
     public sealed class LinkItem
     {
+        public const string DefaultGroup = "常用网址";
+
         public string Id { get; set; }
         public string Name { get; set; }
         public string Url { get; set; }
@@ -28,7 +30,7 @@ namespace Workbench.Links
 
         public string DisplayGroup
         {
-            get { return string.IsNullOrWhiteSpace(Group) ? "常用网址" : Group.Trim(); }
+            get { return string.IsNullOrWhiteSpace(Group) ? DefaultGroup : Group.Trim(); }
         }
 
         public string DisplayHost

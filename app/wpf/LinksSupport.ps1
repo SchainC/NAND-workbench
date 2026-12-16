@@ -189,6 +189,43 @@ function script:Move-WbLinkById([string]$Id, [int]$Delta) {
     }
 }
 
+function script:Show-WbLinkGroupRenameDialog([string]$GroupName, [System.Windows.Window]$Owner = $script:Window) {
+    $d = New-PanelWindow 'LinkRenameDialogPanel' '重命名分组' -Borderless
+    $win = $d.Window
+    $win.Owner = $Owner
+    $nameBox = $d.Root.FindName('LinkRenameInput')
+    $errorText = $d.Root.FindName('LinkRenameError')
+    $store = $script:Links.Store
+    $nameBox.Text = $GroupName
+    $win.Add_ContentRendered({
+            [void]$nameBox.Focus()
+            $nameBox.SelectAll()
+        }.GetNewClosure())
+    $d.Root.FindName('LinkRenameCancel').Add_Click({ $win.Close() }.GetNewClosure())
+    $d.Root.FindName('LinkRenameOk').Add_Click({
+            try {
+                $newName = $nameBox.Text.Trim()
+                $changed = $store.RenameGroup($GroupName, $newName)
+                if ($changed -eq 0 -and $newName -cne $GroupName) {
+                    $errorText.Text = '这个分组已不存在。请刷新网址页面后再试。'
+                    return
+                }
+                $win.Tag = $newName
+                $win.Close()
+            } catch {
+                $errorText.Text = $_.Exception.GetBaseException().Message
+            }
+        }.GetNewClosure())
+    [void]$win.ShowDialog()
+    if ($null -ne $win.Tag) {
+        Reload-WbLinksFromStore
+        if ($script:Ui.StatusText -and $win.Tag -cne $GroupName) {
+            $script:Ui.StatusText.Text = "分组已重命名为「$($win.Tag)」"
+        }
+    }
+    return $win.Tag
+}
+
 function script:Test-WbClickInsideButton($OriginalSource, $Boundary) {
     $cur = $OriginalSource
     while ($null -ne $cur -and -not [object]::ReferenceEquals($cur, $Boundary)) {
@@ -219,13 +256,15 @@ function script:New-WbLinkGroupCard($Section) {
     $header.BorderBrush = Get-Brush 'Brush.Line'
     $header.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
     $header.CornerRadius = [System.Windows.CornerRadius]::new(13, 13, 0, 0)
-    $header.Padding = [System.Windows.Thickness]::new(14, 9, 12, 9)
+    $header.Padding = [System.Windows.Thickness]::new(14, 6, 8, 6)
 
     $hdGrid = New-Object System.Windows.Controls.Grid
     $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
     $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
     $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
-    [void]$hdGrid.ColumnDefinitions.Add($c0); [void]$hdGrid.ColumnDefinitions.Add($c1); [void]$hdGrid.ColumnDefinitions.Add($c2)
+    $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = [System.Windows.GridLength]::Auto
+    [void]$hdGrid.ColumnDefinitions.Add($c0); [void]$hdGrid.ColumnDefinitions.Add($c1)
+    [void]$hdGrid.ColumnDefinitions.Add($c2); [void]$hdGrid.ColumnDefinitions.Add($c3)
 
     $dot = New-Object System.Windows.Controls.Border
     $dot.Width = 6; $dot.Height = 6; $dot.CornerRadius = [System.Windows.CornerRadius]::new(3)
@@ -257,6 +296,21 @@ function script:New-WbLinkGroupCard($Section) {
     [System.Windows.Controls.Grid]::SetColumn($cntPill, 2)
 
     [void]$hdGrid.Children.Add($dot); [void]$hdGrid.Children.Add($hdTitle); [void]$hdGrid.Children.Add($cntPill)
+    if ($Section.GroupName -ne [Workbench.Links.LinkItem]::DefaultGroup) {
+        $rename = New-Object System.Windows.Controls.Button
+        $rename.Content = '改名'
+        $rename.Style = $script:Links.Root.FindResource('Button.Ghost')
+        $rename.MinWidth = 0
+        $rename.Height = 24
+        $rename.Padding = [System.Windows.Thickness]::new(7, 0, 7, 0)
+        $rename.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
+        $rename.ToolTip = '重命名分组'
+        $rename.Tag = [string]$Section.GroupName
+        [System.Windows.Automation.AutomationProperties]::SetName($rename, "重命名分组：$($rename.Tag)")
+        [System.Windows.Controls.Grid]::SetColumn($rename, 3)
+        $rename.Add_Click({ param($s, $e) [void](Show-WbLinkGroupRenameDialog $s.Tag) })
+        [void]$hdGrid.Children.Add($rename)
+    }
     $header.Child = $hdGrid
     [void]$outer.Children.Add($header)
 
@@ -543,7 +597,14 @@ function script:Get-WbLinkGroupMatches([string[]]$Names, [string]$Query) {
     $loose
 }
 
-function script:Initialize-WbLinkGroupPicker($Dialog, [string[]]$Names) {
+function script:Get-WbLinkGroupNames {
+    $names = $script:Links.Store.GetGroupNames($script:Links.Items)
+    $default = [Workbench.Links.LinkItem]::DefaultGroup
+    if ($names -notcontains $default) { $default }
+    $names
+}
+
+function script:Initialize-WbLinkGroupPicker($Dialog) {
     $root = $Dialog.Root
     $picker = $root.FindName('LinkGroupPicker')
     $box = $root.FindName('LinkGroupInput')
@@ -552,13 +613,23 @@ function script:Initialize-WbLinkGroupPicker($Dialog, [string[]]$Names) {
     $list = $root.FindName('LinkGroupSuggestions')
     $placeholder = $root.FindName('LinkGroupPlaceholder')
     $hint = $root.FindName('LinkGroupHint')
+    $rename = $root.FindName('LinkRenameGroup')
     $popup.PlacementTarget = $picker
     $findGroups = ${function:Get-WbLinkGroupMatches}
+    $getNames = ${function:Get-WbLinkGroupNames}
+    $renameGroup = ${function:Show-WbLinkGroupRenameDialog}
+    $groups = @{ Names = [string[]]@(& $getNames) }
+    $default = [Workbench.Links.LinkItem]::DefaultGroup
+    $owner = $Dialog.Window
 
     # 候选列表只负责建议，不自动补全或替换正在输入的名称。
     $refresh = {
         param([bool]$ShowAll)
         $query = $box.Text.Trim()
+        $Names = $groups.Names
+        $canRename = $query -ne $default -and $Names -contains $query
+        $rename.Visibility = if ($canRename) { 'Visible' } else { 'Collapsed' }
+        $hint.Visibility = if ($canRename) { 'Collapsed' } else { 'Visible' }
         $placeholder.Visibility = if ($box.Text.Length) { 'Collapsed' } else { 'Visible' }
         $hint.Text = if (-not $query) { '留空归入「常用网址」' }
                      elseif ($Names -contains $query) { '使用已有分组' }
@@ -581,11 +652,22 @@ function script:Initialize-WbLinkGroupPicker($Dialog, [string[]]$Names) {
 
     & $refresh $false
     $box.Add_TextChanged({ & $refresh $false }.GetNewClosure())
-    $box.Add_GotKeyboardFocus({ & $refresh ($Names -contains $box.Text.Trim()) }.GetNewClosure())
+    $box.Add_GotKeyboardFocus({ & $refresh ($groups.Names -contains $box.Text.Trim()) }.GetNewClosure())
     $toggle.Add_Click({
-            if ($popup.IsOpen -and $list.Items.Count -eq $Names.Count) { $popup.IsOpen = $false; return }
+            if ($popup.IsOpen -and $list.Items.Count -eq $groups.Names.Count) { $popup.IsOpen = $false; return }
             [void]$box.Focus()
             & $refresh $true
+        }.GetNewClosure())
+    $rename.Add_Click({
+            $popup.IsOpen = $false
+            $oldName = @($groups.Names -eq $box.Text.Trim())[0]
+            if (-not $oldName) { return }
+            $newName = & $renameGroup $oldName $owner
+            if ($null -ne $newName) {
+                $groups.Names = [string[]]@(& $getNames)
+                & $choose $newName
+                & $refresh $false
+            }
         }.GetNewClosure())
     $list.Add_PreviewMouseLeftButtonDown({
             param($s, $e)
@@ -598,7 +680,7 @@ function script:Initialize-WbLinkGroupPicker($Dialog, [string[]]$Names) {
     $box.Add_PreviewKeyDown({
             param($s, $e)
             if ($e.Key -in @('Down', 'Up')) {
-                if (-not $popup.IsOpen) { & $refresh ($Names -contains $box.Text.Trim()) }
+                if (-not $popup.IsOpen) { & $refresh ($groups.Names -contains $box.Text.Trim()) }
                 if (-not $popup.IsOpen) { return }
                 $count = $list.Items.Count
                 $index = $list.SelectedIndex
@@ -639,15 +721,14 @@ function script:New-WbLinkDialog($ExistingItem = $null) {
 
     $heading.Text = $win.Title
     $heading.Add_MouseLeftButtonDown({ $win.DragMove() }.GetNewClosure())
-    $groupNames = @($script:Links.Store.GetGroupNames($script:Links.Items))
-    if ($groupNames -notcontains '常用网址') { $groupNames = @('常用网址') + $groupNames }
+    $getGroupNames = ${function:Get-WbLinkGroupNames}
     if (-not $isNew) {
         $nameBox.Text = [string]$ExistingItem.Name
         $urlBox.Text = [string]$ExistingItem.Url
         $groupBox.Text = [string]$ExistingItem.DisplayGroup
         $noteBox.Text = [string]$ExistingItem.Note
     }
-    Initialize-WbLinkGroupPicker $d $groupNames
+    Initialize-WbLinkGroupPicker $d
 
     $localStore = $script:Links.Store
     $existingId = $(if ($isNew) { '' } else { [string]$ExistingItem.Id })
@@ -658,7 +739,7 @@ function script:New-WbLinkDialog($ExistingItem = $null) {
                 $candidate.Name = $nameBox.Text
                 $candidate.Url = $urlBox.Text
                 $candidate.Group = $groupBox.Text.Trim()
-                foreach ($g in $groupNames) {
+                foreach ($g in (& $getGroupNames)) {
                     if ([string]::Equals($g, $candidate.Group, [StringComparison]::OrdinalIgnoreCase)) {
                         $candidate.Group = $g
                         break

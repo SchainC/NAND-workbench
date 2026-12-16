@@ -313,10 +313,40 @@ try {
     Set-Text $dialog 'LinkGroupInput' '工测'
     [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
     Add-Result '隔字搜索可选中刚保存的分组' ((Get-Text $dialog 'LinkGroupInput') -eq '工程测试')
+    Set-Text $dialog 'LinkNameInput' '尚未保存的网址草稿'
+    Invoke-ById $dialog 'LinkRenameGroup'
+    $renameDialog = Wait-Window '重命名分组'
+    Add-Result '网址弹窗可改现有分组名' ((Get-Text $renameDialog 'LinkRenameInput') -eq '工程测试')
+    Set-Text $renameDialog 'LinkRenameInput' '常用网址'
+    Invoke-ById $renameDialog 'LinkRenameOk'
+    $renameError = Wait-TextNot $renameDialog 'LinkRenameError' ''
+    Add-Result '改名弹窗提示保留名称' ($renameError -and $renameError.Current.Name -match '默认分组名称')
+    Set-Text $renameDialog 'LinkRenameInput' '  研发项目  '
+    Invoke-ById $renameDialog 'LinkRenameOk'
+    Start-Sleep -Milliseconds 300
+    Add-Result '保存改名后回填新名称并保留网址草稿' ((Get-Text $dialog 'LinkGroupInput') -ceq '研发项目' -and
+        (Get-Text $dialog 'LinkNameInput') -ceq '尚未保存的网址草稿')
+    $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Add-Result '改名立即更新已保存的网址' ($links.items.Count -eq 1 -and $links.items[0].group -ceq '研发项目')
     Set-Text $dialog 'LinkGroupInput' '不应保存'
     Invoke-ById $dialog 'LinkCancel'
     $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    Add-Result '取消新增不写入分组' ($links.items.Count -eq 1 -and $links.items[0].group -eq '工程测试')
+    Add-Result '取消新增不写入分组' ($links.items.Count -eq 1 -and $links.items[0].group -ceq '研发项目')
+    $cardRenameName = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '重命名分组：研发项目')
+    $deadline = [datetime]::Now.AddSeconds(5)
+    do {
+        $cardRename = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cardRenameName)
+        if ($cardRename -and $cardRename.Current.IsEnabled) { break }
+        Start-Sleep -Milliseconds 100
+    } while ([datetime]::Now -lt $deadline)
+    if (-not $cardRename) { throw '分组卡片没有显示改名按钮或没有刷新名称' }
+    $cardRename.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $renameDialog = Wait-Window '重命名分组'
+    Set-Text $renameDialog 'LinkRenameInput' '取消改名'
+    Invoke-ById $renameDialog 'LinkRenameCancel'
+    $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Add-Result '分组卡片可打开改名弹窗，取消时不写入' ($links.items[0].group -ceq '研发项目')
     if ($linksSearch) { $linksSearch.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait('^8')
     $settings = Wait-ById $win 'SettingsRootGrid'

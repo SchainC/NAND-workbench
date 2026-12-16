@@ -198,9 +198,13 @@
       <TextBox x:Name="LinkNameInput" Style="{StaticResource TextBox.Base}" MaxLength="80" AutomationProperties.Name="网址显示名称"/>
       <TextBlock Text="网址链接 *" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
       <TextBox x:Name="LinkUrlInput" Style="{StaticResource TextBox.Base}" ToolTip="支持 https:// 或 http://；直接输入域名时默认补全 https://" AutomationProperties.Name="网址链接"/>
-      <Grid Margin="0,10,0,4">
-        <TextBlock Text="分组（可选）" Style="{StaticResource Text.Caption}"/>
-        <TextBlock x:Name="LinkGroupHint" Text="留空归入「常用网址」" Style="{StaticResource Text.Caption}" HorizontalAlignment="Right"/>
+      <Grid Margin="0,7,0,4" MinHeight="22">
+        <TextBlock Text="分组（可选）" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="LinkGroupHint" Text="留空归入「常用网址」" Style="{StaticResource Text.Caption}"
+                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        <Button x:Name="LinkRenameGroup" Content="重命名分组" Style="{StaticResource Button.Ghost}"
+                Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Right" Height="22" Padding="6,0"
+                Visibility="Collapsed"/>
       </Grid>
       <Grid x:Name="LinkGroupPicker">
         <TextBox x:Name="LinkGroupInput" Style="{StaticResource TextBox.Base}" Padding="7,4,34,4" MaxLength="40"
@@ -256,6 +260,21 @@
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
         <Button x:Name="LinkCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,8,0" IsCancel="True"/>
         <Button x:Name="LinkOk" Content="保存" Style="{StaticResource Button.Primary}" MinWidth="84" IsDefault="True"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+
+  <Border x:Name="LinkRenameDialogPanel" Style="{StaticResource Dialog.Floating}" Width="400">
+    <StackPanel>
+      <TextBlock Text="重命名分组" Style="{StaticResource Text.H2}" Margin="0,0,0,8"/>
+      <TextBlock Text="保存后，该分组里的所有网址都会显示在新名称下。"
+                 Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+      <TextBlock Text="分组名称" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+      <TextBox x:Name="LinkRenameInput" Style="{StaticResource TextBox.Base}" MaxLength="40" AutomationProperties.Name="分组名称"/>
+      <TextBlock x:Name="LinkRenameError" Style="{StaticResource Text.Error}" Margin="0,6,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <Button x:Name="LinkRenameCancel" Content="取消" Style="{StaticResource Button.Base}" Margin="0,0,8,0" IsCancel="True"/>
+        <Button x:Name="LinkRenameOk" Content="保存" Style="{StaticResource Button.Primary}" MinWidth="76" IsDefault="True"/>
       </StackPanel>
     </StackPanel>
   </Border>

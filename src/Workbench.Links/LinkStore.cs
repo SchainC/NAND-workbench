@@ -294,6 +294,57 @@ namespace Workbench.Links
             return true;
         }
 
+        public int RenameGroup(string oldGroup, string newGroup)
+        {
+            string source = (oldGroup ?? string.Empty).Trim();
+            string target = (newGroup ?? string.Empty).Trim();
+            const StringComparison groupComparison = StringComparison.OrdinalIgnoreCase;
+            if (source.Length == 0 || string.Equals(source, LinkItem.DefaultGroup, groupComparison))
+            {
+                throw new ArgumentException("默认分组「常用网址」不能重命名。");
+            }
+
+            if (target.Length == 0 || target.Length > 40)
+            {
+                throw new ArgumentException("请输入 1 到 40 个字符的分组名称。");
+            }
+
+            if (string.Equals(target, LinkItem.DefaultGroup, groupComparison))
+            {
+                throw new ArgumentException("「常用网址」是默认分组名称，请换一个名称。");
+            }
+
+            List<LinkItem> items = Load();
+            if (RecoveryRequired)
+            {
+                throw new InvalidOperationException("网址数据文件和备份均无法读取，为避免覆盖原数据已暂停保存。");
+            }
+
+            List<LinkItem> changed = items.Where(item =>
+                string.Equals(item.DisplayGroup, source, groupComparison) &&
+                !string.Equals(item.Group, target, StringComparison.Ordinal)).ToList();
+            if (changed.Count == 0)
+            {
+                return 0;
+            }
+
+            if (!string.Equals(source, target, groupComparison) &&
+                items.Any(item => string.Equals(item.DisplayGroup, target, groupComparison)))
+            {
+                throw new ArgumentException("已有同名分组，请换一个名称。");
+            }
+
+            string nowIso = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture);
+            foreach (LinkItem item in changed)
+            {
+                item.Group = target;
+                item.UpdatedAt = nowIso;
+            }
+
+            Save(items);
+            return changed.Count;
+        }
+
         public bool MoveInGroup(string id, int delta)
         {
             if (string.IsNullOrWhiteSpace(id) || delta == 0)
