@@ -77,7 +77,8 @@ function Read-WbTraeExport {
     $today = [datetimeoffset]::UtcNow.ToOffset([timespan]::FromHours(8)).Date
     $rows = foreach ($offset in 0,6,7,29) {
         $time = [datetimeoffset]::new($today.AddDays(-$offset),[timespan]::FromHours(8))
-        @{TimestampUtc=$time.UtcDateTime.ToString('o'); Model='test'; Source='基础用量'; TotalTokens=100; InputTokens=90; OutputTokens=10; CacheReadTokens=80; CacheWriteTokens=$null; RequestCount=3}
+        @{TimestampUtc=$time.UtcDateTime.ToString('o'); Model='test'; Source='基础用量'; TotalTokens=100; InputTokens=90; OutputTokens=10; CacheReadTokens=80; CacheWriteTokens=$null; RequestCount=3
+          OriginalTokens='201'; OriginalInput='180'; OriginalOutput='21'; OriginalRead='160'; OriginalWrite=$null}
     }
     $rows += @{TimestampUtc=$rows[0].TimestampUtc; Model='CUE'; Source='CUE 补全'; TotalTokens=30}
     return @{ rows=$rows; periods=@(@{周期='test'; 超额会话金额消耗='0'; 超额会话Token消耗='0'}); limits=@(); exportedUtc=[datetimeoffset]::UtcNow.ToString('o') }
@@ -99,24 +100,51 @@ if ($refreshed.capturedUtc -le $details.capturedUtc -or $refreshed.capturedUtc -
 . (Join-Path $repo 'app/UsageTraeStore.ps1')
 $auto = Invoke-WbTraeBrowserSync -DbPath $dbPath -Automatic
 if ($auto.Downloaded -or $script:exports -ne 2 -or $auto.RowCount -ne 5) { throw '相同数据的后台刷新重复导出。' }
-foreach ($case in @(@('today',130,3,80),@('7d',230,6,160),@('30d',430,12,320))) {
+foreach ($case in @(@('today',231,3,160),@('7d',432,6,320),@('30d',834,12,640))) {
     $view = Get-WbTraeView $dbPath @{Range=$case[0]; Page=1; PageSize=2}
     $tokens = ($view.Series | ForEach-Object { $_.TotalTokens } | Measure-Object -Sum).Sum
+    if ($view.Summary.BillableTokens -ne ($case[1] / 2) -or ($view.Series | ForEach-Object { $_.BillableTokens } | Measure-Object -Sum).Sum -ne ($case[1] / 2)) { throw '计费估算应为实际 Token 的一半。' }
     if ($view.Summary.TotalTokens -ne $case[1] -or $tokens -ne $case[1] -or $view.Summary.RequestCount -ne $case[2] -or
         $view.Summary.CacheReadTokens -ne $case[3] -or $null -ne $view.Summary.CacheWriteTokens -or $view.Rows.Count -ne 2) { throw ('TRAE 统计或缓存口径错误 ' + $case[0]) }
 }
+$qa = Get-WbTraeView $dbPath @{Range='30d'; Model='test'; Page=1; PageSize=5}
+if ($qa.Rows[0].TotalTokens -ne 201 -or $qa.Rows[0].BillableTokens -ne 100.5 -or $qa.Rows[0].OfficialTokens -ne 100 -or
+    $qa.Models[0].BillableTokens -ne 402 -or $qa.Summary.InputTokens -ne 720 -or $qa.Summary.OutputTokens -ne 84 -or
+    $details.rows[0].TotalTokens -ne 100 -or $details.rows[0].OriginalTokens -ne 201) { throw '原始快照、折前统计和计费用量必须分开。' }
+$zeroRow = ConvertTo-WbTraeUsageRow @{OriginalTokens='0';TotalTokens=5;InputTokens=5}
+if ($zeroRow.TotalTokens -ne 0 -or $zeroRow.BillableTokens -ne 0 -or $null -ne $zeroRow.InputTokens) { throw '折前为零或缺少细分项时不能混用折后字段。' }
 $detail = Get-WbTraeView $dbPath @{Range='30d'; Model='CUE'; Search='补全'; Page=2; PageSize=5}
-if ($detail.Summary.TotalTokens -ne 30 -or $null -ne $detail.Summary.RequestCount -or $detail.TotalRows -ne 1 -or $detail.Page -ne 1) { throw '补全明细、未知调用次数或筛选错误。' }
+if ($detail.Summary.TotalTokens -ne 30 -or $detail.Summary.BillableTokens -ne 15 -or $null -ne $detail.Summary.RequestCount -or $detail.TotalRows -ne 1 -or $detail.Page -ne 1) { throw '补全明细、未知调用次数或筛选错误。' }
 $heat = Get-WbTraeView $dbPath @{Range='heatmap';Page=1;PageSize=50}
-if (@($heat.Series | Where-Object { -not $_.OutsideRange }).Count -ne 30 -or $null -ne $heat.Series[0].TotalTokens) { throw '导出范围外日期应标记为未知。' }
+if (@($heat.Series | Where-Object { -not $_.OutsideRange }).Count -ne 30 -or $null -ne $heat.Series[0].TotalTokens -or $null -ne $heat.Series[0].BillableTokens) { throw '导出范围外日期应标记为未知。' }
 $script:loginNeeded = $true
 $script:interactiveLaunches = 0
 $before = (Get-WbTraeReport $dbPath).capturedUtc
 $rejected = $false
 try { [void](Invoke-WbTraeBrowserSync $dbPath -Automatic) } catch { $rejected = $_.Exception.Message -match '重新登录' }
 if (-not $rejected -or $script:interactiveLaunches -or (Get-WbTraeReport $dbPath).capturedUtc -ne $before) { throw '登录失效时后台检查不应弹窗或覆盖快照。' }
-[void](Invoke-WbTraeBrowserSync $dbPath)
+$progress = [hashtable]::Synchronized(@{Step='Check'; Cancel=$false})
+$prompt = Invoke-WbTraeBrowserSync $dbPath -Progress $progress
+if (-not $prompt.NeedsLogin -or $script:interactiveLaunches -or $script:exports -ne 2 -or -not $script:browserClosed) {
+    throw 'WPF 需要先显示说明，不能直接弹出浏览器或覆盖数据。'
+}
+$connected = Invoke-WbTraeBrowserSync $dbPath -Progress $progress -Interactive
+if ($progress.Step -ne 'Save' -or $connected.TotalTokens -ne 834 -or $connected.BillableTokens -ne 417 -or $connected.Calls -ne 12 -or $connected.RowCount -ne 5) {
+    throw '显式登录后未返回近 30 天的真实汇总。'
+}
 if ($script:interactiveLaunches -ne 1 -or $script:exports -ne 3) { throw '手动同步应允许用户登录后继续下载。' }
+
+$before = (Get-WbTraeReport $dbPath).capturedUtc
+function Invoke-WbTraePageAction {
+    param($Page, $Action)
+    $progress.Cancel = $true
+    return @{ first='cancel-test'; overage='0' }
+}
+$rejected = $false
+try { [void](Invoke-WbTraeBrowserSync $dbPath -Progress $progress) } catch { $rejected = $_.Exception.Message -match '已取消同步' }
+if (-not $rejected -or (Get-WbTraeReport $dbPath).capturedUtc -ne $before -or $script:exports -ne 3 -or -not $script:browserClosed) {
+    throw '取消后必须关闭窗口且不可覆盖原有快照。'
+}
 
 . (Join-Path $repo 'app/wpf/UsageSupport.ps1')
 . (Join-Path $repo 'app/wpf/TraeSync.ps1')

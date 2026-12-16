@@ -126,6 +126,31 @@ function Save-WbTraeReport($DbPath, $Report, $Quota) {
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
+# Keep the workbook and snapshots untouched. Use pre-discount counts throughout
+# the view. CUE and older exports may have only a single set of token columns.
+function Get-WbTraeActualTokens($Record) {
+    if ($null -ne $Record.OriginalTokens -and [string]$Record.OriginalTokens -ne '') { return [long]$Record.OriginalTokens }
+    if ($null -ne $Record.TotalTokens) { return [long]$Record.TotalTokens }
+}
+
+function Get-WbTraeBillableTokens($ActualTokens) {
+    if ($null -ne $ActualTokens) { return [decimal]$ActualTokens / 2 }
+}
+
+function ConvertTo-WbTraeUsageRow($Record) {
+    $actual = Get-WbTraeActualTokens $Record
+    $original = $null -ne $Record.OriginalTokens -and [string]$Record.OriginalTokens -ne ''
+    return @{
+        TimestampUtc=$Record.TimestampUtc; Id=$Record.Id; Model=$Record.Model; Client=$Record.Client
+        Source=$Record.Source; RequestCount=$Record.RequestCount; Records=1
+        TotalTokens=$actual; BillableTokens=(Get-WbTraeBillableTokens $actual); OfficialTokens=$Record.TotalTokens
+        InputTokens=if ($original) { $Record.OriginalInput } else { $Record.InputTokens }
+        OutputTokens=if ($original) { $Record.OriginalOutput } else { $Record.OutputTokens }
+        CacheReadTokens=if ($original) { $Record.OriginalRead } else { $Record.CacheReadTokens }
+        CacheWriteTokens=if ($original) { $Record.OriginalWrite } else { $Record.CacheWriteTokens }
+    }
+}
+
 function Get-WbTraeView($DbPath, $Query, [datetimeoffset]$Now = [datetimeoffset]::Now) {
     $report = Get-WbTraeReport $DbPath
     $zone = [timespan]::FromHours(8)
@@ -147,17 +172,18 @@ function Get-WbTraeView($DbPath, $Query, [datetimeoffset]$Now = [datetimeoffset]
         $zero = if ($known) { 0L }
         @{Label=$label; TotalTokens=$zero; RequestCount=$zero; Records=$zero; CostUsd=$null; CacheHitRate=$null; OutsideRange=(-not $known)}
     }
-    $fields = 'TotalTokens','InputTokens','OutputTokens','CacheReadTokens','CacheWriteTokens','RequestCount','OriginalTokens','OriginalInput','OriginalOutput','OriginalRead','OriginalWrite'
+    $fields = 'TotalTokens','InputTokens','OutputTokens','CacheReadTokens','CacheWriteTokens','RequestCount','OfficialTokens'
     $summary = @{Records=0; CostUsd=$null; CacheHitRate=$null}
     $models = @{}
     $options = @{}
     $filtered = New-Object 'System.Collections.Generic.List[object]'
     $selection = $Query.Range -eq 'heatmap' -and $Query.SelectionStart -and $Query.SelectionEnd
-    foreach ($row in $report.rows) {
-        $ts = ([datetimeoffset]::Parse($row.TimestampUtc)).ToOffset($zone)
+    foreach ($record in $report.rows) {
+        $ts = ([datetimeoffset]::Parse($record.TimestampUtc)).ToOffset($zone)
         if ($ts.Date -lt $start -or $ts -gt $Now) { continue }
-        $options[$row.Model] = $true
-        if ($Query.Model -and $row.Model -ne $Query.Model) { continue }
+        $options[$record.Model] = $true
+        if ($Query.Model -and $record.Model -ne $Query.Model) { continue }
+        $row = ConvertTo-WbTraeUsageRow $record
         $idx = if ($hourly) { $ts.Hour } else { [int]($ts.Date - $start).TotalDays }
         $bucket = $series[$idx]
         $bucket.TotalTokens += [long]$row.TotalTokens
@@ -180,6 +206,10 @@ function Get-WbTraeView($DbPath, $Query, [datetimeoffset]$Now = [datetimeoffset]
     if ($report -and -not $summary.Records -and $lastDay -eq $today -and (-not $selection -or $Query.SelectionStart -ge $lastDay.AddDays(-29))) {
         $summary.TotalTokens = 0L
         $summary.RequestCount = 0L
+    }
+    # Divide only after aggregation, retaining odd totals exactly (e.g. 101 -> 50.5).
+    foreach ($target in @($summary) + @($models.Values) + @($series)) {
+        $target.BillableTokens = Get-WbTraeBillableTokens $target.TotalTokens
     }
     $size = [math]::Max(1,[int]$Query.PageSize)
     $page = [math]::Max(1,[math]::Min([int]$Query.Page,[int][math]::Ceiling($filtered.Count/$size)))

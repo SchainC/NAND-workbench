@@ -99,6 +99,44 @@ function Invoke-UsageSort($Grid, $Column) {
     if ($handler) { [void]$handler.DynamicInvoke($Grid, $sortingArgs) }
 }
 
+function Get-UsageDetailPairs($FieldsPanel) {
+    $pairs = @{}
+    foreach ($section in $FieldsPanel.Children) {
+        $card = $section.Children[1]
+        $list = $card.Child
+        foreach ($rowBorder in $list.Children) {
+            $g = $rowBorder.Child
+            if ($g.Children.Count -ge 2) {
+                $pairs[[string]$g.Children[0].Text] = [string]$g.Children[1].Text
+            }
+        }
+    }
+    return $pairs
+}
+
+function Assert-UsageColumnStyles($Grid, [bool]$ExpectStarModel) {
+    foreach ($col in $Grid.Columns) {
+        $style = $col.ElementStyle
+        Assert-Usage ($null -ne $style) ("列 $($col.SortMemberPath) 缺少 ElementStyle")
+        $trimSetter = @($style.Setters | Where-Object { $_.Property -eq [System.Windows.Controls.TextBlock]::TextTrimmingProperty })[0]
+        $marginSetter = @($style.Setters | Where-Object { $_.Property -eq [System.Windows.Controls.TextBlock]::MarginProperty })[0]
+        $tipSetter = @($style.Setters | Where-Object { $_.Property -eq [System.Windows.Controls.TextBlock]::ToolTipProperty })[0]
+        Assert-Usage ($trimSetter -and $trimSetter.Value -eq [System.Windows.TextTrimming]::CharacterEllipsis) ("列 $($col.SortMemberPath) 未设置 CharacterEllipsis")
+        Assert-Usage ($marginSetter -and $marginSetter.Value.Left -eq 8) ("列 $($col.SortMemberPath) 左内边距未对齐 8px")
+        Assert-Usage ($tipSetter -and $tipSetter.Value -is [System.Windows.Data.Binding]) ("列 $($col.SortMemberPath) 缺少 ToolTip 绑定")
+        if ([string]$col.SortMemberPath -eq 'TimeText') {
+            Assert-Usage ($tipSetter.Value.Path.Path -eq 'TimeFull') 'TimeText 列 ToolTip 未绑定到 TimeFull'
+        }
+        if ([string]$col.SortMemberPath -eq 'Model') {
+            Assert-Usage ($col.MinWidth -ge 220) ("Model 列 MinWidth 过小: $($col.MinWidth)")
+            if ($ExpectStarModel) { Assert-Usage ($col.Width.IsStar) 'Model 列应使用 * 自适应宽度' }
+        }
+        if (-not $col.Width.IsStar) {
+            Assert-Usage ($col.MinWidth -ge $col.Width.Value) ("固定列 $($col.SortMemberPath) MinWidth 小于宽度: $($col.MinWidth) < $($col.Width.Value)")
+        }
+    }
+}
+
 $run = Join-Path ([IO.Path]::GetTempPath()) ('wb-usage-view-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($run)
 $script:queryCalls = New-Object System.Collections.ArrayList
@@ -118,6 +156,7 @@ try {
     Set-UsageTheme $window 'Light'
     $window.UpdateLayout()
 
+    $initErrorCountBefore = $Error.Count
     $view = & $script:presentationModule {
         param($Root, $OnQuery, $OnSync, $OnSettings, $OnOpenOfficial, $OnCalibrate)
         Initialize-WbUsagePresentation -Root $Root -OnQuery $OnQuery -OnSync $OnSync -OnSettings $OnSettings -OnOpenOfficial $OnOpenOfficial -OnCalibrate $OnCalibrate
@@ -135,6 +174,7 @@ try {
         { $script:callbackCounts.Settings++ } `
         { $script:callbackCounts.Official++ } `
         { $script:callbackCounts.Calibrate++ }
+    Assert-Usage ($Error.Count -eq $initErrorCountBefore) ("初始化呈现视图产生错误: $($Error[0].Exception.Message)")
     $script:activeUsageView = $view
     $moduleQuery = & $script:presentationModule.ExportedCommands['Get-WbUsagePresentationQuery']
     Assert-Usage ($moduleQuery.Range -eq 'today' -and $moduleQuery.App -eq 'all') '私有模块 Dispatcher 回调缺省查询未绑定已初始化视图'
@@ -281,9 +321,19 @@ try {
     Invoke-UsageDispatcher $window { $root.FindName('UsageTabRows').IsChecked = $true }
     $view.Model = $null; $view.Search = ''
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
+    Assert-UsageColumnStyles $root.FindName('UsageGrid') $true
+    Assert-Usage ([string]$root.FindName('UsageDrill').ToolTip -eq [string]$root.FindName('UsageDrill').Text) 'UsageDrill 缺少 ToolTip 绑定'
+    $capsule = $root.FindName('UsageSync').Parent.Parent
+    $headerGrid = $capsule.Parent
+    Assert-Usage ($headerGrid.ActualHeight -ge 34 -and $capsule.ActualHeight -ge 30 -and $headerGrid.ActualHeight -ge $capsule.ActualHeight) ("页头胶囊高度被裁切: header=$($headerGrid.ActualHeight) capsule=$($capsule.ActualHeight)")
+    $bodyScroll = $root.FindName('UsageBody')
+    $vScroll = $bodyScroll.Template.FindName('PART_VerticalScrollBar', $bodyScroll)
+    Assert-Usage ($null -ne $bodyScroll.Template -and $null -ne $vScroll -and $vScroll.Width -eq 8) 'UsageBody 未应用细滚动条模板'
     Invoke-UsageDispatcher $window { $root.FindName('UsageGrid').SelectedIndex = 0 }
     Assert-Usage ($root.FindName('UsageDetailOverlay').Visibility -eq [System.Windows.Visibility]::Visible) '单击请求明细未打开详情抽屉'
     Assert-Usage ($root.FindName('UsageDetailTitle').Text -eq '请求详情' -and $root.FindName('UsageDetailFields').Children.Count -ge 4) '请求详情抽屉分组不完整'
+    $detailPairs = Get-UsageDetailPairs $root.FindName('UsageDetailFields')
+    Assert-Usage ($detailPairs['新增输入'] -eq '500' -and $detailPairs['输出'] -eq '200' -and $detailPairs['缓存写入'] -eq '100' -and $detailPairs['缓存命中'] -eq '100') ("请求详情抽屉 Token 数值丢失: $($detailPairs | ConvertTo-Json -Compress)")
     Invoke-UsageClick $root.FindName('UsageDetailClose')
     Assert-Usage ($root.FindName('UsageDetailOverlay').Visibility -eq [System.Windows.Visibility]::Collapsed) '详情抽屉关闭失败'
 
@@ -366,25 +416,66 @@ try {
 
     $view.App = 'trae'
     Set-WbUsagePresentationData -View $view -Data $data -Quota $quota -StatusText 'TRAE'
-    Assert-Usage ($root.FindName('UsageEmpty').Visibility -eq [System.Windows.Visibility]::Visible -and $root.FindName('UsageEmptyTitle').Text -eq '还没有 TRAE 用量数据') 'TRAE 未同步时应显示空状态'
+    Assert-Usage ($root.FindName('UsageEmpty').Visibility -eq [System.Windows.Visibility]::Visible -and $root.FindName('UsageEmptyTitle').Text -eq '连接 TRAE 企业版' -and $root.FindName('UsageEmptySync').Content -eq '连接 TRAE 账号' -and $root.FindName('UsageSyncLabel').Text -eq '连接 TRAE') 'TRAE 未同步时应显示空状态'
     Assert-Usage ($root.FindName('UsageCost').Text -eq '—' -and $root.FindName('UsageRequests').Text -eq '—' -and $root.FindName('UsageTokens').Text -eq '—' -and $root.FindName('UsageCacheRate').Text -eq '—') 'TRAE 未知 KPI 不应显示 Claude 数据或假 0'
-    Assert-Usage ($root.FindName('UsageDrill').Text -match '点击同步获取 TRAE 用量明细') 'TRAE 显示说明没有区分应用'
-    $traeRow = [pscustomobject]@{ TimestampUtc = '2026-12-10T10:00:00Z'; Model = 'model-test'; RequestCount = 4; CacheReadTokens = 70; CacheWriteTokens = $null; InputTokens = 90; OutputTokens = 10; TotalTokens = 100; OriginalTokens = 200; Records = 1 }
+    Assert-Usage ($root.FindName('UsageDrill').Text -match '连接 TRAE 获取用量明细') 'TRAE 显示说明没有区分应用'
+    $traeRow = [pscustomobject]@{ TimestampUtc = '2026-12-10T10:00:00Z'; Model = 'model-test'; RequestCount = 4; CacheReadTokens = 70; CacheWriteTokens = $null; InputTokens = 90; OutputTokens = 10; TotalTokens = 201; OfficialTokens = 100; BillableTokens = 100.5; Records = 1 }
     $traeData = @{
         IsTrae = $true; ExportedUtc = '2026-12-10T10:01:00Z'; Summary = $traeRow
-        Series = @(@{ Label = '2026-12-10'; TotalTokens = 100; RequestCount = 4; Records = 1; CacheReadTokens = 70; CacheHitRate = $null })
+        Series = @(@{ Label = '2026-12-10'; TotalTokens = 201; BillableTokens = 100.5; RequestCount = 4; Records = 1; CacheReadTokens = 70; CacheHitRate = $null })
         Models = @($traeRow); Rows = @($traeRow); ModelOptions = @('model-test'); TotalRows = 1; Page = 1; PageSize = 20
         CueTokens = 10; Periods = @([pscustomobject]@{ '周期' = 'fixture'; '超额会话金额消耗' = '0' })
     }
+    $view.Range = 'today'
     Set-WbUsagePresentationData -View $view -Data $traeData -Quota $quota -StatusText 'TRAE'
     Assert-Usage ($root.FindName('UsageEmpty').Visibility -eq [System.Windows.Visibility]::Collapsed -and $root.FindName('UsageOverviewCard').Visibility -eq [System.Windows.Visibility]::Visible) 'TRAE 已知数据时不应显示空状态'
+    Assert-Usage ($root.FindName('UsageChartTitle').Text -eq '实际 Token · 按天') ("TRAE today 范围趋势图标题应为按天，实际: $($root.FindName('UsageChartTitle').Text)")
+    Assert-UsageColumnStyles $root.FindName('UsageGrid') $true
     $rendered = $root.FindName('UsageGrid').Items[0]
-    Assert-Usage ($root.FindName('UsageCost').Text -eq '1' -and $root.FindName('UsageRequests').Text -eq '4' -and $root.FindName('UsageCacheRate').Text -eq '70' -and $root.FindName('UsageTokens').Text -eq '100') 'TRAE 汇总重复计算缓存或混淆记录与调用'
-    Assert-Usage ($rendered.TimeLocal -eq '2026-12-10 18:00:00' -and $rendered.TotalTokensText -eq '100' -and $rendered.CacheWriteText -eq '—' -and $rendered.OriginalTokens -eq '200') 'TRAE 北京时间或明细字段错误'
+    Assert-Usage ($root.FindName('UsageCost').Text -eq '1' -and $root.FindName('UsageRequests').Text -eq '4' -and $root.FindName('UsageCacheRate').Text -eq '70' -and $root.FindName('UsageTokens').Text -eq '201' -and $root.FindName('UsageTraeBillable').Text -like '*100.5') 'TRAE 汇总重复计算缓存或混淆记录与调用'
+    Assert-Usage ($rendered.TimeLocal -eq '2026-12-10 18:00:00' -and $rendered.TotalTokensText -eq '201' -and $rendered.CacheWriteText -eq '—' -and $rendered.BillableTokensText -eq '100.5' -and $rendered.Sort_TotalTokens -eq 201) 'TRAE 北京时间或明细字段错误'
+    Invoke-UsageDispatcher $window { $root.FindName('UsageGrid').SelectedIndex = 0 }
+    $traeDetailPairs = Get-UsageDetailPairs $root.FindName('UsageDetailFields')
+    Assert-Usage ($traeDetailPairs['输入'] -eq '90' -and $traeDetailPairs['输出'] -eq '10' -and $traeDetailPairs['实际 Token'] -eq '201' -and $traeDetailPairs['计费 Token（实际 ÷ 2）'] -eq '100.5' -and $traeDetailPairs['官网 Token 消耗'] -eq '100') 'TRAE 详情抽屉 Token 数值丢失'
+    Invoke-UsageClick $root.FindName('UsageDetailClose')
     Invoke-UsageClick $root.FindName('UsageBilling')
     Assert-Usage ($root.FindName('UsageDetailOverlay').Visibility -eq [System.Windows.Visibility]::Visible -and $root.FindName('UsageDetailFields').Children.Count -ge 1) '账期和 CUE 详情不可见'
     Invoke-UsageClick $root.FindName('UsageDetailClose')
     $view.App = 'all'
+    Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
+
+    Assert-Usage ($root.FindName('UsageTraeBillable').Visibility -eq 'Collapsed' -and $root.FindName('UsageTokensLabel').Text -eq 'Token 总量') '返回概览后仍显示 TRAE 计费估算'
+    # 极端场景回归：大额成本 Y 轴、全 0 刻度去重、跨年时间戳
+    $view.Range = 'today'
+    Invoke-UsageDispatcher $window { $root.FindName('UsageKpiCost').IsChecked = $true }
+    $extremeData = [pscustomobject]@{
+        Summary = [pscustomobject]@{ CostUsd = 12345.67; RequestCount = 1; TotalTokens = 100; CacheHitRate = 50; UnpricedCount = 0 }
+        Series = @(
+            [pscustomobject]@{ Label = '00:00'; CostUsd = 0; RequestCount = 0; TotalTokens = 0; CacheHitRate = 0 },
+            [pscustomobject]@{ Label = '14:00'; CostUsd = 12345.67; RequestCount = 1; TotalTokens = 100; CacheHitRate = 50 }
+        )
+        Models = @([pscustomobject]@{ Model = 'claude-opus-4-6-20260401-thinking-extended-context-enterprise-preview-v2'; CostUsd = 12345.67; RequestCount = 1; TotalTokens = 100; CacheHitRate = 50; InputTokens = 50; OutputTokens = 25; CacheWriteTokens = 10; CacheReadTokens = 15 })
+        Rows = @([pscustomobject]@{ Id = 'req-crossyear'; TimestampUtc = '2025-12-31T15:59:59Z'; Model = 'claude-opus-4-6-20260401-thinking-extended-context-enterprise-preview-v2'; CostUsd = 12345.67; InputTokens = 50; OutputTokens = 25; CacheWriteTokens = 10; CacheReadTokens = 15; CacheHitRate = 50; StopReason = 'end_turn' })
+        ModelOptions = @('claude-opus-4-6-20260401-thinking-extended-context-enterprise-preview-v2'); TotalRows = 1; Page = 1; PageSize = 20
+    }
+    Set-WbUsagePresentationData -View $view -Data $extremeData -Quota $null -StatusText 'extreme'
+    $window.UpdateLayout()
+    $costTicks = @($root.FindName('UsageChartAxis').Children)
+    Assert-Usage ($costTicks.Count -eq 3 -and $costTicks[-1].Text -eq '$1.23万' -and $costTicks[-1].ActualWidth -le 52) ("大额成本 Y 轴刻度异常: count=$($costTicks.Count) top=$($costTicks[-1].Text) width=$($costTicks[-1].ActualWidth)")
+    $crossYearRow = $root.FindName('UsageGrid').Items[0]
+    Assert-Usage ($crossYearRow.TimeText -match '^2025-12-31 \d{2}:\d{2}$' -and $crossYearRow.TimeFull -match '^2025-12-31 \d{2}:\d{2}:\d{2}$') ("跨年时间戳丢失年份: text=$($crossYearRow.TimeText) full=$($crossYearRow.TimeFull)")
+
+    Invoke-UsageDispatcher $window { $root.FindName('UsageKpiTokens').IsChecked = $true }
+    $zeroSeries = @(0..23 | ForEach-Object { [pscustomobject]@{ Label = ('{0:00}:00' -f $_); CostUsd = 0; RequestCount = 0; TotalTokens = 0; CacheHitRate = 0 } })
+    $allZeroData = [pscustomobject]@{
+        Summary = [pscustomobject]@{ CostUsd = 0; RequestCount = 1; TotalTokens = 0; CacheHitRate = 0; UnpricedCount = 0 }
+        Series = $zeroSeries; Models = @(); Rows = @([pscustomobject]@{ Id = 'req-zero'; TimestampUtc = '2026-12-15T01:00:00Z'; Model = 'gpt-5.4'; CostUsd = 0; InputTokens = 0; OutputTokens = 0; CacheWriteTokens = 0; CacheReadTokens = 0; CacheHitRate = 0; StopReason = 'end_turn' })
+        ModelOptions = @('gpt-5.4'); TotalRows = 1; Page = 1; PageSize = 20
+    }
+    Set-WbUsagePresentationData -View $view -Data $allZeroData -Quota $null -StatusText 'allzero'
+    $window.UpdateLayout()
+    $zeroTicks = @($root.FindName('UsageChartAxis').Children)
+    Assert-Usage ($zeroTicks.Count -eq 1 -and $zeroTicks[0].Text -eq '0') ("全 0 趋势 Y 轴出现多余刻度: count=$($zeroTicks.Count) texts=$(($zeroTicks | ForEach-Object { $_.Text }) -join ',')")
     Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
 
     # 热力图交互

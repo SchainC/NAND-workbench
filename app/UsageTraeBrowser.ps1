@@ -120,15 +120,34 @@ function Close-WbTraeWindow($base) {
     } catch { }
 }
 
-function Get-WbTraePageData($base, [switch]$Visible) {
+# Only the UI host supplies this synchronized table. It never contains browser data.
+function Set-WbTraeStep($Progress, [string]$Step) {
+    if ($null -eq $Progress) { return }
+    [Threading.Monitor]::Enter($Progress.SyncRoot)
+    try {
+        if ($Progress.Cancel) { throw '已取消同步' }
+        if ($Step) { $Progress.Step = $Step }
+    } finally { [Threading.Monitor]::Exit($Progress.SyncRoot) }
+}
+
+function Get-WbTraePageData($base, [switch]$Visible, $Progress) {
     $limit = if ($Visible) { 150 } else { 22 }
     $expression = 'JSON.stringify({url:location.href,text:document.querySelector("main")?.innerText || ""})'
     $result = $null
     for ($attempt = 0; $attempt -lt $limit; $attempt++) {
+        Set-WbTraeStep $Progress
         try { $pages = Invoke-RestMethod -Uri "$base/json/list" -TimeoutSec 3 -ErrorAction Stop }
         catch { throw '用量登录窗口已关闭或浏览器连接失败，请重新点击同步。' }
         $page = $pages | Where-Object { $_.type -eq 'page' -and $_.url -like 'https://console.enterprise.trae.cn/personal/usage*' } | Select-Object -First 1
-        if (-not $Visible -and ($pages.url -match '/login|/auth|/sso')) { return $null }
+        if (-not $Visible -and ($pages.url -match '/login|/auth|/sso')) {
+            Set-WbTraeStep $Progress 'Login'
+            return $null
+        }
+        if ($Visible) {
+            if ($page) { Set-WbTraeStep $Progress 'Page' }
+            elseif ($pages.url -match '/login|/auth|/sso') { Set-WbTraeStep $Progress 'Login' }
+            else { Set-WbTraeStep $Progress 'Navigate' }
+        }
         if ($page) {
             try {
                 $evaluation = Invoke-WbTraeDevTools $page.webSocketDebuggerUrl 'Runtime.evaluate' @{ expression = $expression; returnByValue = $true }
@@ -144,7 +163,10 @@ function Get-WbTraePageData($base, [switch]$Visible) {
         Start-Sleep -Seconds 1
     }
     if (-not $result -and -not $Visible) { return $null }
-    if (-not $result) { throw '请在打开的浏览器中登录 TRAE 企业版并进入个人用量，再点击同步。' }
+    if (-not $result) {
+        if ($Progress.Step -eq 'Page') { throw '未识别到官方用量，请确认企业账号有权查看个人用量，或稍后重试。' }
+        throw '等待登录超时。请重新打开专用窗口，登录后进入「个人用量 → 用量管理」。'
+    }
     return @{Page=$page; Quota=$result}
 }
 
@@ -160,22 +182,27 @@ function Invoke-WbTraePageAction($Page, [string]$Action, [long]$Since = 0) {
     return $value
 }
 
-function Read-WbTraeExport($Base, $Page) {
+function Read-WbTraeExport($Base, $Page, $Progress) {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ('wb-trae-export-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($dir)
     $connection = New-Object Net.WebSockets.ClientWebSocket
     try {
         $version = Invoke-RestMethod -Uri "$Base/json/version" -TimeoutSec 3
         [void](Invoke-WbTraeDevTools $version.webSocketDebuggerUrl 'Browser.setDownloadBehavior' @{ behavior='allow'; downloadPath=$dir } $connection)
+        Set-WbTraeStep $Progress 'Export'
         $requested = Invoke-WbTraePageAction $Page 'export'
         $deadline = [datetime]::UtcNow.AddMinutes(4)
         $downloading = $false
         while ([datetime]::UtcNow -lt $deadline) {
             if (-not $downloading) {
-                Start-Sleep -Seconds 10
+                for ($wait=0; $wait -lt 20; $wait++) {
+                    Start-Sleep -Milliseconds 500
+                    Set-WbTraeStep $Progress
+                }
                 $downloading = (Invoke-WbTraePageAction $Page 'poll' $requested) -eq 'downloading'
                 continue
             }
+            Set-WbTraeStep $Progress 'Download'
             Start-Sleep -Milliseconds 500
             $file = Get-ChildItem -LiteralPath $dir -Filter '*.xlsx' -File | Select-Object -First 1
             if ($file) {
@@ -193,7 +220,9 @@ function Read-WbTraeExport($Base, $Page) {
     }
 }
 
-function Invoke-WbTraeBrowserSync([string]$DbPath, [switch]$Automatic) {
+function Invoke-WbTraeBrowserSync([string]$DbPath, [switch]$Automatic, $Progress, [switch]$Interactive) {
+    if ($Automatic -and $Interactive) { throw '后台检查不能打开登录窗口。' }
+    Set-WbTraeStep $Progress $(if ($Interactive) { 'Open' } else { 'Check' })
     $usageDir = Split-Path -Parent $DbPath
     $browser = Get-WbTraeBrowserPath
     $profile = Join-Path (Join-Path $usageDir 'trae-browser-profile') ([IO.Path]::GetFileNameWithoutExtension($browser))
@@ -201,14 +230,25 @@ function Invoke-WbTraeBrowserSync([string]$DbPath, [switch]$Automatic) {
     $lock = [IO.File]::Open((Join-Path $usageDir 'trae-sync.lock'), 'OpenOrCreate', 'Write', 'None')
     $base = $null
     try {
-        $base = Open-WbTraeWindow $browser $profile
-        $data = Get-WbTraePageData $base
-        if (-not $data) {
-            if ($Automatic) { throw 'TRAE 需要重新登录，请点击同步。' }
-            Close-WbTraeWindow $base
-            $base = Open-WbTraeWindow $browser $profile -Visible
-            $data = Get-WbTraePageData $base -Visible
+        $data = $null
+        if (-not $Interactive) {
+            $base = Open-WbTraeWindow $browser $profile
+            $data = Get-WbTraePageData $base -Progress $Progress
         }
+        if (-not $data) {
+            Set-WbTraeStep $Progress
+            if ($Automatic) {
+                if ($null -ne $Progress -and $Progress.Step -ne 'Login') { throw '未识别到官方用量，请检查网络和账号权限后重试。' }
+                throw 'TRAE 需要重新登录，请点击同步。'
+            }
+            # WPF must show the instructions before opening any visible browser.
+            if ($null -ne $Progress -and -not $Interactive) { return @{ NeedsLogin=$true } }
+            if ($base) { Close-WbTraeWindow $base }
+            $base = Open-WbTraeWindow $browser $profile -Visible
+            Set-WbTraeStep $Progress 'Login'
+            $data = Get-WbTraePageData $base -Visible -Progress $Progress
+        }
+        Set-WbTraeStep $Progress 'Select'
         $result = $data.Quota
         $pageInfo = Invoke-WbTraePageAction $data.Page 'select'
         $result.OveragePanel = $pageInfo.overage
@@ -225,15 +265,26 @@ function Invoke-WbTraeBrowserSync([string]$DbPath, [switch]$Automatic) {
         $result.Downloaded = -not $Automatic -or $report.signature -ne $signature -or $report.date -ne $today -or
             [string]$report.overagePanel -cne [string]$result.OveragePanel -or [string]$report.enterprisePanel -cne [string]$result.EnterprisePanel
         if ($result.Downloaded) {
-            $report = Read-WbTraeExport $base $data.Page
+            Set-WbTraeStep $Progress 'Export'
+            $report = Read-WbTraeExport $base $data.Page $Progress
             $report.signature = $signature
             $report.date = $today
         }
         $result.Overage = @(foreach ($period in $report.periods) {
             [ordered]@{period=$period.'周期'; amount=$period.'超额会话金额消耗'; tokens=$period.'超额会话Token消耗'}
         })
+        Set-WbTraeStep $Progress 'Save'
         Save-WbTraeReport $DbPath $report $result
         $result.RowCount = $report.rows.Count
+        if ($null -ne $Progress -and -not $Automatic) {
+            $result.TotalTokens = 0L
+            $result.Calls = $null
+            foreach ($row in $report.rows) {
+                $result.TotalTokens += (Get-WbTraeActualTokens $row)
+                if ($null -ne $row.RequestCount) { $result.Calls = [long]$result.Calls + [long]$row.RequestCount }
+            }
+            $result.BillableTokens = Get-WbTraeBillableTokens $result.TotalTokens
+        }
         return $result
     } finally {
         try { if ($base) { Close-WbTraeWindow $base } } finally { $lock.Dispose() }

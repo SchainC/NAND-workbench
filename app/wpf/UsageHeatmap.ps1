@@ -167,7 +167,7 @@ function Update-WbUsageHeatmap {
             $button.IsEnabled = -not $point.OutsideRange
             if ($isTrae) {
                 $detail = if ($point.OutsideRange) { $point.Label + ' · 不在近 30 天导出范围' } else {
-                    '{0} · {1} 条 · {2} 次模型调用 · {3} Token · 读取缓存 {4}' -f $point.Label,(Format-WbUsageNumber $point.Records),(Format-WbUsageNumber $point.RequestCount),(Format-WbUsageNumber $point.TotalTokens),(Format-WbUsageNumber $point.CacheReadTokens)
+                    '{0} · {1} 条 · {2} 次模型调用 · 实际 Token {3} · 计费 Token {4} · 读取缓存 {5}' -f $point.Label,(Format-WbUsageNumber $point.Records),(Format-WbUsageNumber $point.RequestCount),(Format-WbUsageNumber $point.TotalTokens),(Format-WbTraeBillable $point.BillableTokens),(Format-WbUsageNumber $point.CacheReadTokens)
                 }
                 [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($button,$true)
             }

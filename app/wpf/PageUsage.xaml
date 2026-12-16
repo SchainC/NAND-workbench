@@ -199,18 +199,44 @@
         <Setter Property="FontSize" Value="10"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
+      <ControlTemplate x:Key="Usage.VerticalScrollViewerTemplate" TargetType="{x:Type ScrollViewer}">
+        <Grid Background="{TemplateBinding Background}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Grid.Row="0" Grid.Column="0"
+                                  CanContentScroll="{TemplateBinding CanContentScroll}"
+                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  Margin="{TemplateBinding Padding}"/>
+          <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Row="0" Grid.Column="1" Orientation="Vertical"
+                     Style="{StaticResource ScrollBar.Settings}"
+                     Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                     Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                     Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+          <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Grid.Column="0" Orientation="Horizontal"
+                     Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}"
+                     Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                     Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"/>
+          <Rectangle Grid.Row="1" Grid.Column="1" Fill="Transparent"/>
+        </Grid>
+      </ControlTemplate>
     </ResourceDictionary>
   </Grid.Resources>
 
-  <Grid>
+  <Grid x:Name="UsageMain">
     <Grid.RowDefinitions>
-      <RowDefinition Height="34"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
     <!-- ==================== 页头 ==================== -->
-    <Grid Grid.Row="0" Margin="18,10,18,0">
+    <Grid Grid.Row="0" Margin="18,10,18,4" MinHeight="34">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <TextBlock Text="AI 用量" Style="{StaticResource Text.H1}"/>
@@ -218,6 +244,14 @@
                 ToolTip="Claude Code 数据来自本地统计；选择 TRAE CN 查看官方用量明细。首次同步需要登录，之后工作台会在后台检查更新。">
           <TextBlock Text="?" AutomationProperties.Name="用量说明" TextAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" FontSize="10.5"/>
         </Border>
+        <Border x:Name="TraeBadge" Visibility="Collapsed" CornerRadius="9" Padding="8,3" Margin="12,0,0,0" Background="{DynamicResource Brush.SurfaceSubtle}">
+          <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="TraeDot" Height="7" Width="7" Fill="{DynamicResource Brush.TextMuted}" Margin="0,0,6,0"/>
+            <TextBlock x:Name="TraeConnection" Style="{StaticResource Text.Caption}" Text="尚未连接"/>
+          </StackPanel>
+        </Border>
+        <Button x:Name="TraeHelp" Content="连接说明" Visibility="Collapsed" Margin="4,0,0,0" Height="26" Padding="8,0"
+                Style="{StaticResource Button.Ghost}" Foreground="{DynamicResource Brush.Accent}"/>
       </StackPanel>
       <Border Grid.Column="1" VerticalAlignment="Center" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
               BorderThickness="1" CornerRadius="7">
@@ -270,7 +304,8 @@
     </Grid>
 
     <!-- ==================== 主体（页面级滚动，和 CC Switch 一致） ==================== -->
-    <ScrollViewer x:Name="UsageBody" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="UsageBody" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
       <StackPanel Margin="18,0,18,14">
 
         <!-- TRAE 套餐额度（本地特有，保留原功能，只按新版卡片样式整理） -->
@@ -282,7 +317,7 @@
             <TextBlock x:Name="UsageQuotaSource" Grid.Column="2" TextTrimming="CharacterEllipsis" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="14,0,0,0" Text="额度未记录"/>
             <StackPanel Grid.Column="3" Orientation="Horizontal">
               <Button x:Name="UsageBilling" Content="账期详情" Visibility="Collapsed" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0"/>
-              <Button x:Name="UsageOfficial" Content="查看官方用量" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0" Margin="0,0,4,0"/>
+              <Button x:Name="UsageOfficial" Content="查看官方用量" ToolTip="仅在日常浏览器查看官网。如需同步，请使用工作台专用窗口。" Style="{StaticResource Button.Ghost}" Height="26" Padding="8,0" Margin="0,0,4,0"/>
               <Button x:Name="UsageCalibrate" Content="手工录入" Style="{StaticResource Button.Base}" Height="26" Padding="8,0"/>
             </StackPanel>
           </Grid>
@@ -298,6 +333,7 @@
             <TextBlock x:Name="UsageEmptyBody" Text="Claude Code 本地会话日志会自动汇总到这里。" Style="{StaticResource Text.Wrap}" Foreground="{DynamicResource Brush.TextMuted}" TextAlignment="Center"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
               <Button x:Name="UsageEmptySync" Content="立即同步" Style="{StaticResource Button.Primary}" Height="30" Margin="0,0,8,0"/>
+              <Button x:Name="UsageEmptyOfficial" Content="查看官方用量" ToolTip="此按钮只打开官网。同步请点「连接 TRAE 账号」。" Style="{StaticResource Button.Ghost}" Height="30" Visibility="Collapsed" Margin="0,0,8,0"/>
               <Button x:Name="UsageEmptySecondary" Content="打开用量设置" Style="{StaticResource Button.Base}" Height="30"/>
             </StackPanel>
           </StackPanel>
@@ -382,11 +418,13 @@
             <Grid Margin="14,8,14,10">
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <TextBlock x:Name="UsageChartTitle" Text="Token 总量 · 按天" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+              <TextBlock x:Name="UsageTraeBillable" Visibility="Collapsed" HorizontalAlignment="Right" Margin="0,0,0,6"
+                         Style="{StaticResource Text.Caption}" ToolTip="按当前筛选范围内的实际 Token ÷ 2 估算。套餐金额以官网为准。"/>
               <Grid x:Name="UsageChartPanel" Grid.Row="1" Height="152">
                 <TextBlock x:Name="UsageChartEmpty" Text="暂无趋势数据" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                 <Grid x:Name="UsageChart" Height="150">
                   <Grid.RowDefinitions><RowDefinition Height="124"/><RowDefinition Height="26"/></Grid.RowDefinitions>
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="58"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <Canvas x:Name="UsageChartAxis" Grid.Row="0" Grid.Column="0" ClipToBounds="False" IsHitTestVisible="False"/>
                   <Canvas x:Name="UsageChartPlot" Grid.Row="0" Grid.Column="1" ClipToBounds="True" Background="Transparent"/>
                   <Canvas x:Name="UsageChartLabels" Grid.Row="1" Grid.Column="1" ClipToBounds="False" IsHitTestVisible="False"/>
@@ -442,7 +480,8 @@
                   </RadioButton.Content>
                 </RadioButton>
               </StackPanel>
-              <TextBlock x:Name="UsageDrill" Grid.Column="2" Text="Claude Code 本地统计" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="UsageDrill" Grid.Column="2" Text="Claude Code 本地统计" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"
+                         ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
               <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBox x:Name="UsageSearch" Style="{StaticResource TextBox.Base}" Height="27" Width="170" Margin="0,0,6,0" AutomationProperties.Name="搜索请求或模型" ToolTip="只搜索明细记录（模型、ID、结束原因）"/>
                 <Button x:Name="UsageColumnsButton" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="0" Padding="7,0" ToolTip="显示的列" AutomationProperties.Name="显示的列">
@@ -504,7 +543,8 @@
   <Popup x:Name="UsageModelPopup" Placement="Bottom" AllowsTransparency="True"
          StaysOpen="False" PopupAnimation="Fade" VerticalOffset="4">
     <Border Style="{StaticResource Card}" Padding="6" MinWidth="240" MaxHeight="320">
-      <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                    Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
         <StackPanel x:Name="UsageModelOptions"/>
       </ScrollViewer>
     </Border>
@@ -535,7 +575,8 @@
                   HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="16" ToolTip="关闭" AutomationProperties.Name="关闭详情"/>
         </Grid>
         <Border Grid.Row="0" VerticalAlignment="Bottom" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1"/>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
           <StackPanel x:Name="UsageDetailFields" Margin="18,14,18,12"/>
         </ScrollViewer>
         <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="18,10">
@@ -558,22 +599,23 @@
                   HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="16" ToolTip="关闭" AutomationProperties.Name="关闭用量设置"/>
         </Grid>
         <Border Grid.Row="0" VerticalAlignment="Bottom" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1"/>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
           <StackPanel Margin="18,14,18,16">
             <TextBlock Text="数据来源" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
             <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,16">
               <StackPanel>
                 <StackPanel Margin="14,12,14,12">
                   <TextBlock x:Name="RootPathLabel" Text="Claude 项目路径" FontWeight="SemiBold"/>
-                  <TextBlock Text="留空使用默认位置；修改后自动保存并重新扫描本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,6"/>
+                  <TextBlock Text="留空使用默认位置；修改后自动保存并重新扫描本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,6" TextWrapping="Wrap"/>
                   <TextBox x:Name="RootPath" Style="{StaticResource TextBox.Base}" Height="30"/>
                 </StackPanel>
                 <Border Height="1" Background="{DynamicResource Brush.Line}"/>
                 <Grid Margin="14,10,14,10">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center">
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock x:Name="RefreshOnVisibleLabel" Text="页面重新显示时刷新本地数据" FontWeight="SemiBold"/>
-                    <TextBlock Text="每次进入 AI 用量页扫描 Claude 本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                    <TextBlock Text="每次进入 AI 用量页扫描 Claude 本地日志。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                   </StackPanel>
                   <CheckBox x:Name="RefreshOnVisible" Grid.Column="1" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"
                             AutomationProperties.Name="页面重新显示时刷新本地数据"/>
@@ -581,9 +623,9 @@
                 <Border Height="1" Background="{DynamicResource Brush.Line}"/>
                 <Grid Margin="14,10,14,10">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center">
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock x:Name="AutoTraeLabel" Text="自动检查 TRAE 用量" FontWeight="SemiBold"/>
-                    <TextBlock Text="首次同步成功后，启动时及每 30 分钟在后台检查。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                    <TextBlock Text="首次同步成功后，启动时及每 30 分钟在后台检查。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                   </StackPanel>
                   <CheckBox x:Name="AutoTrae" Grid.Column="1" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"
                             AutomationProperties.Name="自动检查 TRAE 用量"/>
@@ -591,9 +633,10 @@
                 <Border Height="1" Background="{DynamicResource Brush.Line}"/>
                 <Grid Margin="14,10,14,10">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center">
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="同步当前数据" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="UsageSettingsSyncStatus" Text="点击立即同步 Claude 本地日志和 TRAE 用量。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="UsageSettingsSyncStatus" Text="点击立即同步 Claude 本地日志和 TRAE 用量。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                   </StackPanel>
                   <Button x:Name="UsageSettingsSync" Grid.Column="1" Content="立即同步" Style="{StaticResource Button.Base}" Height="28" Padding="10,0" VerticalAlignment="Center"/>
                 </Grid>
@@ -610,9 +653,9 @@
                 <Border Height="1" Background="{DynamicResource Brush.Line}"/>
                 <Grid Margin="14,10,14,10">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <StackPanel VerticalAlignment="Center">
+                  <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="用量维护" FontWeight="SemiBold"/>
-                    <TextBlock Text="查看官方控制台，或按控制台数字手工录入额度。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0"/>
+                    <TextBlock Text="查看官方控制台，或按控制台数字手工录入额度。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="UsageSettingsOfficial" Content="查看官方用量" Style="{StaticResource Button.Ghost}" Height="28" Padding="8,0" Margin="0,0,4,0"/>
@@ -625,6 +668,58 @@
             <TextBlock Text="修改设置会立即保存。" Style="{StaticResource Text.Caption}"/>
           </StackPanel>
         </ScrollViewer>
+      </Grid>
+    </Border>
+  </Grid>
+
+  <!-- 连接说明和任务进度共用一个面板，不阻塞工作台的 Dispatcher。 -->
+  <Grid x:Name="TraeOverlay" Visibility="Collapsed" Panel.ZIndex="30" Background="{DynamicResource Brush.Scrim}"
+        KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+    <Border Width="552" VerticalAlignment="Center" Margin="12" Padding="0" CornerRadius="13"
+            Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="24,16,16,10">
+          <Button DockPanel.Dock="Right" x:Name="TraeClose" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                  AutomationProperties.Name="关闭连接面板" Height="28" Width="28" MinWidth="0" Padding="0" Style="{StaticResource Button.Ghost}"/>
+          <TextBlock x:Name="TraeTitle" Style="{StaticResource Text.Section}" FontSize="18" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" x:Name="TraeScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
+          <StackPanel Margin="24,0,24,16">
+            <TextBlock x:Name="TraeHint" TextWrapping="Wrap" Style="{StaticResource Text.Body}" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel x:Name="TraeSteps" Margin="0,2,0,0"/>
+            <Border x:Name="TraeAddress" Background="{DynamicResource Brush.SurfaceAlt}" Padding="12,8" CornerRadius="8" Margin="0,14,0,0">
+              <StackPanel>
+                <TextBlock Text="未自动跳转？复制网址，粘贴到专用窗口的地址栏后按回车。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
+                <DockPanel Margin="0,4,0,0">
+                  <Button x:Name="TraeCopy" DockPanel.Dock="Right" Content="复制网址" Style="{StaticResource Button.Base}" Height="28" MinWidth="76" Margin="8,0,0,0"/>
+                  <TextBox x:Name="TraeUrl" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
+                           AutomationProperties.Name="TRAE 个人用量网址" FontSize="11.5" Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center"
+                           Text="https://console.enterprise.trae.cn/personal/usage?usageTab=usage"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="TraeSummary" Margin="0,16,0,0" Background="{DynamicResource Brush.SurfaceAlt}" CornerRadius="8" Padding="14">
+              <UniformGrid Columns="3">
+                <StackPanel><TextBlock Text="用量记录" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="TraeRows" Style="{StaticResource Text.Section}" FontSize="16" Margin="0,5,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="模型调用次数" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="TraeCalls" Style="{StaticResource Text.Section}" FontSize="16" Margin="0,5,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="实际 Token" Style="{StaticResource Text.Caption}"/><TextBlock x:Name="TraeTokens" Style="{StaticResource Text.Section}" FontSize="16" Margin="0,5,0,0"/></StackPanel>
+              </UniformGrid>
+            </Border>
+            <CheckBox x:Name="TraeAuto" Content="启动时及每 30 分钟自动检查用量" Style="{StaticResource CheckBox.Base}" Margin="0,16,0,0"/>
+            <TextBlock x:Name="TraeNote" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+          </StackPanel>
+        </ScrollViewer>
+        <Border Grid.Row="2" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="20,12">
+          <DockPanel>
+            <Button x:Name="TraeReopen" DockPanel.Dock="Left" Content="重新打开浏览器" Style="{StaticResource Button.Ghost}" Height="32"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button x:Name="TraeCancel" Content="取消" Style="{StaticResource Button.Base}" Height="32" MinWidth="72" Margin="0,0,8,0"/>
+              <Button x:Name="TraeNext" Content="打开浏览器并登录" Style="{StaticResource Button.Primary}" Height="32" MinWidth="92"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
       </Grid>
     </Border>
   </Grid>

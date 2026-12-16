@@ -38,10 +38,11 @@
 - `docs\DESIGN.md` — WPF 界面设计规范（颜色、字体、布局、控件）
 - `docs\测试与排查记录.md` — 方案 7 远程同步的测试与排查记录
 - [TRAE 企业版用量同步](trae-usage-sync.md) — 登录、自动刷新和用量字段说明
+- [TRAE 连接引导和明细接口核对](fix/2026-12-16-trae-connection-and-verification.md) — 交互、实测差异与复核方法
 - [用量热力图方案](upgrade/用量热力图方案.md) — 日期范围、指标与真实数据来源
 - [AI 用量与个人工作台全量回归验收报告](fix/ai-usage-regression.md) — 全量回归的验收结论与基线
 - [AI 用量页按 CC Switch 对齐 UI 与交互](fix/2026-12-15-ai-usage-cc-switch-alignment.md) — 差异对比、本次 UI/交互对齐范围与暂缓项
 - [CC Switch usage logic attribution](upgrade/cc-switch-usage-notice.md) — 用量聚合与计价逻辑的参考来源说明
-- `docs\fix\` — 3 份修复 / 改进交接单
+- `docs\fix\` — 4 份修复 / 改进交接单
 - `docs\upgrade\` — 4 份新功能 / 架构迁移方案
 - `docs\archive\` — 9 份留底文档（含原空 README）

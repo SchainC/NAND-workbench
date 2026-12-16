@@ -45,6 +45,7 @@ function script:Initialize-WbUsageSupport($Root) {
             if ($null -ne $saved.AutoTrae) { $script:Usage.Settings.AutoTrae = [bool]$saved.AutoTrae }
         } catch { Write-AppLog ('AI 用量设置读取失败：' + $_.Exception.Message) }
     }
+    Connect-WbTraeGuide
     $script:Usage.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Usage.Timer.Interval = [TimeSpan]::FromMilliseconds(120)
     $script:Usage.Timer.Add_Tick({ Invoke-WbUsagePump })
@@ -68,8 +69,8 @@ function script:Set-WbUsagePresentationData($Data, $Quota, [string]$StatusText =
 
 function script:Get-WbUsageSyncMoment {
     if ($script:Usage.App -eq 'trae') {
-        if ($script:TraeStatus -and $script:TraeStatus -match '^TRAE (已更新|已检查)') { return $script:Usage.LastSuccess }
-        return $null
+        if ($script:TraeSuccessAt) { return $script:TraeSuccessAt }
+        return $script:Usage.Data.ExportedUtc
     }
     return $script:Usage.LastScanSuccess
 }
@@ -137,6 +138,7 @@ function script:Start-WbUsageSync($InputObject = $null, [switch]$Force, [switch]
 }
 
 function script:Start-WbUsageManualSync {
+    if ($script:TraeMode) { return }
     $query = Get-WbUsagePresentationQuery -View $script:Usage.View
     if ($query.App -ne 'trae') { Start-WbUsageSync $query -Force }
     if ($query.App -ne 'claude') { Start-WbTraeRefresh }
@@ -292,7 +294,7 @@ function script:Get-WbUsageStatusText {
     if ($script:Usage.App -ne 'claude' -and $script:TraeStatus) { return $script:TraeStatus }
     if ($script:Usage.App -eq 'trae') {
         if ($script:Usage.Data.ExportedUtc) { return '明细更新于 ' + ([datetimeoffset]::Parse($script:Usage.Data.ExportedUtc)).ToLocalTime().ToString('MM-dd HH:mm') }
-        return '点击同步，首次使用需登录 TRAE 企业版'
+        return '连接 TRAE 企业版后可获取近 30 天明细'
     }
     if ($script:Usage.LastScanSuccess) {
         return "$( $script:Usage.LastSyncStatus ) · 上次扫描 $($script:Usage.LastScanSuccess.ToLocalTime().ToString('HH:mm:ss'))"
@@ -366,7 +368,9 @@ function script:Connect-WbUsageSettingsSheet {
     })
     $root.FindName('UsageSettingsSync').Add_Click({
         Start-WbUsageManualSync
-        $script:Usage.View.Root.FindName('UsageSettingsSyncStatus').Text = '已触发同步，结果会显示在用量页顶部。'
+        if ($script:Usage.View.App -eq 'claude') {
+            $script:Usage.View.Root.FindName('UsageSettingsSyncStatus').Text = '正在扫描 Claude 本地日志。'
+        }
     })
     $root.FindName('UsageSettingsOfficial').Add_Click({ Open-WbUsageOfficial })
     $root.FindName('UsageSettingsCalibrate').Add_Click({
@@ -386,6 +390,7 @@ function script:Show-WbUsageSettings {
     $quotaSource = $root.FindName('UsageQuotaSource').Text
     $root.FindName('UsageSettingsQuota').Text = if ($quotaSummary -eq '同步或手工录入后显示') { $quotaSummary } else { $quotaSummary + ' · ' + $quotaSource }
     $syncStatus = if ($script:Usage.LastSyncStatus) { [string]$script:Usage.LastSyncStatus } else { '点击立即同步 Claude 本地日志和 TRAE 用量。' }
+    if ($script:Usage.App -eq 'trae') { $syncStatus = Get-WbUsageStatusText }
     if ($script:TraeStatus -and $script:Usage.App -ne 'claude') { $syncStatus = [string]$script:TraeStatus }
     $root.FindName('UsageSettingsSyncStatus').Text = $syncStatus
     Connect-WbUsageSettingsSheet
