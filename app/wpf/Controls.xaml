@@ -475,6 +475,9 @@
             <Trigger Property="Tag" Value="Usage">
               <Setter TargetName="UsageIcon" Property="Visibility" Value="Visible"/>
             </Trigger>
+            <Trigger Property="Tag" Value="Links">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE71B;"/>
+            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
             </Trigger>

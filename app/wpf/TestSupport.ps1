@@ -991,6 +991,63 @@ function Invoke-SettingsCredentialSmokeFlow {
     $checks.PasswordNeverPersisted = $true
     return $checks
 }
+function Test-WbLinkGroupDialog {
+    $click = [System.Windows.Controls.Primitives.ButtonBase]::ClickEvent
+    $d = New-WbLinkDialog
+    try {
+        $d.Window.Show(); Pump-Ui
+        $box = $d.Root.FindName('LinkGroupInput')
+        $popup = $d.Root.FindName('LinkGroupPopup')
+        $list = $d.Root.FindName('LinkGroupSuggestions')
+        if ($d.Window.WindowStyle -ne 'None' -or -not $d.Window.AllowsTransparency -or $box.Text) {
+            throw '新增网址应无系统标题栏，分组初始留空'
+        }
+        $d.Root.FindName('LinkNameInput').Text = '分组测试'
+        $d.Root.FindName('LinkUrlInput').Text = 'example.com'
+        [void]$box.Focus()
+        $box.Text = '工测'; Pump-Ui
+        if (-not $popup.IsOpen -or $list.Items.Count -ne 1 -or $list.Items[0] -ne '工程测试' -or $box.Text -ne '工测') {
+            throw '隔字匹配失败或候选覆盖了输入'
+        }
+        $mouse = [System.Windows.Input.MouseButtonEventArgs]::new([System.Windows.Input.Mouse]::PrimaryDevice, [Environment]::TickCount, 'Left')
+        $mouse.RoutedEvent = [System.Windows.Input.Mouse]::PreviewMouseDownEvent
+        $list.ItemContainerGenerator.ContainerFromIndex(0).RaiseEvent($mouse)
+        if ($popup.IsOpen -or $box.Text -ne '工程测试') { throw '点击候选未填入已有分组' }
+        $box.Text = '  Lab 文档  '
+        if ($popup.IsOpen -or $list.Items.Count) { throw '未匹配时应保留自由输入并收起列表' }
+        $d.Root.FindName('LinkOk').RaiseEvent([System.Windows.RoutedEventArgs]::new($click))
+        $saved = $d.Window.Tag
+        if ($saved.Group -cne 'Lab 文档') { throw '新增网址未保存新分组' }
+    } finally { if ($d.Window.IsVisible) { $d.Window.Close() } }
+
+    Reload-WbLinksFromStore
+    $d = New-WbLinkDialog (Find-WbLinkById $saved.Id)
+    try {
+        $d.Window.Show(); Pump-Ui
+        $box = $d.Root.FindName('LinkGroupInput')
+        $popup = $d.Root.FindName('LinkGroupPopup')
+        $list = $d.Root.FindName('LinkGroupSuggestions')
+        if ($d.Window.WindowStyle -ne 'None' -or $box.Text -cne 'Lab 文档') { throw '编辑网址窗口样式或分组回填错误' }
+        $d.Root.FindName('LinkGroupToggle').RaiseEvent([System.Windows.RoutedEventArgs]::new($click))
+        if (-not $popup.IsOpen -or $list.Items.Count -ne 4) { throw '下拉未列出默认分组及所有已有分组' }
+        $box.Text = 'AB'
+        if ($list.Items.Count -ne 1 -or $list.Items[0] -cne 'Lab 文档') { throw '新分组的英文大小写匹配失败' }
+        $box.Text = '办公'
+        foreach ($key in @('Down', 'Enter')) {
+            $eventArgs = [System.Windows.Input.KeyEventArgs]::new([System.Windows.Input.Keyboard]::PrimaryDevice,
+                [System.Windows.PresentationSource]::FromVisual($box), [Environment]::TickCount, $key)
+            $eventArgs.RoutedEvent = [System.Windows.Input.Keyboard]::PreviewKeyDownEvent
+            $box.RaiseEvent($eventArgs)
+        }
+        if ($popup.IsOpen -or $box.Text -ne '日常办公') { throw '方向键和回车未选中已有分组' }
+        $box.Clear()
+        $d.Root.FindName('LinkOk').RaiseEvent([System.Windows.RoutedEventArgs]::new($click))
+        if ($d.Window.Tag.Id -ne $saved.Id -or $d.Window.Tag.DisplayGroup -ne '常用网址') { throw '清空分组未归入常用网址' }
+    } finally { if ($d.Window.IsVisible) { $d.Window.Close() } }
+    [void]$script:Links.Store.Delete($saved.Id)
+    Reload-WbLinksFromStore
+}
+
 function Run-Smoke {
     try {
         $parts = $env:WB_SMOKE.Split('|')
@@ -1021,6 +1078,64 @@ function Run-Smoke {
             if ($parts[3] -eq 'dppm-ui') { Run-DppmWorkbookUiTest }
         }
         else { Show-Page $parts[0] }
+        if ($parts.Count -ge 4 -and $parts[3] -eq 'links' -and $parts[0] -eq 'Links') {
+            $navParent = $script:Ui.NavLinks.Parent
+            $linksIdx = $navParent.Children.IndexOf($script:Ui.NavLinks)
+            $settingsIdx = $navParent.Children.IndexOf($script:Ui.NavSettings)
+            $navAboveSettings = ($linksIdx -ge 0 -and $settingsIdx -eq ($linksIdx + 1))
+            $initialEmpty = ($script:Links.Items.Count -eq 0 -and
+                $script:Ui.LinksEmptyCard.Visibility -eq 'Visible' -and
+                $script:Ui.LinksColumnsHost.Visibility -eq 'Collapsed' -and
+                [string]$script:Ui.LinksCountText.Text -eq '0 项' -and
+                -not [System.IO.File]::Exists($script:Links.Store.FilePath))
+
+            $item1 = New-Object Workbench.Links.LinkItem
+            $item1.Name = '测试门户'; $item1.Url = 'portal.corp.local'; $item1.Group = '日常办公'; $item1.Note = '统一入口'
+            $saved1 = $script:Links.Store.Upsert($item1)
+            $item2 = New-Object Workbench.Links.LinkItem
+            $item2.Name = '测试看板'; $item2.Url = 'http://10.0.0.10:8080/board'; $item2.Group = '工程测试'
+            $saved2 = $script:Links.Store.Upsert($item2)
+            Reload-WbLinksFromStore
+            $populatedOk = ($script:Links.Items.Count -eq 2 -and
+                $script:Ui.LinksEmptyCard.Visibility -eq 'Collapsed' -and
+                $script:Ui.LinksColumnsHost.Visibility -eq 'Visible' -and
+                [string]$script:Ui.LinksCountText.Text -eq '2 项')
+
+            $script:Links.Ui.Search.Text = '看板'
+            $matchOk = ($script:Ui.LinksNoMatchCard.Visibility -eq 'Collapsed' -and
+                $script:Ui.LinksColumnsHost.Visibility -eq 'Visible' -and
+                [string]$script:Ui.LinksCountText.Text -eq '1 / 2 项')
+
+            $script:Links.Ui.Search.Text = '不存在的站点'
+            $noMatchOk = ($script:Ui.LinksNoMatchCard.Visibility -eq 'Visible' -and
+                $script:Ui.LinksColumnsHost.Visibility -eq 'Collapsed' -and
+                [string]$script:Ui.LinksCountText.Text -eq '0 / 2 项')
+
+            $script:Links.Ui.SearchClear.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            Test-WbLinkGroupDialog
+            $saved1.Name = '测试门户-已改'
+            [void]$script:Links.Store.Upsert($saved1)
+            Reload-WbLinksFromStore
+            $updatedItem = Find-WbLinkById $saved1.Id
+
+            Set-ThemeAndRefresh 'Dark'
+            $darkOk = ($script:Theme -eq 'Dark' -and $script:Ui.LinksColumnsHost.Visibility -eq 'Visible')
+            Set-ThemeAndRefresh 'Light'
+            $lightOk = ($script:Theme -eq 'Light' -and $script:Ui.LinksColumnsHost.Visibility -eq 'Visible')
+
+            [void]$script:Links.Store.Delete($saved1.Id)
+            [void]$script:Links.Store.Delete($saved2.Id)
+            Reload-WbLinksFromStore
+            $cleanedOk = ($script:Links.Items.Count -eq 0 -and $script:Ui.LinksEmptyCard.Visibility -eq 'Visible')
+
+            $script:SmokeLinks = @{
+                DllLoaded          = [bool]('Workbench.Links.LinkStore' -as [type])
+                NavAboveSettings   = $navAboveSettings
+                InitialEmpty       = $initialEmpty
+                CrudAndFilterPassed = ($populatedOk -and $matchOk -and $noMatchOk -and $null -ne $updatedItem -and $updatedItem.Name -eq '测试门户-已改' -and $cleanedOk)
+                ThemeRefreshed     = ($darkOk -and $lightOk)
+            }
+        }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'remote' -and $parts[0] -eq 'Settings') {
             $script:Ui.SettingsSourceName.Text = '隔离测试机'
             $script:Ui.SettingsSourceUnc.Text = '\\test-host\NandLogs'
@@ -1492,13 +1607,14 @@ function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links') })
     $manifest = @()
     foreach ($theme in $themes) {
         Apply-Theme $theme
         Update-Overview; Update-Todo; Update-Settings
         if ($script:Nand.Timing) { Update-NandView }
         Update-Bake
+        if ($script:PagesLoaded['Links']) { Update-WbLinksTheme }
         foreach ($size in $sizes) {
             $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
             $script:Window.WindowState = 'Normal'
