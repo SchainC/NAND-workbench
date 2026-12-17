@@ -62,6 +62,25 @@ $rawSession = Read-WbSession $rawSessionPath
 $rawIndex = Get-WbSessionRecords $rawSession $rawPlan
 $rawTiming = Get-WbTiming -Plan $rawPlan -Segments @(@{ Session = $rawSession; Relation = 'NewSegment'; Plan = $rawPlan }) -Now $now.LocalDateTime
 Assert-True (-not $rawIndex.Trusted -and $rawIndex.Records['readrawdata_01'].Count -eq 1 -and $rawIndex.Diagnostics.Count -eq 1 -and -not $rawTiming.ParseTrusted -and $rawTiming.Stages[0].Status -eq 'NeedsConfirm') 'malformed explicit block in readrawdata must not mark the planned block complete'
+$rawDonePath = Join-Path $root 'session-raw-done.dat'
+Write-Fixture $rawDonePath "<Script> $rawPlanPath`n<Die> 85`n[20261203-100000]readrawdata_01 <block> 100`n"
+$rawDoneSession = Read-WbSession $rawDonePath
+$rawDoneTiming = Get-WbTiming -Plan $rawPlan -Segments @(@{ Session = $rawDoneSession; Relation = 'NewSegment'; Plan = $rawPlan }) -Now $now.LocalDateTime
+Assert-True ($rawDoneTiming.Status -eq 'Done' -and $rawDoneTiming.Stages[0].Status -eq 'Done' -and $rawDoneTiming.Stages[0].Progress -eq 1 -and $rawDoneTiming.Stages[0].ProgressMax -eq 1) 'readrawdata step becomes Done once every planned group is covered'
+# 单次 read 步骤：一条 <block> 记录代表一个计划组（如 0-3），按覆盖组数判断进行中/完成，不能当成最后一步缺标记。
+$readPlanPath = Join-Path $root 'read-plan.json'; $readOnePath = Join-Path $root 'session-read-one.dat'
+$readTwoPath = Join-Path $root 'session-read-two.dat'; $readThreePath = Join-Path $root 'session-read-three.dat'
+Write-Fixture $readPlanPath '{"root":{"read_0001":{"folder":"Cycle_end FBC RRon","specifiedblock":["0-3","100-103","200-203"],"duplication":"1"}}}'
+$readPlan = New-WbPlan $readPlanPath
+Write-Fixture $readOnePath "<Script> $readPlanPath`n<Die> 85`n[20261203-100000]read_0001 <block>0000 <cycle>00000000`n"
+Write-Fixture $readTwoPath "<Script> $readPlanPath`n<Die> 85`n[20261203-100000]read_0001 <block>0000 <cycle>00000000`n[20261203-100100]read_0001 <block>0100 <cycle>00000000`n"
+Write-Fixture $readThreePath "<Script> $readPlanPath`n<Die> 85`n[20261203-100000]read_0001 <block>0000 <cycle>00000000`n[20261203-100100]read_0001 <block>0100 <cycle>00000000`n[20261203-100200]read_0001 <block>0200 <cycle>00000000`n"
+$readOneTiming = Get-WbTiming -Plan $readPlan -Segments @(@{ Session = (Read-WbSession $readOnePath); Relation = 'NewSegment'; Plan = $readPlan }) -Now ([datetime]'2026-12-03 10:01:10')
+Assert-True ($readOneTiming.Status -ne 'LikelyDone' -and -not $readOneTiming.Complete -and $readOneTiming.Stages[0].Status -eq 'Unknown' -and $readOneTiming.Stages[0].Progress -eq 1 -and $readOneTiming.Stages[0].ProgressMax -eq 3) 'a started single read step must report group progress instead of LikelyDone'
+$readTwoTiming = Get-WbTiming -Plan $readPlan -Segments @(@{ Session = (Read-WbSession $readTwoPath); Relation = 'NewSegment'; Plan = $readPlan }) -Now ([datetime]'2026-12-03 10:01:10')
+Assert-True ($readTwoTiming.Status -eq 'Estimated' -and $readTwoTiming.Complete -and $readTwoTiming.Eta -eq ([datetime]'2026-12-03 10:02:00') -and $readTwoTiming.Stages[0].Progress -eq 2 -and [math]::Abs([double]$readTwoTiming.Stages[0].RemainingSeconds - 60) -lt 0.001) 'partial single read estimates remaining time from observed Block reads'
+$readThreeTiming = Get-WbTiming -Plan $readPlan -Segments @(@{ Session = (Read-WbSession $readThreePath); Relation = 'NewSegment'; Plan = $readPlan }) -Now ([datetime]'2026-12-03 10:01:10')
+Assert-True ($readThreeTiming.Status -eq 'Done' -and $readThreeTiming.Complete -and $readThreeTiming.Stages[0].Status -eq 'Done' -and $readThreeTiming.Stages[0].Progress -eq 3 -and $readThreeTiming.Stages[0].ProgressMax -eq 3 -and $readThreeTiming.Stages[0].Note -like '*全部 3 个计划组*') 'single read step becomes Done after all planned groups appear in Block reads'
 $isolationRoot = Join-Path $run 'sync-isolation'; [void][IO.Directory]::CreateDirectory($isolationRoot)
 $badPlanPath = Join-Path $isolationRoot 'bad-plan.json'; $goodPlanPath = Join-Path $isolationRoot 'good-plan.json'
 Write-Fixture $badPlanPath $planText; Write-Fixture $goodPlanPath $planText
