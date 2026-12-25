@@ -4825,8 +4825,9 @@ function Write-Marker {
 # ------------------------------ 启动 ------------------------------
 try {
     $script:InitPhase = 'assembly'
-    # PresentationFramework 会传递加载 PresentationCore、WindowsBase、System.Xaml；
+    # 显式加载 PresentationCore，避免部分环境仅加载 PresentationFramework 时 RenderOptions 解析失败；
     # 启动期不再加载 System.Windows.Forms / System.Drawing（改在设置页浏览目录时按需加载）。
+    Add-Type -AssemblyName PresentationCore
     Add-Type -AssemblyName PresentationFramework
     # 在创建窗口前固定本进程的渲染方式，避免默认渲染路径已创建窗口却未显示内容。
     [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
