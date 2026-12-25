@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="LinksRoot" Background="{DynamicResource Brush.Canvas}">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Controls.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <Style x:Key="Links.PillButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
+        <Setter Property="Height" Value="32"/>
+        <Setter Property="Padding" Value="13,0"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type Button}">
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" SnapsToDevicePixels="True">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  RecognizesAccessKey="True"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+                  <Setter Property="Cursor" Value="Arrow"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="Links.PrimaryPillButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Primary}">
+        <Setter Property="Height" Value="32"/>
+        <Setter Property="Padding" Value="14,0"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type Button}">
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" SnapsToDevicePixels="True">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  RecognizesAccessKey="True"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentHover}"/>
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.AccentHover}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentHover}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.OnAccent}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+                  <Setter Property="Cursor" Value="Arrow"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="Links.RowActionButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Ghost}">
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Padding" Value="7,0"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type Button}">
+              <Border x:Name="Bd" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+                      BorderThickness="1" CornerRadius="7" SnapsToDevicePixels="True">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                  <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </ResourceDictionary>
+  </Grid.Resources>
+
+  <Grid.RowDefinitions>
+    <RowDefinition Height="42"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+  </Grid.RowDefinitions>
+
+  <!-- 顶部标题与操作栏 -->
+  <Grid Grid.Row="0" Margin="0,0,0,6">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+      <TextBlock Text="常用网址" Style="{StaticResource Text.H1}" VerticalAlignment="Center"/>
+      <Border x:Name="LinksCountPill" Background="{DynamicResource Brush.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Line}"
+              BorderThickness="1" CornerRadius="10" Padding="9,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
+        <TextBlock x:Name="LinksCountText" Text="0 项" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+      </Border>
+      <TextBlock Text="单击条目使用默认浏览器打开" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+    </StackPanel>
+
+    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+      <Border Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+              BorderThickness="1" CornerRadius="10" Height="32" Width="230" Margin="0,0,8,0" SnapsToDevicePixels="True">
+        <Grid Margin="10,0,6,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" FontFamily="Segoe MDL2 Assets" Text="&#xE721;" FontSize="11.5"
+                     Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+          <Grid Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock x:Name="LinksSearchPlaceholder" Text="搜索名称、分组或网址…" Style="{StaticResource Text.Caption}"
+                       FontSize="12" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBox x:Name="LinksSearch" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Brush.Text}"
+                     CaretBrush="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.UI}" FontSize="12"
+                     VerticalContentAlignment="Center" Padding="0" AutomationProperties.Name="搜索常用网址"/>
+          </Grid>
+          <Button x:Name="LinksSearchClear" Grid.Column="2" Content="✕" Style="{StaticResource Button.Ghost}"
+                  Width="22" Height="22" MinWidth="22" Padding="0" FontSize="10.5" Visibility="Collapsed"
+                  ToolTip="清空搜索" AutomationProperties.Name="清空搜索"/>
+        </Grid>
+      </Border>
+      <Button x:Name="LinksOpenData" Content="数据文件" Style="{StaticResource Links.PillButton}"
+              Margin="0,0,8,0" MinWidth="78" ToolTip="在资源管理器中查看 links.json 位置"/>
+      <Button x:Name="LinksAdd" Content="＋ 新增网址" Style="{StaticResource Links.PrimaryPillButton}" MinWidth="104"/>
+    </StackPanel>
+  </Grid>
+
+  <!-- 恢复 / 提示横幅 -->
+  <Border x:Name="LinksNoticeBar" Grid.Row="1" Background="{DynamicResource Brush.SurfaceAlt}"
+          BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="10"
+          Padding="12,7" Margin="0,2,0,10" Visibility="Collapsed">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <Border x:Name="LinksNoticeDot" Grid.Column="0" Width="7" Height="7" CornerRadius="4"
+              Background="{DynamicResource Brush.Accent}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+      <TextBlock x:Name="LinksNoticeText" Grid.Column="1" Style="{StaticResource Text.Body}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      <Button x:Name="LinksNoticeClose" Grid.Column="2" Content="✕" Style="{StaticResource Button.Ghost}"
+              Width="22" Height="22" MinWidth="22" Padding="0" Margin="8,0,0,0" ToolTip="关闭提示"/>
+    </Grid>
+  </Border>
+
+  <!-- 主内容区（自定义窄垂直滚动条，无隐式 ScrollBar 样式） -->
+  <ScrollViewer x:Name="LinksScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer.Template>
+      <ControlTemplate TargetType="{x:Type ScrollViewer}">
+        <Grid Background="{TemplateBinding Background}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Grid.Column="0"
+                                  CanContentScroll="{TemplateBinding CanContentScroll}"
+                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  Margin="{TemplateBinding Padding}"/>
+          <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Orientation="Vertical"
+                     Style="{StaticResource ScrollBar.Settings}"
+                     Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                     Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                     Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+        </Grid>
+      </ControlTemplate>
+    </ScrollViewer.Template>
+
+    <Grid>
+      <!-- 初始空态引导卡 -->
+      <Border x:Name="LinksEmptyCard" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+              BorderThickness="1" CornerRadius="18" Padding="34,30" MaxWidth="460"
+              HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,12,0,20">
+        <StackPanel HorizontalAlignment="Center">
+          <Border Width="54" Height="54" CornerRadius="27" Background="{DynamicResource Brush.AccentSoft}"
+                  HorizontalAlignment="Center">
+            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" FontSize="22"
+                       Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock Text="还没有收藏常用网址" FontSize="15.5" FontWeight="SemiBold"
+                     Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" Margin="0,14,0,6"/>
+          <TextBlock Text="可将公司内部系统、文档平台、测试看板或工具链接整理到此处。当前页面默认留白，点击下方按钮即可随时新增，数据保存在本地 links.json。"
+                     Style="{StaticResource Text.Caption}" FontSize="12" TextWrapping="Wrap"
+                     TextAlignment="Center" MaxWidth="360"/>
+          <Button x:Name="LinksEmptyAdd" Content="＋ 添加第一条网址" Style="{StaticResource Links.PrimaryPillButton}"
+                  HorizontalAlignment="Center" Margin="0,18,0,0" MinWidth="136"/>
+        </StackPanel>
+      </Border>
+
+      <!-- 搜索无匹配卡 -->
+      <Border x:Name="LinksNoMatchCard" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+              BorderThickness="1" CornerRadius="16" Padding="28,24" MaxWidth="380"
+              HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+        <StackPanel HorizontalAlignment="Center">
+          <TextBlock Text="没有找到匹配的网址" FontSize="14" FontWeight="Medium"
+                     Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center"/>
+          <TextBlock Text="尝试换个关键词，或清空搜索条件查看全部分组。" Style="{StaticResource Text.Caption}"
+                     Margin="0,6,0,14" HorizontalAlignment="Center"/>
+          <Button x:Name="LinksResetSearch" Content="清除搜索" Style="{StaticResource Links.PillButton}"
+                  HorizontalAlignment="Center" MinWidth="92"/>
+        </StackPanel>
+      </Border>
+
+      <!-- Homepage 多列分组卡片宿主 -->
+      <Grid x:Name="LinksColumnsHost" Visibility="Collapsed" VerticalAlignment="Top" Margin="0,2,2,8"/>
+    </Grid>
+  </ScrollViewer>
+</Grid>
