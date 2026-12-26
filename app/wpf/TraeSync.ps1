@@ -1,7 +1,19 @@
 ﻿. (Join-Path $PSScriptRoot 'TraeGuide.ps1')
+$script:WbTraeApiFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'UsageTraeApi.ps1'
+if ([IO.File]::Exists($script:WbTraeApiFile)) { . $script:WbTraeApiFile }
 
 function script:Test-WbTraeSaved {
     return [IO.File]::Exists((Join-Path $script:StateDir 'usage\trae-usage-latest.json'))
+}
+
+function script:Import-WbTraeApiModule {
+    return [bool](Get-Command Test-WbTraeCredentials -ErrorAction SilentlyContinue)
+}
+
+function script:Test-WbTraeApiConfigured {
+    if (-not (Import-WbTraeApiModule)) { return $false }
+    $dbPath = Join-Path $script:StateDir 'usage\usage.db'
+    return (Test-WbTraeCredentials $dbPath)
 }
 
 function script:Set-WbTraeStatus([string]$Message, [string]$State) {
@@ -21,6 +33,8 @@ function script:Set-WbTraeStatus([string]$Message, [string]$State) {
 
 function script:Get-WbTraeStepText([string]$Step) {
     switch ($Step) {
+        'ApiLogin' { '正在登录 TRAE 企业版接口（免浏览器）…' }
+        'ApiFetch' { '正在拉取近 30 天用量明细…' }
         'Open'     { '正在打开专用浏览器窗口…' }
         'Login'    { '请在刚打开的专用窗口中登录 TRAE 企业版。' }
         'Navigate' { '请在专用窗口进入「个人用量 → 用量管理」。' }
@@ -46,41 +60,50 @@ function script:Request-WbTraeCancel([switch]$Restart) {
     Show-WbTraeGuide 'Running'
 }
 
-function script:Start-WbTraeRefresh([switch]$Automatic, [switch]$Interactive, [switch]$Retry) {
+function script:Start-WbTraeRefresh([switch]$Automatic, [switch]$Interactive, [switch]$Retry, [switch]$UseApi) {
     if ($script:Closed) { return }
     if ($script:TraeJob) {
         if (-not $Automatic) { Show-WbTraeGuide 'Running' }
         return
     }
     $dir = Join-Path $script:StateDir 'usage'
+    $hasApiCreds = Test-WbTraeApiConfigured
+    $runApi = [bool]($UseApi -or ($hasApiCreds -and -not $Interactive))
     if ($Automatic) {
-        if ($script:IsAutomatedRun -or -not [IO.Directory]::Exists((Join-Path $dir 'trae-browser-profile')) -or
-            -not (Test-WbTraeSaved)) { return }
+        $hasProfile = [IO.Directory]::Exists((Join-Path $dir 'trae-browser-profile'))
+        if ($script:IsAutomatedRun -or (-not $hasApiCreds -and -not $hasProfile) -or -not (Test-WbTraeSaved)) { return }
         $settings = Join-Path $dir 'settings.json'
         if ([IO.File]::Exists($settings)) {
             $saved = [IO.File]::ReadAllText($settings, [Text.Encoding]::UTF8) | ConvertFrom-Json
             if ($null -ne $saved.AutoTrae -and -not $saved.AutoTrae) { return }
         }
-    } elseif (-not $Interactive -and -not $Retry) {
+    } elseif (-not $Interactive -and -not $Retry -and -not $UseApi) {
         if ($script:TraeState -eq 'Failed') { Show-WbTraeGuide 'Failed'; return }
-        if ($script:TraeState -eq 'Login' -or -not (Test-WbTraeSaved)) { Show-WbTraeGuide 'Intro'; return }
+        if ($script:TraeState -eq 'Login') { Show-WbTraeGuide 'Intro'; return }
+        if (-not $hasApiCreds -and -not (Test-WbTraeSaved)) { Show-WbTraeGuide 'Intro'; return }
     }
     $worker = {
-        param($app, $db, $auto, $progress, $interactive)
+        param($app, $db, $auto, $progress, $interactive, $useApi)
         $ErrorActionPreference = 'Stop'
         . (Join-Path $app 'UsageStore.ps1')
-        . (Join-Path $app 'UsageTraeBrowser.ps1')
-        $result = Invoke-WbTraeBrowserSync -DbPath $db -Automatic:$auto -Progress $progress -Interactive:$interactive
+        if ($useApi) {
+            . (Join-Path $app 'UsageTraeApi.ps1')
+            $result = Invoke-WbTraeApiSync -DbPath $db -Automatic:$auto -Progress $progress
+        } else {
+            . (Join-Path $app 'UsageTraeBrowser.ps1')
+            $result = Invoke-WbTraeBrowserSync -DbPath $db -Automatic:$auto -Progress $progress -Interactive:$interactive
+        }
         [pscustomobject]@{NeedsLogin=$result.NeedsLogin; CountRows=$result.RowCount; Downloaded=$result.Downloaded
-                          TotalTokens=$result.TotalTokens; BillableTokens=$result.BillableTokens; Calls=$result.Calls}
+                          TotalTokens=$result.TotalTokens; BillableTokens=$result.BillableTokens; Calls=$result.Calls
+                          SyncMode=$(if ($useApi) { 'api' } else { 'browser' })}
     }
     $ps = [powershell]::Create()
-    $step = if ($Interactive) { 'Open' } else { 'Check' }
+    $step = if ($runApi) { 'ApiLogin' } elseif ($Interactive) { 'Open' } else { 'Check' }
     $progress = [hashtable]::Synchronized(@{Step=$step; Cancel=$false})
     try {
-        [void]$ps.AddScript($worker.ToString()).AddArgument((Split-Path $script:WpfDir -Parent)).AddArgument((Join-Path $dir 'usage.db')).AddArgument([bool]$Automatic).AddArgument($progress).AddArgument([bool]$Interactive)
+        [void]$ps.AddScript($worker.ToString()).AddArgument((Split-Path $script:WpfDir -Parent)).AddArgument((Join-Path $dir 'usage.db')).AddArgument([bool]$Automatic).AddArgument($progress).AddArgument([bool]$Interactive).AddArgument([bool]$runApi)
         $script:TraeJob = @{ Ps=$ps; Async=$ps.BeginInvoke(); Progress=$progress; Shown=$step
-                             Interactive=[bool]$Interactive; Automatic=[bool]$Automatic; Previous=$script:TraeState }
+                             Interactive=[bool]$Interactive; Automatic=[bool]$Automatic; UseApi=[bool]$runApi; Previous=$script:TraeState }
     } catch {
         $ps.Dispose()
         throw
@@ -93,15 +116,15 @@ function script:Start-WbTraeRefresh([switch]$Automatic, [switch]$Interactive, [s
 
 function script:Set-WbTraeFailure([string]$Message, [string]$Step) {
     $script:TraeFailureAction = 'Retry'
-    if ($Message -match '重新登录|登录超时|登录窗口已关闭|浏览器启动失败|未识别到官方用量') {
+    if ($Message -match '重新登录|登录超时|登录窗口已关闭|浏览器启动失败|未识别到官方用量|登录失败|凭据无法解密') {
         $script:TraeFailureAction = 'Login'
     } elseif ($Message -match '默认浏览器|默认 HTTPS') {
         $script:TraeFailureAction = 'Official'
         $Message = '请将 Chrome 或 Edge 设为 Windows 默认浏览器，再重新连接。也可以打开官网查看用量并手工录入额度。'
     } elseif ($Step -eq 'Save') {
         $Message = '本地数据保存失败，请检查磁盘空间和数据目录权限。'
-    } elseif ($Message -notmatch '官方|官网|用量|导出|明细|浏览器|账号') {
-        $Message = '无法完成同步，请检查网络和专用窗口是否仍打开，然后重试。'
+    } elseif ($Message -notmatch '官方|官网|用量|导出|明细|浏览器|账号|接口|TRAE') {
+        $Message = '无法完成同步，请检查网络后重试。'
     }
     if ($Message -match '登录窗口已关闭') { $Message = '专用窗口已关闭或连接中断。请重新打开窗口，登录后保留用量页面。' }
     $script:TraeFailure = $Message
@@ -157,8 +180,9 @@ function script:Invoke-WbTraeTick {
         return
     }
     $script:TraeSuccessAt = [datetimeoffset]::Now
+    $modeLabel = if ($result.SyncMode -eq 'api') { '直连' } else { '' }
     $verb = if ($result.Downloaded) { '已更新' } else { '已检查，无变化' }
-    Set-WbTraeStatus ("TRAE {0} · {1} 条 · {2:HH:mm}" -f $verb,$result.CountRows,$script:TraeSuccessAt) 'Connected'
+    Set-WbTraeStatus ("TRAE {0}{1} · {2} 条 · {3:HH:mm}" -f $modeLabel,$verb,$result.CountRows,$script:TraeSuccessAt) 'Connected'
     if ($show) {
         if ($job.Automatic) { Hide-WbTraeGuide }
         else { $script:TraeResult = $result; Show-WbTraeGuide 'Done' }

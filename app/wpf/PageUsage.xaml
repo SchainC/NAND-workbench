@@ -199,6 +199,110 @@
         <Setter Property="FontSize" Value="10"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
+      <Style x:Key="Usage.ChartSlot" TargetType="{x:Type Grid}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Style.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+          </Trigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Usage.GridRow" TargetType="{x:Type DataGridRow}" BasedOn="{StaticResource DataGrid.Row}">
+        <Setter Property="Cursor" Value="Hand"/>
+      </Style>
+      <Style x:Key="Usage.NumericColumnHeader" TargetType="{x:Type DataGridColumnHeader}" BasedOn="{StaticResource DataGrid.ColumnHeader}">
+        <Setter Property="HorizontalContentAlignment" Value="Right"/>
+      </Style>
+      <Style x:Key="Usage.SearchBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource TextBox.Base}">
+        <Setter Property="Padding" Value="0,3"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="{x:Type TextBox}">
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                             Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                             Margin="8,0,4,0" IsHitTestVisible="False"/>
+                  <Grid Grid.Column="1" VerticalAlignment="Center">
+                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="Placeholder" Text="搜索模型 / ID / 原因…" FontSize="11.5"
+                               Foreground="{DynamicResource Brush.TextMuted}" Opacity="0.72"
+                               VerticalAlignment="Center" Margin="2,0,0,0" TextTrimming="CharacterEllipsis"
+                               IsHitTestVisible="False" Visibility="Collapsed"/>
+                  </Grid>
+                  <Button x:Name="PART_ClearButton" Grid.Column="2" Content="×" Width="20" Height="20" MinWidth="0"
+                          Padding="0" Margin="2,0,3,0" FontSize="12" Focusable="False" Cursor="Hand"
+                          Foreground="{DynamicResource Brush.TextMuted}" Background="Transparent" BorderThickness="0"
+                          VerticalAlignment="Center" ToolTip="清空搜索" AutomationProperties.Name="清空搜索">
+                    <Button.Template>
+                      <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="ClearBd" Background="{TemplateBinding Background}" CornerRadius="4">
+                          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="ClearBd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Button.Template>
+                  </Button>
+                </Grid>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="Text" Value="">
+                  <Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/>
+                  <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <ControlTemplate x:Key="Usage.HorizontalScrollBarTemplate" TargetType="{x:Type ScrollBar}">
+        <Grid Background="Transparent">
+          <Track x:Name="PART_Track" Orientation="Horizontal" IsDirectionReversed="False"
+                 Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                 Value="{TemplateBinding Value}" ViewportSize="{TemplateBinding ViewportSize}">
+            <Track.DecreaseRepeatButton>
+              <RepeatButton Command="ScrollBar.PageLeftCommand" Background="Transparent" BorderThickness="0" Opacity="0" Focusable="False" IsTabStop="False"/>
+            </Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton>
+              <RepeatButton Command="ScrollBar.PageRightCommand" Background="Transparent" BorderThickness="0" Opacity="0" Focusable="False" IsTabStop="False"/>
+            </Track.IncreaseRepeatButton>
+            <Track.Thumb>
+              <Thumb>
+                <Thumb.Template>
+                  <ControlTemplate TargetType="{x:Type Thumb}">
+                    <Border x:Name="ThumbVisual" Background="{DynamicResource Brush.TextMuted}" CornerRadius="3" Margin="1,2" Opacity="0.35"/>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="ThumbVisual" Property="Opacity" Value="0.7"/>
+                      </Trigger>
+                      <Trigger Property="IsDragging" Value="True">
+                        <Setter TargetName="ThumbVisual" Property="Opacity" Value="0.85"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Thumb.Template>
+              </Thumb>
+            </Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate>
+      <Style x:Key="Usage.HorizontalScrollBar" TargetType="{x:Type ScrollBar}">
+        <Setter Property="Height" Value="8"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Template" Value="{StaticResource Usage.HorizontalScrollBarTemplate}"/>
+      </Style>
       <ControlTemplate x:Key="Usage.VerticalScrollViewerTemplate" TargetType="{x:Type ScrollViewer}">
         <Grid Background="{TemplateBinding Background}">
           <Grid.ColumnDefinitions>
@@ -219,6 +323,7 @@
                      Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
                      Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
           <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Grid.Column="0" Orientation="Horizontal"
+                     Style="{StaticResource Usage.HorizontalScrollBar}"
                      Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}"
                      Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
                      Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"/>
@@ -299,8 +404,16 @@
           <TextBlock Text="▾" FontSize="9" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
         </StackPanel>
       </Button>
-      <TextBlock x:Name="UsageStatus" Grid.Column="5" Grid.ColumnSpan="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Text="待查询" Margin="12,0,0,0"
+      <TextBlock x:Name="UsageStatus" Grid.Column="5" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Text="待查询" Margin="12,0,0,0"
                  HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+      <Button x:Name="UsageScrollTop" Grid.Column="6" Visibility="Collapsed" Margin="8,0,0,0"
+              Height="26" MinWidth="0" Padding="9,0" VerticalAlignment="Center" Style="{StaticResource Button.Subtle}"
+              ToolTip="回到顶部" AutomationProperties.Name="回到顶部">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="↑" FontSize="11" Margin="0,0,4,0" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"/>
+          <TextBlock Text="顶部" FontSize="11.5" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
     </Grid>
 
     <!-- ==================== 主体（页面级滚动，和 CC Switch 一致） ==================== -->
@@ -483,7 +596,7 @@
               <TextBlock x:Name="UsageDrill" Grid.Column="2" Text="Claude Code 本地统计" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"
                          ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
               <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBox x:Name="UsageSearch" Style="{StaticResource TextBox.Base}" Height="27" Width="170" Margin="0,0,6,0" AutomationProperties.Name="搜索请求或模型" ToolTip="只搜索明细记录（模型、ID、结束原因）"/>
+                <TextBox x:Name="UsageSearch" Style="{StaticResource Usage.SearchBox}" Height="28" Width="196" Margin="0,0,6,0" AutomationProperties.Name="搜索请求或模型" ToolTip="只搜索明细记录（模型、ID、结束原因）"/>
                 <Button x:Name="UsageColumnsButton" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="0" Padding="7,0" ToolTip="显示的列" AutomationProperties.Name="显示的列">
                   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="▦" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
@@ -494,8 +607,22 @@
               </StackPanel>
             </Grid>
             <Grid Grid.Row="1" Margin="1,0">
-              <DataGrid x:Name="UsageGrid" Style="{StaticResource DataGrid.Base}" RowHeight="30" ColumnHeaderHeight="32"
-                        MinHeight="120" MaxHeight="420" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="用量明细"/>
+              <DataGrid x:Name="UsageGrid" Style="{StaticResource DataGrid.Base}" RowStyle="{StaticResource Usage.GridRow}"
+                        RowHeight="30" ColumnHeaderHeight="32" MinHeight="120"
+                        VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Auto"
+                        ScrollViewer.CanContentScroll="False" AutomationProperties.Name="用量明细">
+                <DataGrid.Resources>
+                  <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource ScrollBar.Settings}">
+                    <Style.Triggers>
+                      <Trigger Property="Orientation" Value="Horizontal">
+                        <Setter Property="Width" Value="Auto"/>
+                        <Setter Property="Height" Value="8"/>
+                        <Setter Property="Template" Value="{StaticResource Usage.HorizontalScrollBarTemplate}"/>
+                      </Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </DataGrid.Resources>
+              </DataGrid>
               <TextBlock x:Name="UsageGridEmpty" Text="暂无符合条件的请求记录" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Grid>
             <Grid x:Name="UsagePager" Grid.Row="2" Margin="12,0" Height="38">
@@ -643,6 +770,23 @@
               </StackPanel>
             </Border>
 
+            <TextBlock Text="TRAE 账号直连（免浏览器）" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,16">
+              <StackPanel Margin="14,12,14,12">
+                <TextBlock x:Name="TraeSettingsCredStatus" Text="未配置账号密码；配置后同步直接调接口，无需打开浏览器。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                <TextBlock Text="登录邮箱" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+                <TextBox x:Name="TraeSettingsEmail" Style="{StaticResource TextBox.Base}" Height="30" Margin="0,0,0,8" AutomationProperties.Name="TRAE 登录邮箱"/>
+                <TextBlock Text="登录密码（已保存时留空可直接同步）" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+                <PasswordBox x:Name="TraeSettingsPassword" Style="{StaticResource PasswordBox.Base}" Height="30" Margin="0,0,0,6" AutomationProperties.Name="TRAE 登录密码"/>
+                <TextBlock x:Name="TraeSettingsCredError" Text="" Style="{StaticResource Text.Error}" Visibility="Collapsed" Margin="0,0,0,6"/>
+                <TextBlock Text="密码使用本机 Windows DPAPI 加密保存，仅用于直连 TRAE 接口。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="TraeSettingsClearCred" Content="清除凭据" Style="{StaticResource Button.Ghost}" Height="28" Padding="10,0" Margin="0,0,6,0" IsEnabled="False"/>
+                  <Button x:Name="TraeSettingsSaveSync" Content="保存并同步" Style="{StaticResource Button.Primary}" Height="28" Padding="12,0"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
             <TextBlock Text="TRAE 套餐" Style="{StaticResource Text.Caption}" FontWeight="SemiBold" Margin="0,0,0,6"/>
             <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,14">
               <StackPanel>
@@ -688,6 +832,33 @@
                       Template="{StaticResource Usage.VerticalScrollViewerTemplate}">
           <StackPanel Margin="24,0,24,16">
             <TextBlock x:Name="TraeHint" TextWrapping="Wrap" Style="{StaticResource Text.Body}" AutomationProperties.LiveSetting="Polite"/>
+            <Border x:Name="TraeDirectLogin" Visibility="Collapsed" Background="{DynamicResource Brush.SurfaceAlt}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="14,12" CornerRadius="8" Margin="0,12,0,4">
+              <StackPanel>
+                <TextBlock Text="免浏览器直连（推荐 · 约 1~2 秒）" Style="{StaticResource Text.Section}" FontWeight="SemiBold"/>
+                <TextBlock Text="使用 TRAE 企业版邮箱和密码直接调接口拉取近 30 天明细，全程不打开浏览器。密码仅以本机 Windows DPAPI 加密保存。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,10"/>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Text="登录邮箱" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+                    <TextBox x:Name="TraeGuideEmail" Style="{StaticResource TextBox.Base}" Height="30" AutomationProperties.Name="TRAE 直连邮箱"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Text="登录密码" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+                    <PasswordBox x:Name="TraeGuidePassword" Style="{StaticResource PasswordBox.Base}" Height="30" AutomationProperties.Name="TRAE 直连密码"/>
+                  </StackPanel>
+                </Grid>
+                <TextBlock x:Name="TraeGuideCredError" Text="" Style="{StaticResource Text.Error}" Visibility="Collapsed" Margin="0,6,0,0"/>
+                <DockPanel Margin="0,10,0,0">
+                  <Button x:Name="TraeGuideApiSync" DockPanel.Dock="Right" Content="保存并直连同步" Style="{StaticResource Button.Primary}" Height="30" Padding="14,0"/>
+                  <TextBlock Text="若企业仅支持扫码/SSO 登录，请改用下方浏览器方式。" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
             <StackPanel x:Name="TraeSteps" Margin="0,2,0,0"/>
             <Border x:Name="TraeAddress" Background="{DynamicResource Brush.SurfaceAlt}" Padding="12,8" CornerRadius="8" Margin="0,14,0,0">
               <StackPanel>

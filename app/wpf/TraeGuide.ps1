@@ -34,6 +34,37 @@ function script:Connect-WbTraeGuide {
         else { Hide-WbTraeGuide }
     })
     $root.FindName('TraeReopen').Add_Click({ Request-WbTraeCancel -Restart })
+    $invokeGuideApiSync = {
+        $root = $script:Usage.View.Root
+        $email = $root.FindName('TraeGuideEmail').Text.Trim()
+        $pwdBox = $root.FindName('TraeGuidePassword')
+        $password = $pwdBox.Password
+        $err = $root.FindName('TraeGuideCredError')
+        $err.Visibility = 'Collapsed'; $err.Text = ''
+        $dbPath = Join-Path $script:StateDir 'usage\usage.db'
+        try {
+            if (-not (Import-WbTraeApiModule)) { throw '找不到 TRAE 直连模块 UsageTraeApi.ps1。' }
+            $saved = Get-WbTraeCredentialSummary $dbPath
+            if ($password) {
+                Save-WbTraeCredentials -DbPath $dbPath -Email $email -Password $password
+                $pwdBox.Clear()
+            } elseif ($saved -and (-not $email -or $email -ceq $saved.Email)) {
+                # Reuse existing encrypted credentials without re-entering password.
+            } else {
+                throw '请输入 TRAE 企业版登录邮箱和密码。'
+            }
+            if (Get-Command Update-WbTraeSettingsCredentialsUi -ErrorAction SilentlyContinue) { Update-WbTraeSettingsCredentialsUi }
+            Start-WbTraeRefresh -UseApi
+        } catch {
+            $err.Text = $_.Exception.Message
+            $err.Visibility = 'Visible'
+        }
+    }
+    $root.FindName('TraeGuideApiSync').Add_Click($invokeGuideApiSync)
+    $root.FindName('TraeGuidePassword').Add_KeyDown({
+        param($sender, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Enter) { & $invokeGuideApiSync; $e.Handled = $true }
+    }.GetNewClosure())
     $root.FindName('TraeCopy').Add_Click({
         $root = $script:Usage.View.Root
         $url = $root.FindName('TraeUrl')
@@ -129,6 +160,7 @@ function script:Show-WbTraeGuide([string]$Mode) {
     $steps.Children.Clear()
     $success = $Mode -eq 'Done'
     $address = $Mode -eq 'Intro'
+    $directLogin = $Mode -eq 'Intro'
     $reopen = $false
     $canCancel = $true
     $cancel = '取消'
@@ -136,32 +168,57 @@ function script:Show-WbTraeGuide([string]$Mode) {
     switch ($Mode) {
         'Intro' {
             $title = if ($script:TraeState -eq 'Login') { '重新登录 TRAE 企业版' } else { '连接 TRAE 企业版' }
-            $hint = '先在工作台打开的专用窗口登录，再由工作台自动获取用量。'
-            Add-WbTraeGuideStep $steps 1 '打开专用窗口' '点击下方按钮，将使用默认浏览器 Chrome 或 Edge 打开新窗口。' 0
+            $hint = '推荐在下方直接输入企业版邮箱和密码（免浏览器，约 1~2 秒完成）；若公司仅支持扫码或 SSO 登录，也可通过浏览器窗口登录。'
+            Add-WbTraeGuideStep $steps 1 '打开专用窗口（浏览器备用方式）' '点击下方「打开浏览器并登录」，将使用 Chrome 或 Edge 打开新窗口。' 0
             Add-WbTraeGuideStep $steps 2 '登录企业账号' '请在新窗口中登录。日常浏览器里的登录状态不会自动带过来。' 0
             Add-WbTraeGuideStep $steps 3 '进入「个人用量 → 用量管理」' '如果已经看到用量明细，停留在此页即可。' 0
             Add-WbTraeGuideStep $steps 4 '等待自动同步' '工作台会导出近 30 天的明细。请勿关闭窗口，无需手动下载。' 0
-            $note = '登录状态保存在本机的专用浏览器配置中。工作台无需你的密码。'
+            $note = '直连密码以本机 Windows DPAPI 加密保存；浏览器方式则仅保留独立配置目录。'
             $next = '打开浏览器并登录'
+            $dbPath = Join-Path $script:StateDir 'usage\usage.db'
+            $savedCred = if (Import-WbTraeApiModule) { Get-WbTraeCredentialSummary $dbPath } else { $null }
+            $emailBox = $root.FindName('TraeGuideEmail')
+            $pwdBox = $root.FindName('TraeGuidePassword')
+            $errBox = $root.FindName('TraeGuideCredError')
+            if ($savedCred -and -not $emailBox.Text) { $emailBox.Text = $savedCred.Email }
+            $pwdBox.Clear()
+            $errBox.Visibility = 'Collapsed'; $errBox.Text = ''
+            $root.FindName('TraeGuideApiSync').Content = if ($savedCred) { '直连同步（免浏览器）' } else { '保存并直连同步' }
         }
         'Running' {
             $job = $script:TraeJob
-            $title = '正在同步 TRAE 用量'
             $step = $job.Progress.Step
-            if ($step -eq 'Login' -and -not $job.Interactive) { $step = 'Check' }
-            $position = @{Check=1; Open=1; Login=2; Navigate=3; Page=3; Select=4; Export=4; Download=4; Save=5}[$step]
-            $hint = Get-WbTraeStepText $step
-            $first = if ($job.Interactive) { '打开专用浏览器窗口' } else { '启动后台浏览器' }
-            $second = if ($job.Interactive) { '登录 TRAE 企业版' } else { '检查登录状态' }
-            $labels = @($first, $second, '识别个人用量页面', '获取近 30 天明细', '更新本地数据')
-            for ($i=0; $i -lt $labels.Count; $i++) { Add-WbTraeGuideStep $steps ($i+1) $labels[$i] '' $position }
-            $address = $job.Interactive -and $step -in 'Login','Navigate','Page'
-            $reopen = $address -and -not $job.Progress.Cancel
-            $canCancel = $step -ne 'Save' -and -not $job.Progress.Cancel
-            if ($job.Progress.Cancel) { $hint = '正在关闭专用窗口，请稍候…' }
-            $note = if ($address) { '请保持专用窗口打开，工作台识别到用量后会自动继续。' } else { '可以在后台继续，点击用量页右上角的「查看进度」可返回。' }
-            $next = '后台继续'
-            $cancel = '取消同步'
+            if ($job.UseApi) {
+                $title = '正在直连同步 TRAE 用量'
+                $position = @{ApiLogin=1; ApiFetch=2; Save=3}[$step]
+                if (-not $position) { $position = 1 }
+                $hint = Get-WbTraeStepText $step
+                $labels = @('连接 TRAE 企业版接口', '拉取近 30 天用量明细', '更新本地数据')
+                for ($i=0; $i -lt $labels.Count; $i++) { Add-WbTraeGuideStep $steps ($i+1) $labels[$i] '' $position }
+                $address = $false
+                $reopen = $false
+                $canCancel = $step -ne 'Save' -and -not $job.Progress.Cancel
+                if ($job.Progress.Cancel) { $hint = '正在取消同步，请稍候…' }
+                $note = '纯接口直连，不会打开浏览器窗口；也可点「后台继续」在后台完成。'
+                $next = '后台继续'
+                $cancel = '取消同步'
+            } else {
+                $title = '正在同步 TRAE 用量'
+                if ($step -eq 'Login' -and -not $job.Interactive) { $step = 'Check' }
+                $position = @{Check=1; Open=1; Login=2; Navigate=3; Page=3; Select=4; Export=4; Download=4; Save=5}[$step]
+                $hint = Get-WbTraeStepText $step
+                $first = if ($job.Interactive) { '打开专用浏览器窗口' } else { '启动后台浏览器' }
+                $second = if ($job.Interactive) { '登录 TRAE 企业版' } else { '检查登录状态' }
+                $labels = @($first, $second, '识别个人用量页面', '获取近 30 天明细', '更新本地数据')
+                for ($i=0; $i -lt $labels.Count; $i++) { Add-WbTraeGuideStep $steps ($i+1) $labels[$i] '' $position }
+                $address = $job.Interactive -and $step -in 'Login','Navigate','Page'
+                $reopen = $address -and -not $job.Progress.Cancel
+                $canCancel = $step -ne 'Save' -and -not $job.Progress.Cancel
+                if ($job.Progress.Cancel) { $hint = '正在关闭专用窗口，请稍候…' }
+                $note = if ($address) { '请保持专用窗口打开，工作台识别到用量后会自动继续。' } else { '可以在后台继续，点击用量页右上角的「查看进度」可返回。' }
+                $next = '后台继续'
+                $cancel = '取消同步'
+            }
         }
         'Failed' {
             $title = 'TRAE 同步未完成'
@@ -194,6 +251,7 @@ function script:Show-WbTraeGuide([string]$Mode) {
     $root.FindName('TraeCancel').Content = $cancel
     $root.FindName('TraeCancel').IsEnabled = $canCancel
     $root.FindName('TraeCancel').Visibility = if ($success) { 'Collapsed' } else { 'Visible' }
+    $root.FindName('TraeDirectLogin').Visibility = if ($directLogin) { 'Visible' } else { 'Collapsed' }
     $root.FindName('TraeAddress').Visibility = if ($address) { 'Visible' } else { 'Collapsed' }
     $root.FindName('TraeReopen').Visibility = if ($reopen) { 'Visible' } else { 'Collapsed' }
     $root.FindName('TraeSummary').Visibility = $root.FindName('TraeAuto').Visibility = if ($success) { 'Visible' } else { 'Collapsed' }

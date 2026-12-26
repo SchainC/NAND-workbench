@@ -348,6 +348,34 @@ function script:Close-WbUsageSettingsSheet {
     $script:Usage.View.Root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Collapsed
 }
 
+function script:Update-WbTraeSettingsCredentialsUi {
+    if (-not $script:Usage.View) { return }
+    $root = $script:Usage.View.Root
+    $status = $root.FindName('TraeSettingsCredStatus')
+    $emailBox = $root.FindName('TraeSettingsEmail')
+    $pwdBox = $root.FindName('TraeSettingsPassword')
+    $clearBtn = $root.FindName('TraeSettingsClearCred')
+    $saveBtn = $root.FindName('TraeSettingsSaveSync')
+    $err = $root.FindName('TraeSettingsCredError')
+    if (-not $status) { return }
+    $err.Visibility = [System.Windows.Visibility]::Collapsed
+    $err.Text = ''
+    $pwdBox.Clear()
+    $summary = if ((Get-Command Import-WbTraeApiModule -ErrorAction SilentlyContinue) -and (Import-WbTraeApiModule)) {
+        Get-WbTraeCredentialSummary $script:Usage.DbPath
+    } else { $null }
+    if ($summary) {
+        $emailBox.Text = $summary.Email
+        $status.Text = "已保存本机加密凭据（$($summary.Email)）· 同步时直接调用接口，不打开浏览器。"
+        $clearBtn.IsEnabled = $true
+        $saveBtn.Content = '保存并同步'
+    } else {
+        $status.Text = '未配置账号密码；配置后同步直接调接口，无需打开浏览器。'
+        $clearBtn.IsEnabled = $false
+        $saveBtn.Content = '保存并同步'
+    }
+}
+
 function script:Connect-WbUsageSettingsSheet {
     if ($script:Usage.SettingsControlsBound) { return }
     $script:Usage.SettingsControlsBound = $true
@@ -377,6 +405,48 @@ function script:Connect-WbUsageSettingsSheet {
         $script:Usage.View.Root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Collapsed
         Show-WbUsageCalibration
     })
+    $saveSettingsCredAndSync = {
+        $r = $script:Usage.View.Root
+        $email = $r.FindName('TraeSettingsEmail').Text.Trim()
+        $pwdBox = $r.FindName('TraeSettingsPassword')
+        $password = $pwdBox.Password
+        $err = $r.FindName('TraeSettingsCredError')
+        $err.Visibility = [System.Windows.Visibility]::Collapsed; $err.Text = ''
+        try {
+            if (-not (Import-WbTraeApiModule)) { throw '找不到 TRAE 直连模块 UsageTraeApi.ps1。' }
+            $saved = Get-WbTraeCredentialSummary $script:Usage.DbPath
+            if ($password) {
+                Save-WbTraeCredentials -DbPath $script:Usage.DbPath -Email $email -Password $password
+                $pwdBox.Clear()
+            } elseif ($saved -and (-not $email -or $email -ceq $saved.Email)) {
+                # Reuse existing encrypted credentials.
+            } else {
+                throw '请输入 TRAE 登录邮箱和密码。'
+            }
+            Update-WbTraeSettingsCredentialsUi
+            Close-WbUsageSettingsSheet
+            Start-WbTraeRefresh -UseApi
+        } catch {
+            $err.Text = $_.Exception.Message
+            $err.Visibility = [System.Windows.Visibility]::Visible
+        }
+    }
+    $root.FindName('TraeSettingsSaveSync').Add_Click($saveSettingsCredAndSync)
+    $root.FindName('TraeSettingsPassword').Add_KeyDown({
+        param($sender, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Enter) { & $saveSettingsCredAndSync; $e.Handled = $true }
+    }.GetNewClosure())
+    $root.FindName('TraeSettingsClearCred').Add_Click({
+        try {
+            if (Import-WbTraeApiModule) { Remove-WbTraeCredentials $script:Usage.DbPath }
+            $script:Usage.View.Root.FindName('TraeSettingsEmail').Text = ''
+            Update-WbTraeSettingsCredentialsUi
+        } catch {
+            $err = $script:Usage.View.Root.FindName('TraeSettingsCredError')
+            $err.Text = $_.Exception.Message
+            $err.Visibility = [System.Windows.Visibility]::Visible
+        }
+    })
 }
 
 function script:Show-WbUsageSettings {
@@ -393,6 +463,7 @@ function script:Show-WbUsageSettings {
     if ($script:Usage.App -eq 'trae') { $syncStatus = Get-WbUsageStatusText }
     if ($script:TraeStatus -and $script:Usage.App -ne 'claude') { $syncStatus = [string]$script:TraeStatus }
     $root.FindName('UsageSettingsSyncStatus').Text = $syncStatus
+    Update-WbTraeSettingsCredentialsUi
     Connect-WbUsageSettingsSheet
     $root.FindName('UsageSettingsOverlay').Visibility = [System.Windows.Visibility]::Visible
 }

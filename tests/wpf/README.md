@@ -19,6 +19,7 @@ powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\dppm-ui-test.ps
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-claude-test.ps1')
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-store-test.ps1')
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-trae-browser-test.ps1')
+powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\usage-trae-api-test.ps1')
 powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\usage-view-test.ps1')
 # TRAE 连接面板和接口对账。只用临时目录和合成数据，无须联网。
 powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\trae-guide-test.ps1')

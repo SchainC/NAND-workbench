@@ -109,18 +109,20 @@ function Save-WbTraeReport($DbPath, $Report, $Quota) {
     $json = ConvertTo-Json -InputObject $details -Depth 7 -Compress
     $path = Join-Path (Split-Path -Parent $DbPath) 'trae-usage-latest.json'
     $tmp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $writeSnapshot = (-not $Quota.SkipSnapshot) -and ($null -ne $Quota.Total) -and ($null -ne $Quota.Used)
     try {
         [IO.File]::WriteAllText($tmp,$json,(New-Object Text.UTF8Encoding($false)))
-        $sql = @(
-            'CREATE TABLE IF NOT EXISTS trae_report (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)',
-            'INSERT OR REPLACE INTO trae_report(id,payload) VALUES(1,?)',
-            'INSERT INTO trae_snapshots(captured_utc,unit,total,used,period_start,period_end,reset_text,source) VALUES(?,?,?,?,?,?,?,?)'
-        )
+        $sql = New-Object 'System.Collections.Generic.List[string]'
+        $sql.Add('CREATE TABLE IF NOT EXISTS trae_report (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+        $sql.Add('INSERT OR REPLACE INTO trae_report(id,payload) VALUES(1,?)')
         $parameters = New-Object 'System.Collections.Generic.List[object[]]'
         $parameters.Add(@())
         $parameters.Add(@($json))
-        $parameters.Add(@($time,'元',$Quota.Total,$Quota.Used,$Quota.PeriodStart,$Quota.PeriodEnd,($Quota.ResetDate + ' 重置'),'official_import'))
-        Invoke-WbUsageBatch $DbPath $sql $parameters.ToArray()
+        if ($writeSnapshot) {
+            $sql.Add('INSERT INTO trae_snapshots(captured_utc,unit,total,used,period_start,period_end,reset_text,source) VALUES(?,?,?,?,?,?,?,?)')
+            $parameters.Add(@($time,'元',$Quota.Total,$Quota.Used,$Quota.PeriodStart,$Quota.PeriodEnd,($Quota.ResetDate + ' 重置'),'official_import'))
+        }
+        Invoke-WbUsageBatch $DbPath $sql.ToArray() $parameters.ToArray()
         if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
         else { [IO.File]::Move($tmp,$path) }
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }

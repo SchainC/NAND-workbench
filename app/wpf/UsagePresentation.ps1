@@ -360,12 +360,52 @@ function Initialize-WbUsagePresentation {
     $modelPopup.PlacementTarget = $modelButton
     $modelButton.Add_Click({ $modelPopup.IsOpen = -not $modelPopup.IsOpen }.GetNewClosure())
 
+    $bodyScroll = & $find 'UsageBody'
+    $scrollTopBtn = & $find 'UsageScrollTop'
+    $detailCard = & $find 'UsageDetailCard'
+    $scrollBodyToDetailTop = {
+        if ($null -eq $bodyScroll -or $null -eq $detailCard) { return }
+        if ($detailCard.Visibility -ne [System.Windows.Visibility]::Visible) { return }
+        try {
+            $content = $bodyScroll.Content
+            if ($null -eq $content -or -not ($content -is [System.Windows.Media.Visual])) { return }
+            $top = $detailCard.TransformToAncestor($content).Transform([System.Windows.Point]::new(0, 0)).Y
+            if ($bodyScroll.VerticalOffset -gt $top) {
+                $bodyScroll.ScrollToVerticalOffset([Math]::Max(0.0, $top - 4.0))
+            }
+        } catch { }
+    }.GetNewClosure()
+    $forwardWheelToBody = {
+        param($sender, $e)
+        if ($e.Handled -or $null -eq $bodyScroll) { return }
+        $e.Handled = $true
+        $device = if ($null -ne $e.MouseDevice) { $e.MouseDevice } else { [System.Windows.Input.Mouse]::PrimaryDevice }
+        $forwarded = New-Object System.Windows.Input.MouseWheelEventArgs($device, $e.Timestamp, $e.Delta)
+        $forwarded.RoutedEvent = [System.Windows.UIElement]::MouseWheelEvent
+        $forwarded.Source = $sender
+        $bodyScroll.RaiseEvent($forwarded)
+    }.GetNewClosure()
+    if ($bodyScroll -and $scrollTopBtn) {
+        $bodyScroll.Add_ScrollChanged({
+            $scrollTopBtn.Visibility = if ($bodyScroll.VerticalOffset -gt 220) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        }.GetNewClosure())
+        $scrollTopBtn.Add_Click({ $bodyScroll.ScrollToTop() }.GetNewClosure())
+    }
+
     $searchBox = & $find 'UsageSearch'
     $searchBox.Add_TextChanged({
         if ($view.Rendering -or $view.TableTab -ne 'rows') { return }
         $text = [string]$searchBox.Text
         if ([string]$view.Search -eq $text) { return }
         $view.Search = $text; $view.Page = 1; & $queryAction
+    }.GetNewClosure())
+    $searchBox.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($sender, $e)
+        if ($e.OriginalSource -is [System.Windows.FrameworkElement] -and $e.OriginalSource.Name -eq 'PART_ClearButton') {
+            $e.Handled = $true
+            $searchBox.Text = ''
+            [void]$searchBox.Focus()
+        }
     }.GetNewClosure())
 
     foreach ($entry in @(@('UsageTabRows', 'rows'), @('UsageTabModels', 'models'))) {
@@ -383,6 +423,28 @@ function Initialize-WbUsagePresentation {
     }
 
     $grid = & $find 'UsageGrid'
+    $grid.Add_PreviewMouseWheel({
+        param($sender, $e)
+        if ($e.Handled) { return }
+        $shift = [bool]([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Shift)
+        if ($shift) {
+            $dgScroll = $grid.Template.FindName('DG_ScrollViewer', $grid)
+            if ($dgScroll -and $dgScroll.ScrollableWidth -gt 0) {
+                $e.Handled = $true
+                $step = [Math]::Max(24.0, [Math]::Abs([double]$e.Delta) * 0.5)
+                $target = if ($e.Delta -lt 0) { $dgScroll.HorizontalOffset + $step } else { $dgScroll.HorizontalOffset - $step }
+                $dgScroll.ScrollToHorizontalOffset([Math]::Max(0.0, [Math]::Min($dgScroll.ScrollableWidth, $target)))
+                return
+            }
+        }
+        & $forwardWheelToBody $sender $e
+    }.GetNewClosure())
+    $grid.Add_RequestBringIntoView({
+        param($sender, $e)
+        if ($e.OriginalSource -is [System.Windows.Controls.DataGrid]) {
+            $e.Handled = $true
+        }
+    }.GetNewClosure())
     $grid.Add_SelectionChanged({
         if ($view.Rendering -or $view.TableTab -ne 'rows') { return }
         if ($grid.SelectedItem) {
@@ -483,19 +545,30 @@ function Initialize-WbUsagePresentation {
         } finally { $view.CaptureColumns = $true }
     }.GetNewClosure())
 
-    (& $find 'UsageDetailClose').Add_Click({ (& $find 'UsageDetailOverlay').Visibility = [System.Windows.Visibility]::Collapsed }.GetNewClosure())
-    (& $find 'UsageDetailScrim').Add_MouseLeftButtonDown({ (& $find 'UsageDetailOverlay').Visibility = [System.Windows.Visibility]::Collapsed }.GetNewClosure())
+    $closeDetailDrawer = {
+        (& $find 'UsageDetailOverlay').Visibility = [System.Windows.Visibility]::Collapsed
+        if ($view.TableTab -eq 'rows' -and $null -ne $grid.SelectedItem) {
+            $prevRendering = $view.Rendering
+            $view.Rendering = $true
+            try { $grid.SelectedItem = $null } finally { $view.Rendering = $prevRendering }
+        }
+    }.GetNewClosure()
+    (& $find 'UsageDetailClose').Add_Click($closeDetailDrawer)
+    (& $find 'UsageDetailScrim').Add_MouseLeftButtonDown($closeDetailDrawer)
 
     $root.Add_KeyDown({
         param($sender, $e)
         if ($e.Key -ne [System.Windows.Input.Key]::Escape) { return }
         $closed = $false
-        foreach ($name in @('UsageDetailOverlay', 'UsageSettingsOverlay')) {
-            $overlay = & $find $name
-            if ($overlay -and $overlay.Visibility -eq [System.Windows.Visibility]::Visible) {
-                $overlay.Visibility = [System.Windows.Visibility]::Collapsed
-                $closed = $true
-            }
+        $detailOverlay = & $find 'UsageDetailOverlay'
+        if ($detailOverlay -and $detailOverlay.Visibility -eq [System.Windows.Visibility]::Visible) {
+            & $closeDetailDrawer
+            $closed = $true
+        }
+        $settingsOverlay = & $find 'UsageSettingsOverlay'
+        if ($settingsOverlay -and $settingsOverlay.Visibility -eq [System.Windows.Visibility]::Visible) {
+            $settingsOverlay.Visibility = [System.Windows.Visibility]::Collapsed
+            $closed = $true
         }
         foreach ($popupName in @('UsageRangePopup', 'UsageModelPopup', 'UsageColumnPopup')) {
             $popup = & $find $popupName
@@ -505,6 +578,10 @@ function Initialize-WbUsagePresentation {
     }.GetNewClosure())
 
     $pageSize = & $find 'UsagePageSize'
+    $pageSize.Add_PreviewMouseWheel({
+        param($sender, $e)
+        if (-not $pageSize.IsDropDownOpen) { & $forwardWheelToBody $sender $e }
+    }.GetNewClosure())
     $pageSize.Add_SelectionChanged({
         if ($view.Rendering) { return }
         $item = $pageSize.SelectedItem
@@ -512,6 +589,7 @@ function Initialize-WbUsagePresentation {
             $newSize = [int]$item.Tag
             if ($newSize -ne [int]$view.PageSize) {
                 $view.PageSize = $newSize; $view.Page = 1; $view.ModelPage = 1
+                & $scrollBodyToDetailTop
                 if ($view.TableTab -eq 'rows') { & $queryAction }
                 elseif ($view.Data) { & $setGrid $view $view.Data }
             }
@@ -532,11 +610,13 @@ function Initialize-WbUsagePresentation {
                 (& $find 'UsagePageInput').Text = [string]$nextPage
                 (& $find 'UsagePagePrev').IsEnabled = ($nextPage -gt 1)
                 (& $find 'UsagePageNext').IsEnabled = ($nextPage -lt [int]$state.TotalPages)
+                & $scrollBodyToDetailTop
                 & $queryAction
             } else {
                 $nextPage = [Math]::Max(1, [Math]::Min([int]$state.TotalPages, [int]$state.Page + $direction))
                 if ($nextPage -eq [int]$state.Page) { return }
                 $view.ModelPage = $nextPage
+                & $scrollBodyToDetailTop
                 if ($view.Data) { & $setGrid $view $view.Data }
             }
         }.GetNewClosure())
@@ -552,6 +632,7 @@ function Initialize-WbUsagePresentation {
         $target = [Math]::Max(1, [Math]::Min([int]$state.TotalPages, $parsed))
         $source.Text = [string]$target
         if ($target -eq [int]$state.Page) { return }
+        & $scrollBodyToDetailTop
         if ($view.TableTab -eq 'rows') { $view.Page = $target; & $queryAction }
         else { $view.ModelPage = $target; if ($view.Data) { & $setGrid $view $view.Data } }
     }.GetNewClosure()
@@ -803,7 +884,7 @@ function Set-WbUsagePresentationData {
         $root.FindName('UsageOverviewCard').Visibility = if ($isEmpty) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         $root.FindName('UsageDetailCard').Visibility = if ($isEmpty) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         $root.FindName('UsageEmptyOfficial').Visibility = if ($unknownTrae -and -not $Quota) { 'Visible' } else { 'Collapsed' }
-        $root.FindName('UsageQuotaCard').Visibility = if ($unknownTrae -and -not $Quota) { 'Collapsed' } else { 'Visible' }
+        $root.FindName('UsageQuotaCard').Visibility = if (([string]$View.App -eq 'claude') -or ($unknownTrae -and -not $Quota)) { 'Collapsed' } else { 'Visible' }
         if ($isEmpty) {
             $emptyTitle = $root.FindName('UsageEmptyTitle'); $emptyBody = $root.FindName('UsageEmptyBody'); $emptySecondary = $root.FindName('UsageEmptySecondary')
             if ($trae) {
@@ -1005,7 +1086,7 @@ function Update-WbUsageChart {
         $y = $topPad + $usableHeight * (1 - $fraction)
         $line = New-Object System.Windows.Shapes.Rectangle
         $line.Width = $width; $line.Height = 1; [System.Windows.Controls.Canvas]::SetLeft($line, 0); [System.Windows.Controls.Canvas]::SetTop($line, $y)
-        $line.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, 'Brush.Line')
+        $line.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $(if ($tick -eq 0) { 'Brush.Border' } else { 'Brush.Line' }))
         [void]$plot.Children.Add($line)
         $emitLabel = if ($allZero) {
             ($tick -eq 0)
@@ -1027,10 +1108,13 @@ function Update-WbUsageChart {
     $count = $points.Count
     $spacing = $width / $count
     $barWidth = [Math]::Min(26.0, [Math]::Max(2.0, $spacing * 0.58))
+    $slotStyle = $null
+    try { $slotStyle = $root.FindResource('Usage.ChartSlot') } catch { $slotStyle = $null }
     for ($i = 0; $i -lt $count; $i++) {
         $point = $points[$i]
         $hit = New-Object System.Windows.Controls.Grid
-        $hit.Width = [Math]::Max(1.0, $spacing); $hit.Height = $plotHeight; $hit.Background = [System.Windows.Media.Brushes]::Transparent
+        $hit.Width = [Math]::Max(1.0, $spacing); $hit.Height = $plotHeight
+        if ($slotStyle) { $hit.Style = $slotStyle } else { $hit.Background = [System.Windows.Media.Brushes]::Transparent }
         $tooltipValue = Format-WbUsageMetricTooltip -View $View -Key $metricKey -Value $point.Value
         $hit.ToolTip = $point.Label + "`n" + $metricLabel + ': ' + $tooltipValue
         [System.Windows.Automation.AutomationProperties]::SetName($hit, $hit.ToolTip)
@@ -1205,25 +1289,38 @@ function Set-WbUsageGrid {
     }
     $optionPanel = $root.FindName('UsageColumnOptions'); $optionPanel.Children.Clear()
     $sortLabels = @{ Model = 'Model'; CostText = 'CostUsd'; InputText = 'InputTokens'; OutputText = 'OutputTokens'; CacheWriteText = 'CacheWriteTokens'; CacheReadText = 'CacheReadTokens'; RequestText = 'RequestCount'; TotalTokensText = 'TotalTokens'; CacheHitRateText = 'CacheHitRate'; Records = 'Records'; RecordsText = 'Records'; BillableTokensText = 'BillableTokens' }
-    $baseTextStyle = $null
+    $numericCols = @{ CostText = 'CostText'; InputText = 'InputFull'; OutputText = 'OutputFull'; CacheWriteText = 'CacheWriteFull'; CacheReadText = 'CacheReadFull'; CacheHitRateText = 'CacheHitRateText'; RequestText = 'RequestFull'; TotalTokensText = 'TotalTokensFull'; RecordsText = 'RecordsFull'; BillableTokensText = 'BillableTokensFull' }
+    $baseTextStyle = $null; $numericHeaderStyle = $null; $monoFont = $null
     try { $baseTextStyle = $root.FindResource('DataGrid.Text') } catch { $baseTextStyle = $null }
+    try { $numericHeaderStyle = $root.FindResource('Usage.NumericColumnHeader') } catch { $numericHeaderStyle = $null }
+    try { $monoFont = $root.FindResource('Font.Mono') } catch { $monoFont = $null }
     foreach ($spec in $specs) {
         $binding = [System.Windows.Data.Binding]::new([string]$spec[0])
         $column = New-Object System.Windows.Controls.DataGridTextColumn
         $columnKey = [string]$spec[0]
         $headerLabel = [string]$spec[1]
         $isSortable = ($tabMode -eq 'models')
+        $isNumeric = $numericCols.ContainsKey($columnKey)
         $sortField = if ($sortLabels.ContainsKey($columnKey)) { $sortLabels[$columnKey] } else { $columnKey }
         if ($isSortable -and [string]$View.SortKey -eq $sortField) { $headerLabel += $(if ([string]$View.SortDir -eq 'Asc') { ' ↑' } else { ' ↓' }) }
         $column.Header = $headerLabel
         $column.Binding = $binding
         $column.SortMemberPath = $columnKey
         $column.CanUserSort = $isSortable
+        if ($isNumeric -and $numericHeaderStyle) { $column.HeaderStyle = $numericHeaderStyle }
         $cellStyle = if ($baseTextStyle) { New-Object System.Windows.Style([System.Windows.Controls.TextBlock], $baseTextStyle) } else { New-Object System.Windows.Style([System.Windows.Controls.TextBlock]) }
         $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::MarginProperty, [System.Windows.Thickness]::new(8, 0, 8, 0))))
         $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::VerticalAlignmentProperty, [System.Windows.VerticalAlignment]::Center)))
         $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::TextTrimmingProperty, [System.Windows.TextTrimming]::CharacterEllipsis)))
-        $toolTipBinding = if ($columnKey -eq 'TimeText') { [System.Windows.Data.Binding]::new('TimeFull') } else { $binding }
+        if ($isNumeric) {
+            $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::TextAlignmentProperty, [System.Windows.TextAlignment]::Right)))
+            if ($monoFont) { $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::FontFamilyProperty, $monoFont))) }
+        } elseif ($columnKey -eq 'TimeText' -or $columnKey -eq 'Model') {
+            if ($monoFont) { $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::FontFamilyProperty, $monoFont))) }
+            if ($columnKey -eq 'Model') { $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::FontWeightProperty, [System.Windows.FontWeights]::Medium))) }
+        }
+        $toolTipPath = if ($columnKey -eq 'TimeText') { 'TimeFull' } elseif ($isNumeric) { [string]$numericCols[$columnKey] } else { $null }
+        $toolTipBinding = if ($toolTipPath) { [System.Windows.Data.Binding]::new($toolTipPath) } else { $binding }
         $cellStyle.Setters.Add((New-Object System.Windows.Setter([System.Windows.Controls.TextBlock]::ToolTipProperty, $toolTipBinding)))
         $column.ElementStyle = $cellStyle
         if ($spec[2] -eq '*') {
@@ -1280,20 +1377,22 @@ function Set-WbUsageGrid {
         $entry.CostUsd = $costRaw
         $entry.CostText = if ($null -eq $costRaw) { '未定价' } else { Format-WbUsageCost $costRaw }
         foreach ($map in @(
-            @('InputTokens', 'InputText', 'Sort_InputTokens'), @('OutputTokens', 'OutputText', 'Sort_OutputTokens'),
-            @('CacheWriteTokens', 'CacheWriteText', 'Sort_CacheWriteTokens'), @('CacheReadTokens', 'CacheReadText', 'Sort_CacheReadTokens'),
-            @('RequestCount', 'RequestText', 'Sort_RequestCount'), @('TotalTokens', 'TotalTokensText', 'Sort_TotalTokens'),
-            @('Records', 'RecordsText', 'Sort_Records'), @('BillableTokens', 'BillableTokensText', 'Sort_BillableTokens')
+            @('InputTokens', 'InputText', 'Sort_InputTokens', 'InputFull'), @('OutputTokens', 'OutputText', 'Sort_OutputTokens', 'OutputFull'),
+            @('CacheWriteTokens', 'CacheWriteText', 'Sort_CacheWriteTokens', 'CacheWriteFull'), @('CacheReadTokens', 'CacheReadText', 'Sort_CacheReadTokens', 'CacheReadFull'),
+            @('RequestCount', 'RequestText', 'Sort_RequestCount', 'RequestFull'), @('TotalTokens', 'TotalTokensText', 'Sort_TotalTokens', 'TotalTokensFull'),
+            @('Records', 'RecordsText', 'Sort_Records', 'RecordsFull'), @('BillableTokens', 'BillableTokensText', 'Sort_BillableTokens', 'BillableTokensFull')
         )) {
             $raw = Get-WbUsageField $row $map[0]
             $entry[$map[0]] = $raw
             $entry[$map[2]] = $raw
             $entry[$map[1]] = if ($null -eq $raw) { '—' } else { Format-WbUsageCompact $raw }
+            $entry[$map[3]] = if ($null -eq $raw) { '—' } else { Format-WbUsageNumber $raw }
         }
         $inputRaw = Get-WbUsageField $row 'InputTokens'; $outputRaw = Get-WbUsageField $row 'OutputTokens'
         $writeRaw = Get-WbUsageField $row 'CacheWriteTokens'; $readRaw = Get-WbUsageField $row 'CacheReadTokens'
         $entry.Sort_TotalTokens = if ($null -ne $inputRaw -or $null -ne $outputRaw -or $null -ne $writeRaw -or $null -ne $readRaw) { ([double]$inputRaw) + ([double]$outputRaw) + ([double]$writeRaw) + ([double]$readRaw) } else { $null }
         $entry.TotalTokensText = if ($null -ne $entry.Sort_TotalTokens) { Format-WbUsageCompact $entry.Sort_TotalTokens } else { '—' }
+        $entry.TotalTokensFull = if ($null -ne $entry.Sort_TotalTokens) { Format-WbUsageNumber $entry.Sort_TotalTokens } else { '—' }
         $hitRaw = Get-WbUsageField $row 'CacheHitRate'
         $entry.Sort_CacheHitRate = $hitRaw
         $entry.CacheHitRateText = Format-WbUsageHitRate $hitRaw
@@ -1318,14 +1417,17 @@ function Set-WbUsageGrid {
                 }
             } catch { $entry.TimeLocal = $entry.TimeFull }
             $entry.TotalTokensText = Format-WbUsageCompact $entry.TotalTokens
+            $entry.TotalTokensFull = Format-WbUsageNumber $entry.TotalTokens
             $entry.RequestCount = Get-WbUsageField $row 'RequestCount'
             $entry.RequestText = Format-WbUsageCompact $entry.RequestCount
+            $entry.RequestFull = Format-WbUsageNumber $entry.RequestCount
             $entry.InputText = Format-WbUsageCompact $entry.Sort_InputTokens
             $entry.OutputText = Format-WbUsageCompact $entry.Sort_OutputTokens
             $entry.CacheReadText = Format-WbUsageCompact $entry.Sort_CacheReadTokens
             $entry.CacheWriteText = Format-WbUsageCompact $entry.Sort_CacheWriteTokens
             $entry.Sort_TotalTokens = $entry.TotalTokens
             $entry.BillableTokensText = Format-WbTraeBillable $entry.BillableTokens
+            $entry.BillableTokensFull = Format-WbTraeBillable $entry.BillableTokens
             $entry.RecordsText = Format-WbUsageCompact $entry.Sort_Records
         }
         [pscustomobject]$entry

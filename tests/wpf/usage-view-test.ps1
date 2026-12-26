@@ -336,6 +336,72 @@ try {
     Assert-Usage ($detailPairs['新增输入'] -eq '500' -and $detailPairs['输出'] -eq '200' -and $detailPairs['缓存写入'] -eq '100' -and $detailPairs['缓存命中'] -eq '100') ("请求详情抽屉 Token 数值丢失: $($detailPairs | ConvertTo-Json -Compress)")
     Invoke-UsageClick $root.FindName('UsageDetailClose')
     Assert-Usage ($root.FindName('UsageDetailOverlay').Visibility -eq [System.Windows.Visibility]::Collapsed) '详情抽屉关闭失败'
+    Assert-Usage ($null -eq $root.FindName('UsageGrid').SelectedItem) '关闭详情抽屉后未清空选中行（会导致再次点击同一行打不开）'
+    Invoke-UsageDispatcher $window { $root.FindName('UsageGrid').SelectedIndex = 0 }
+    Assert-Usage ($root.FindName('UsageDetailOverlay').Visibility -eq [System.Windows.Visibility]::Visible) '再次点击同一行未能重新打开详情抽屉'
+    Invoke-UsageClick $root.FindName('UsageDetailClose')
+
+    # 搜索框清空按钮与数值列右对齐/精确悬停
+    $searchBox = $root.FindName('UsageSearch')
+    $searchBox.Text = 'req-1'
+    $window.UpdateLayout()
+    $clearBtn = $searchBox.Template.FindName('PART_ClearButton', $searchBox)
+    Assert-Usage ($null -ne $clearBtn -and $clearBtn.Visibility -eq [System.Windows.Visibility]::Visible) '搜索框有文字时未显示清空按钮'
+    Invoke-UsageClick $clearBtn
+    Assert-Usage ($searchBox.Text -eq '' -and $view.Search -eq '') '点击搜索清空按钮未清空搜索词'
+    $costCol = Find-UsageColumn $root.FindName('UsageGrid') 'CostText'
+    $alignSetter = @($costCol.ElementStyle.Setters | Where-Object { $_.Property -eq [System.Windows.Controls.TextBlock]::TextAlignmentProperty })[0]
+    Assert-Usage ($alignSetter -and $alignSetter.Value -eq [System.Windows.TextAlignment]::Right) '数值列未右对齐'
+    Assert-Usage ($root.FindName('UsageQuotaCard').Visibility -eq [System.Windows.Visibility]::Collapsed) 'Claude Code 专属视图不应显示 TRAE 套餐额度条'
+
+    # 20 行长列表：单层页面滚动、无内层竖向滚动条、鼠标滚轮透传、回到顶部与翻页复位
+    $manyRows = @(1..20 | ForEach-Object {
+        [pscustomobject]@{
+            Id = "req-scroll-$_"; TimestampUtc = '2026-12-13T09:00:00Z'; Model = 'claude-sonnet'
+            CostUsd = 0.25 * $_; InputTokens = 1200 * $_; OutputTokens = 300 * $_; CacheWriteTokens = 100; CacheReadTokens = 15000 * $_; CacheHitRate = 80; StopReason = 'end_turn'
+        }
+    })
+    $manyData = [pscustomobject]@{
+        Summary = $data.Summary; Series = $data.Series; Models = $data.Models; Rows = $manyRows
+        ModelOptions = @('claude-sonnet'); TotalRows = 80; Page = 1; PageSize = 20
+    }
+    Set-WbUsagePresentationData -View $view -Data $manyData -Quota $null -StatusText 'scroll fixture'
+    $window.UpdateLayout(); Drain-UsageDispatcher $window
+    $usageGrid = $root.FindName('UsageGrid')
+    $dgScroll = $usageGrid.Template.FindName('DG_ScrollViewer', $usageGrid)
+    Assert-Usage ($usageGrid.VerticalScrollBarVisibility -eq [System.Windows.Controls.ScrollBarVisibility]::Disabled) 'UsageGrid 不应启用内层竖向滚动条'
+    Assert-Usage ($null -ne $dgScroll -and $dgScroll.ScrollableHeight -eq 0) ("UsageGrid 仍存在内层竖向嵌套滚动: ScrollableHeight=$($dgScroll.ScrollableHeight)")
+    Assert-Usage ($bodyScroll.ScrollableHeight -gt 220) ("20 行列表下外层页面滚动未生效: ScrollableHeight=$($bodyScroll.ScrollableHeight)")
+    Assert-Usage ($usageGrid.Items[0].InputFull -eq '1,200' -and $usageGrid.Items[0].CacheReadFull -eq '15,000') '数值列未准备精确悬停数值'
+
+    $bodyScroll.ScrollToTop(); $window.UpdateLayout()
+    $wheelDown = New-Object System.Windows.Input.MouseWheelEventArgs([System.Windows.Input.Mouse]::PrimaryDevice, [Environment]::TickCount, -120)
+    $wheelDown.RoutedEvent = [System.Windows.UIElement]::PreviewMouseWheelEvent
+    $usageGrid.RaiseEvent($wheelDown)
+    $window.UpdateLayout()
+    Assert-Usage ($bodyScroll.VerticalOffset -gt 0) '鼠标悬停在表格上滚动滚轮未能驱动页面向下滚动'
+
+    $offsetBeforeComboWheel = $bodyScroll.VerticalOffset
+    $sizeBeforeComboWheel = $view.PageSize
+    $comboWheel = New-Object System.Windows.Input.MouseWheelEventArgs([System.Windows.Input.Mouse]::PrimaryDevice, [Environment]::TickCount, -120)
+    $comboWheel.RoutedEvent = [System.Windows.UIElement]::PreviewMouseWheelEvent
+    $root.FindName('UsagePageSize').RaiseEvent($comboWheel)
+    $window.UpdateLayout()
+    Assert-Usage ($bodyScroll.VerticalOffset -gt $offsetBeforeComboWheel -and $view.PageSize -eq $sizeBeforeComboWheel) '收起的每页条数下拉框吞掉了滚轮或误改条数'
+
+    $bodyScroll.ScrollToBottom(); $window.UpdateLayout()
+    $scrollTopBtn = $root.FindName('UsageScrollTop')
+    Assert-Usage ($scrollTopBtn.Visibility -eq [System.Windows.Visibility]::Visible) '滚动较深时未显示回到顶部按钮'
+    $offsetAtBottom = $bodyScroll.VerticalOffset
+    Invoke-UsageClick $root.FindName('UsagePageNext')
+    $window.UpdateLayout()
+    Assert-Usage ($bodyScroll.VerticalOffset -lt $offsetAtBottom) '翻页时未将滚动位置复位到明细卡片顶部'
+    $bodyScroll.ScrollToBottom(); $window.UpdateLayout()
+    Invoke-UsageClick $scrollTopBtn
+    $window.UpdateLayout()
+    Assert-Usage ($bodyScroll.VerticalOffset -eq 0 -and $scrollTopBtn.Visibility -eq [System.Windows.Visibility]::Collapsed) '点击回到顶部未返回顶端或未隐藏按钮'
+    $view.Page = 1
+    Set-WbUsagePresentationData -View $view -Data $data -Quota $null -StatusText 'fixture'
 
     # 切换应用清空下游模型筛选
     $view.Model = 'claude-sonnet'
