@@ -171,6 +171,60 @@ try {
     $badNumeric=[pscustomobject]@{Id='bad';SessionId='s';TimestampUtc='2026-12-13T08:00:00Z';Model='m';InputTokens=1.5;OutputTokens=1;CacheWriteTokens=0;CacheReadTokens=0}
     $rejected=$false; try { Save-WbUsageClaudeScan -DbPath $db -Rows @($badNumeric) -Cursors @{} } catch { $rejected=$true }
     Assert-True $rejected 'store rejects fractional token counts with the same strict numeric contract'
+
+    function Invoke-UsageStoreProbe([string]$StoreScriptPath, [string]$ProbeDbPath) {
+        $probeScript = @"
+`$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(`$false)
+`$sw = [Diagnostics.Stopwatch]::StartNew()
+. '$($StoreScriptPath.Replace("'", "''"))'
+`$t0 = `$sw.Elapsed.TotalMilliseconds
+Initialize-WbUsageNative
+`$t1 = `$sw.Elapsed.TotalMilliseconds
+Initialize-WbUsageDb '$($ProbeDbPath.Replace("'", "''"))'
+`$rows = @(Invoke-WbUsageQuery '$($ProbeDbPath.Replace("'", "''"))' "SELECT name FROM sqlite_master WHERE type='table' AND name=?" @('usage_schema_v1'))
+`$t2 = `$sw.Elapsed.TotalMilliseconds
+`$loc = [string]([WbUsageSqlite].Assembly.Location)
+`$tbl = if (`$rows.Count -gt 0) { [string]`$rows[0]['name'] } else { '' }
+Write-Output ('PROBE_JSON:' + (@{ Location = `$loc; Table = `$tbl; InitMs = [Math]::Round(`$t1 - `$t0, 2); FirstQueryMs = [Math]::Round(`$t2 - `$t1, 2) } | ConvertTo-Json -Compress))
+"@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeScript))
+        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $psExe
+        $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = $true
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.StandardInput.Close()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $stderr = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw "probe subprocess failed (exit=$($proc.ExitCode)): $stderr $stdout" }
+        $line = ($stdout -split "`r?`n" | Where-Object { $_ -like 'PROBE_JSON:*' } | Select-Object -Last 1)
+        if (-not $line) { throw "probe subprocess missing PROBE_JSON output: $stdout $stderr" }
+        return ($line.Substring(11) | ConvertFrom-Json)
+    }
+
+    $expectedDll = [IO.Path]::GetFullPath((Join-Path $repo 'app\lib\Workbench.UsageSqlite.dll'))
+    $dllProbe = Invoke-UsageStoreProbe (Join-Path $repo 'app\UsageStore.ps1') (Join-Path $temp 'probe-dll.sqlite')
+    Assert-True ([string]::Equals([IO.Path]::GetFullPath([string]$dllProbe.Location), $expectedDll, [StringComparison]::OrdinalIgnoreCase)) "isolated subprocess loads precompiled Workbench.UsageSqlite.dll (actual=$($dllProbe.Location) expected=$expectedDll)"
+    Assert-Equal $dllProbe.Table 'usage_schema_v1' 'precompiled DLL subprocess initializes and queries usage_schema_v1'
+
+    $fallbackAppDir = Join-Path $temp 'fallback-app'
+    [IO.Directory]::CreateDirectory($fallbackAppDir) | Out-Null
+    [IO.File]::Copy((Join-Path $repo 'app\UsageStore.ps1'), (Join-Path $fallbackAppDir 'UsageStore.ps1'), $true)
+    [IO.File]::Copy((Join-Path $repo 'app\UsageSqlite.cs'), (Join-Path $fallbackAppDir 'UsageSqlite.cs'), $true)
+    $fallbackProbe = Invoke-UsageStoreProbe (Join-Path $fallbackAppDir 'UsageStore.ps1') (Join-Path $temp 'probe-fallback.sqlite')
+    Assert-Equal $fallbackProbe.Table 'usage_schema_v1' 'missing-DLL fallback subprocess compiles UsageSqlite.cs and queries usage_schema_v1'
+    Assert-True (-not [string]::Equals([string]$fallbackProbe.Location, $expectedDll, [StringComparison]::OrdinalIgnoreCase)) "fallback subprocess does not point to repo precompiled DLL (actual=$($fallbackProbe.Location))"
+    Write-Output ("UsageSqlite cold timing: precompiled DLL init={0}ms firstQuery={1}ms | fallback csc init={2}ms firstQuery={3}ms" -f $dllProbe.InitMs, $dllProbe.FirstQueryMs, $fallbackProbe.InitMs, $fallbackProbe.FirstQueryMs)
 } catch { $failures.Add(($_.ScriptStackTrace + ' ' + $_.ToString())) }
 finally { if ([IO.Directory]::Exists($temp)) { Remove-Item -LiteralPath $temp -Recurse -Force } }
 if ($failures.Count -gt 0) { foreach ($failure in $failures) { Write-Error $failure }; exit 1 }

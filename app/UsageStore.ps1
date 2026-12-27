@@ -1,6 +1,10 @@
 ﻿$script:WbUsageSchemaVersion = 1
 function Initialize-WbUsageNative {
     if ('WbUsageSqlite' -as [type]) { return }
+    $sqliteDll = Join-Path $PSScriptRoot 'lib\Workbench.UsageSqlite.dll'
+    if ([IO.File]::Exists($sqliteDll)) {
+        try { Add-Type -Path $sqliteDll -ErrorAction Stop; return } catch { throw "本机 winsqlite3.dll 不可用，AI 用量存储未启用：$($_.Exception.Message)" }
+    }
     $sqliteSource = Join-Path $PSScriptRoot 'UsageSqlite.cs'
     try { Add-Type -Path $sqliteSource -ErrorAction Stop } catch { throw "本机 winsqlite3.dll 不可用，AI 用量存储未启用：$($_.Exception.Message)" }
 }
