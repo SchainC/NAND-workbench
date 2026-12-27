@@ -7,7 +7,7 @@
 | 目录 | 放什么 | 现有例子 |
 | --- | --- | --- |
 | `docs\fix\` | 修 bug、回归、审计问题，以及对已有功能的改进与重构（交接单、修复方案、UI 优化方案） | `2026-12-13-审计问题修复交接.md`、`ai-usage-regression.md` |
-| `docs\upgrade\` | 还没做的开发：新功能、新需求、架构迁移方案 | `nand_workbench_c_wpf.md`、`卡片式工作台小方案.md` |
+| `docs\upgrade\` | 还没做的开发：新功能、新需求、架构迁移方案 | `个人工作台-CSharp-架构迁移方案.md`、`卡片式工作台小方案.md` |
 | `docs\`（根） | 剩下的现行文档：使用说明、设计规范、测试与排查记录、本说明 | `使用说明.md`、`DESIGN.md`、`测试与排查记录.md` |
 | `docs\archive\` | 已过时、不再维护的文档，只留底 | WinForms 时代的首版实施计划等 |
 
@@ -34,15 +34,16 @@
 
 ## 当前索引
 
+- [个人工作台 C# 与 WPF 架构迁移方案](upgrade/个人工作台-CSharp-架构迁移方案.md) — 待评审（全量严格版参考），含八页迁移、兼容验收、发布与回退
+- [个人工作台 C# + WPF 合并迁移方案](upgrade/个人工作台-CSharp-轻量化迁移方案.md) — 合并修订稿（基线 `f2ea131`），轻量化 3 工程与 4 里程碑 + 全量版数据安全/验收底线 + A/B/C 性能红线
+- [两份 C# 迁移方案交叉评审](fix/2026-12-27-CSharp迁移方案交叉评审.md) — 新增功能缺口、兼容性实验与切换条件
+- [点击延迟实测基线与 A/B/C 归因分析](fix/2026-12-27-点击延迟实测与ABC归因分析.md) — Win11 1.5x 与 Win10 全按钮 ABBA 实测基线，以及升级 C# 后的 A/B/C 三类归因与架构红线
+- [现行架构性能优化与 A/B/C 三类问题修复方案](fix/2026-12-27-现行架构性能优化与ABC三类问题修复方案.md) — 已完成 Codex 独立评审并修订定稿，逐一拆解 A/B/C 15 项问题、可复用边界与 Batch A1~C 实施路线
+- [现行架构性能优化与 A/B/C 三类问题修复方案独立评审](fix/2026-12-27-现行架构性能优化与ABC三类问题修复方案-独立评审.md) — Codex 对修复方案初稿的独立工程评审、内存实测依据与硬伤清单
 - `docs\使用说明.md` — 面向使用者的功能说明
 - `docs\DESIGN.md` — WPF 界面设计规范（颜色、字体、布局、控件）
 - `docs\测试与排查记录.md` — 方案 7 远程同步的测试与排查记录
 - [TRAE 企业版用量同步](trae-usage-sync.md) — 登录、自动刷新和用量字段说明
-- [TRAE 连接引导和明细接口核对](fix/2026-12-16-trae-connection-and-verification.md) — 交互、实测差异与复核方法
-- [用量热力图方案](upgrade/用量热力图方案.md) — 日期范围、指标与真实数据来源
-- [AI 用量与个人工作台全量回归验收报告](fix/ai-usage-regression.md) — 全量回归的验收结论与基线
-- [AI 用量页按 CC Switch 对齐 UI 与交互](fix/2026-12-15-ai-usage-cc-switch-alignment.md) — 差异对比、本次 UI/交互对齐范围与暂缓项
-- [CC Switch usage logic attribution](upgrade/cc-switch-usage-notice.md) — 用量聚合与计价逻辑的参考来源说明
-- `docs\fix\` — 4 份修复 / 改进交接单
-- `docs\upgrade\` — 4 份新功能 / 架构迁移方案
-- `docs\archive\` — 9 份留底文档（含原空 README）
+- `docs\fix\` — 4 份现行评审与性能优化方案文档
+- `docs\upgrade\` — 2 份 C# 架构迁移方案
+- `docs\archive\` — 17 份历史留底文档（不含 `README.md`）
