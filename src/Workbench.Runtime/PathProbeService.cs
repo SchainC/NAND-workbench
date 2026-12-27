@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -87,12 +86,16 @@ namespace Workbench.Runtime
 
     public sealed class PathProbeService : IDisposable
     {
+        public const int MaxWaitersPerProbe = 64;
+        public const int MaxCacheEntries = 256;
+
         private sealed class CacheEntry
         {
             public PathProbeState State;
             public PathProbePoolKind Pool;
             public long TimestampMs;
             public long Generation;
+            public long DriveSnapshotVersion;
             public string ErrorMessage;
         }
 
@@ -114,8 +117,12 @@ namespace Workbench.Runtime
             public string NormalizedKey;
             public string ProbePath;
             public PathProbePoolKind Pool;
-            public long StartedGeneration;
+            public long PhysicalStartGen;
+            public long MaxSubscribedGen;
+            public long DriveSnapshotVersion;
             public readonly List<Waiter> Waiters = new List<Waiter>();
+            public LinkedListNode<InFlightProbe> QueueNode;
+            public bool Started;
             public bool Completed;
         }
 
@@ -126,7 +133,7 @@ namespace Workbench.Runtime
             private readonly int _workerCount;
             private readonly int _maxQueue;
             private readonly object _queueLock = new object();
-            private readonly Queue<InFlightProbe> _queue = new Queue<InFlightProbe>();
+            private readonly LinkedList<InFlightProbe> _queue = new LinkedList<InFlightProbe>();
             private readonly Thread[] _workers;
             private int _activeCount;
             private bool _stopped;
@@ -178,8 +185,24 @@ namespace Workbench.Runtime
                         return false;
                     }
 
-                    _queue.Enqueue(item);
+                    item.QueueNode = _queue.AddLast(item);
                     Monitor.Pulse(_queueLock);
+                    return true;
+                }
+            }
+
+            public bool TryRemoveQueued(InFlightProbe item)
+            {
+                lock (_queueLock)
+                {
+                    LinkedListNode<InFlightProbe> node = item.QueueNode;
+                    if (node == null)
+                    {
+                        return false;
+                    }
+
+                    _queue.Remove(node);
+                    item.QueueNode = null;
                     return true;
                 }
             }
@@ -194,7 +217,12 @@ namespace Workbench.Runtime
                     }
 
                     _stopped = true;
-                    _queue.Clear();
+                    while (_queue.First != null)
+                    {
+                        LinkedListNode<InFlightProbe> node = _queue.First;
+                        node.Value.QueueNode = null;
+                        _queue.RemoveFirst();
+                    }
                     Monitor.PulseAll(_queueLock);
                 }
             }
@@ -216,7 +244,15 @@ namespace Workbench.Runtime
                             return;
                         }
 
-                        work = _queue.Dequeue();
+                        LinkedListNode<InFlightProbe> first = _queue.First;
+                        work = first.Value;
+                        work.QueueNode = null;
+                        _queue.RemoveFirst();
+                    }
+
+                    if (work.Completed)
+                    {
+                        continue;
                     }
 
                     Interlocked.Increment(ref _activeCount);
@@ -235,25 +271,35 @@ namespace Workbench.Runtime
         private readonly object _sync = new object();
         private readonly Dictionary<string, CacheEntry> _cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, InFlightProbe> _inFlight = new Dictionary<string, InFlightProbe>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<char, Tuple<PathProbePoolKind, long>> _driveCache = new Dictionary<char, Tuple<PathProbePoolKind, long>>();
-        private readonly ConcurrentQueue<PathProbeResult> _completed = new ConcurrentQueue<PathProbeResult>();
+        private readonly Dictionary<string, long> _pathInvalidatedGen = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<char, PathProbePoolKind> _driveSnapshot = new Dictionary<char, PathProbePoolKind>();
+        private readonly HashSet<char> _observedDrives = new HashSet<char>();
+        private readonly Queue<PathProbeResult> _completed = new Queue<PathProbeResult>();
         private readonly Func<string, bool> _probeFunc;
-        private readonly Func<string, PathProbePoolKind> _classifier;
+        private readonly Func<string, PathProbePoolKind> _customClassifier;
+        private readonly Func<char, PathProbePoolKind> _customDriveTypeProvider;
+        private readonly Func<long> _clockMs;
         private readonly BoundedPool _localPool;
         private readonly BoundedPool _networkPool;
         private readonly int _timeoutMs;
         private readonly int _ttlMs;
-        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly System.Diagnostics.Stopwatch _stopwatch = System.Diagnostics.Stopwatch.StartNew();
         private readonly Timer _watchdog;
+        private readonly char _systemDriveLetter;
 
         private long _generation;
+        private long _globalCacheClearedGen;
+        private long _driveSnapshotVersion = 1;
         private long _requestSeq;
-        private int _unsettledWaiters;
+        private int _unsettledCount;
+        private int _pendingCount;
         private bool _watchdogRunning;
+        private bool _driveRefreshRunning;
+        private bool _driveRefreshPending;
         private bool _disposed;
 
         public PathProbeService()
-            : this(1500, 15000, 2, 4, 32, 32, null, null)
+            : this(1500, 15000, 2, 4, 32, 32, null, null, null, null)
         {
         }
 
@@ -266,6 +312,35 @@ namespace Workbench.Runtime
             int networkQueueLimit,
             Func<string, bool> probeFunc,
             Func<string, PathProbePoolKind> classifier)
+            : this(timeoutMs, ttlMs, localWorkers, networkWorkers, localQueueLimit, networkQueueLimit, probeFunc, classifier, null, null)
+        {
+        }
+
+        public PathProbeService(
+            int timeoutMs,
+            int ttlMs,
+            int localWorkers,
+            int networkWorkers,
+            int localQueueLimit,
+            int networkQueueLimit,
+            Func<string, bool> probeFunc,
+            Func<string, PathProbePoolKind> classifier,
+            Func<long> clockMs)
+            : this(timeoutMs, ttlMs, localWorkers, networkWorkers, localQueueLimit, networkQueueLimit, probeFunc, classifier, clockMs, null)
+        {
+        }
+
+        public PathProbeService(
+            int timeoutMs,
+            int ttlMs,
+            int localWorkers,
+            int networkWorkers,
+            int localQueueLimit,
+            int networkQueueLimit,
+            Func<string, bool> probeFunc,
+            Func<string, PathProbePoolKind> classifier,
+            Func<long> clockMs,
+            Func<char, PathProbePoolKind> driveTypeProvider)
         {
             if (timeoutMs <= 0) throw new ArgumentOutOfRangeException("timeoutMs");
             if (ttlMs < 0) throw new ArgumentOutOfRangeException("ttlMs");
@@ -277,7 +352,18 @@ namespace Workbench.Runtime
             _timeoutMs = timeoutMs;
             _ttlMs = ttlMs;
             _probeFunc = probeFunc ?? DefaultProbeExists;
-            _classifier = classifier ?? DefaultClassifyPath;
+            _customClassifier = classifier;
+            _customDriveTypeProvider = driveTypeProvider;
+            _clockMs = clockMs ?? DefaultClockMs;
+
+            // 仅基于纯字符串预置系统盘为本地固定盘，构造过程零 I/O。
+            _systemDriveLetter = GetSystemDriveLetterNoIo();
+            if (_systemDriveLetter != '\0')
+            {
+                _driveSnapshot[_systemDriveLetter] = PathProbePoolKind.Local;
+                _observedDrives.Add(_systemDriveLetter);
+            }
+
             _localPool = new BoundedPool(this, PathProbePoolKind.Local, localWorkers, localQueueLimit);
             _networkPool = new BoundedPool(this, PathProbePoolKind.Network, networkWorkers, networkQueueLimit);
             _watchdog = new Timer(OnWatchdogTick, null, Timeout.Infinite, Timeout.Infinite);
@@ -285,7 +371,24 @@ namespace Workbench.Runtime
 
         public long LatestGeneration
         {
-            get { return Interlocked.Read(ref _generation); }
+            get
+            {
+                lock (_sync)
+                {
+                    return _generation;
+                }
+            }
+        }
+
+        public long DriveSnapshotVersion
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _driveSnapshotVersion;
+                }
+            }
         }
 
         public bool IsDisposed
@@ -301,7 +404,24 @@ namespace Workbench.Runtime
 
         public bool HasPendingWork
         {
-            get { return !_completed.IsEmpty || Volatile.Read(ref _unsettledWaiters) > 0; }
+            get
+            {
+                lock (_sync)
+                {
+                    return _pendingCount > 0;
+                }
+            }
+        }
+
+        public bool IsDriveSnapshotRefreshing
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _driveRefreshRunning;
+                }
+            }
         }
 
         public int ActiveLocalWorkers { get { return _localPool.ActiveWorkers; } }
@@ -313,7 +433,10 @@ namespace Workbench.Runtime
 
         public long NextGeneration()
         {
-            return Interlocked.Increment(ref _generation);
+            lock (_sync)
+            {
+                return ++_generation;
+            }
         }
 
         public static string NormalizePathKey(string path)
@@ -324,18 +447,58 @@ namespace Workbench.Runtime
             }
 
             string trimmed = path.Trim().Replace('/', '\\');
-            if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+
+            // 扩展 UNC：\\?\UNC\server\share\...
+            if (trimmed.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase))
             {
-                return trimmed + "\\";
+                string rest = trimmed.Substring(8).TrimEnd('\\');
+                return "\\\\?\\UNC\\" + rest;
             }
 
-            if (trimmed.Length == 3 && char.IsLetter(trimmed[0]) && trimmed[1] == ':' && trimmed[2] == '\\')
+            // 扩展盘符路径：\\?\C:\... 或 \\?\C:
+            if (trimmed.StartsWith("\\\\?\\", StringComparison.Ordinal) &&
+                trimmed.Length >= 6 &&
+                char.IsLetter(trimmed[4]) &&
+                trimmed[5] == ':')
             {
-                return trimmed;
+                string prefix = trimmed.Substring(0, 6);
+                if (trimmed.Length == 6)
+                {
+                    return prefix;
+                }
+
+                if (trimmed[6] == '\\')
+                {
+                    string tail = trimmed.Substring(7).TrimEnd('\\');
+                    return prefix + "\\" + tail;
+                }
+
+                return trimmed.TrimEnd('\\');
             }
 
+            // 普通 UNC：\\server\share\...
             if (trimmed.StartsWith("\\\\", StringComparison.Ordinal))
             {
+                string rest = trimmed.Substring(2).TrimEnd('\\');
+                return "\\\\" + rest;
+            }
+
+            // 普通盘符路径：区分 C:（盘符相对路径）、C:\（盘根，折叠多余斜杠）与 C:\dir
+            if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+            {
+                string drive = trimmed.Substring(0, 2);
+                if (trimmed.Length == 2)
+                {
+                    return drive;
+                }
+
+                if (trimmed[2] == '\\')
+                {
+                    string tail = trimmed.Substring(3).TrimEnd('\\');
+                    return drive + "\\" + tail;
+                }
+
+                // 盘符相对路径（如 C:sub\dir）：保持与 C:\sub\dir 区分
                 return trimmed.TrimEnd('\\');
             }
 
@@ -344,21 +507,50 @@ namespace Workbench.Runtime
 
         public PathProbePoolKind ClassifyPath(string path)
         {
-            return _classifier(path ?? string.Empty);
+            string key = NormalizePathKey(path);
+            if (_customClassifier != null)
+            {
+                return _customClassifier(key);
+            }
+
+            lock (_sync)
+            {
+                return ClassifyFromSnapshotLocked(key);
+            }
+        }
+
+        public void RefreshDriveSnapshotAsync()
+        {
+            StartDriveSnapshotRefresh(null);
+        }
+
+        public void RefreshDriveSnapshotAsync(IEnumerable<char> driveLetters)
+        {
+            StartDriveSnapshotRefresh(driveLetters);
+        }
+
+        public void CheckTimeouts()
+        {
+            long nowMs;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                nowMs = _clockMs();
+                ProcessTimeoutsLocked(nowMs);
+            }
         }
 
         public PathProbeResult Submit(string path, long generation, bool forceRefresh, string tag)
         {
-            long nowMs = _clock.ElapsedMilliseconds;
             string raw = (path ?? string.Empty).Trim();
             string key = NormalizePathKey(raw);
-            long reqId = Interlocked.Increment(ref _requestSeq);
-            if (string.IsNullOrEmpty(key))
-            {
-                return new PathProbeResult(generation, reqId, tag, raw, string.Empty, PathProbeState.Inaccessible, PathProbePoolKind.Local, false, true, 0.0, string.Empty);
-            }
-
-            PathProbePoolKind poolKind = _classifier(raw);
+            long reqId;
+            PathProbePoolKind poolKind;
+            bool needCustomClassify = false;
 
             lock (_sync)
             {
@@ -367,87 +559,66 @@ namespace Workbench.Runtime
                     throw new ObjectDisposedException("PathProbeService");
                 }
 
+                reqId = ++_requestSeq;
                 if (generation > _generation)
                 {
                     _generation = generation;
                 }
 
-                if (!forceRefresh)
+                if (string.IsNullOrEmpty(key))
                 {
-                    CacheEntry cached;
-                    if (_cache.TryGetValue(key, out cached) && (nowMs - cached.TimestampMs) <= _ttlMs)
-                    {
-                        return new PathProbeResult(
-                            generation,
-                            reqId,
-                            tag,
-                            raw,
-                            key,
-                            cached.State,
-                            cached.Pool,
-                            true,
-                            true,
-                            0.0,
-                            cached.ErrorMessage);
-                    }
+                    return new PathProbeResult(generation, reqId, tag, raw, string.Empty, PathProbeState.Inaccessible, PathProbePoolKind.Local, false, true, 0.0, string.Empty);
                 }
 
-                Waiter waiter = new Waiter
+                PathProbeResult cachedHit;
+                if (!forceRefresh && TryGetCachedResultLocked(raw, key, generation, reqId, tag, out cachedHit))
                 {
-                    Generation = generation,
-                    RequestId = reqId,
-                    Tag = tag ?? string.Empty,
-                    OriginalPath = raw,
-                    NormalizedKey = key,
-                    Pool = poolKind,
-                    EnqueuedAtMs = nowMs,
-                    DeadlineMs = nowMs + _timeoutMs,
-                    Settled = false
-                };
+                    return cachedHit;
+                }
 
                 InFlightProbe existing;
                 if (_inFlight.TryGetValue(key, out existing) && !existing.Completed)
                 {
-                    existing.Waiters.Add(waiter);
-                    if (generation > existing.StartedGeneration)
-                    {
-                        existing.StartedGeneration = generation;
-                    }
-                    Interlocked.Increment(ref _unsettledWaiters);
-                    EnsureWatchdogStartedLocked();
-                    return new PathProbeResult(generation, reqId, tag, raw, key, PathProbeState.Pending, existing.Pool, false, false, 0.0, string.Empty);
+                    return AttachWaiterLocked(existing, generation, reqId, tag, raw, key);
                 }
 
-                InFlightProbe created = new InFlightProbe
+                if (_customClassifier != null)
                 {
-                    NormalizedKey = key,
-                    ProbePath = raw,
-                    Pool = poolKind,
-                    StartedGeneration = generation
-                };
-                created.Waiters.Add(waiter);
+                    needCustomClassify = true;
+                    poolKind = PathProbePoolKind.Network;
+                }
+                else
+                {
+                    poolKind = ClassifyFromSnapshotLocked(key);
+                    return EnqueueNewProbeLocked(key, poolKind, generation, reqId, tag, raw);
+                }
+            }
 
-                BoundedPool pool = (poolKind == PathProbePoolKind.Local) ? _localPool : _networkPool;
-                if (!pool.TryEnqueue(created))
+            if (needCustomClassify)
+            {
+                poolKind = _customClassifier(key);
+            }
+
+            lock (_sync)
+            {
+                if (_disposed)
                 {
-                    return new PathProbeResult(
-                        generation,
-                        reqId,
-                        tag,
-                        raw,
-                        key,
-                        PathProbeState.Busy,
-                        poolKind,
-                        false,
-                        true,
-                        0.0,
-                        "探测队列已满，已跳过本次排队。");
+                    throw new ObjectDisposedException("PathProbeService");
                 }
 
-                _inFlight[key] = created;
-                Interlocked.Increment(ref _unsettledWaiters);
-                EnsureWatchdogStartedLocked();
-                return new PathProbeResult(generation, reqId, tag, raw, key, PathProbeState.Pending, poolKind, false, false, 0.0, string.Empty);
+                PathProbeResult cachedHit;
+                if (!forceRefresh && TryGetCachedResultLocked(raw, key, generation, reqId, tag, out cachedHit))
+                {
+                    return cachedHit;
+                }
+
+                InFlightProbe existing;
+                if (_inFlight.TryGetValue(key, out existing) && !existing.Completed)
+                {
+                    return AttachWaiterLocked(existing, generation, reqId, tag, raw, key);
+                }
+
+                return EnqueueNewProbeLocked(key, poolKind, generation, reqId, tag, raw);
             }
         }
 
@@ -475,16 +646,26 @@ namespace Workbench.Runtime
                 return true;
             }
 
-            long nowMs = _clock.ElapsedMilliseconds;
             lock (_sync)
             {
+                long nowMs = _clockMs();
                 CacheEntry cached;
                 if (!_cache.TryGetValue(key, out cached))
                 {
                     return true;
                 }
 
-                return (nowMs - cached.TimestampMs) > _ttlMs;
+                if ((nowMs - cached.TimestampMs) > _ttlMs)
+                {
+                    return true;
+                }
+
+                if (_customClassifier == null && cached.DriveSnapshotVersion != _driveSnapshotVersion)
+                {
+                    return true;
+                }
+
+                return false;
             }
         }
 
@@ -498,11 +679,16 @@ namespace Workbench.Runtime
                 return false;
             }
 
-            long nowMs = _clock.ElapsedMilliseconds;
             lock (_sync)
             {
+                long nowMs = _clockMs();
                 CacheEntry cached;
                 if (!_cache.TryGetValue(key, out cached) || (nowMs - cached.TimestampMs) > _ttlMs)
+                {
+                    return false;
+                }
+
+                if (_customClassifier == null && cached.DriveSnapshotVersion != _driveSnapshotVersion)
                 {
                     return false;
                 }
@@ -526,28 +712,52 @@ namespace Workbench.Runtime
         public bool TryGetCachedAccessibleLocalPath(string path, out string accessibleLocalPath)
         {
             accessibleLocalPath = string.Empty;
-            PathProbeResult cached;
-            if (!TryGetCachedResult(path, out cached))
+            string raw = (path ?? string.Empty).Trim();
+            string key = NormalizePathKey(raw);
+            if (string.IsNullOrEmpty(key))
             {
                 return false;
             }
 
-            if (cached.Pool == PathProbePoolKind.Local && cached.State == PathProbeState.Accessible)
+            lock (_sync)
             {
-                accessibleLocalPath = cached.Path;
-                return true;
-            }
+                long nowMs = _clockMs();
+                CacheEntry cached;
+                if (!_cache.TryGetValue(key, out cached) || (nowMs - cached.TimestampMs) > _ttlMs)
+                {
+                    return false;
+                }
 
-            return false;
+                if (_customClassifier == null && cached.DriveSnapshotVersion != _driveSnapshotVersion)
+                {
+                    return false;
+                }
+
+                if (cached.Pool == PathProbePoolKind.Local && cached.State == PathProbeState.Accessible)
+                {
+                    accessibleLocalPath = key;
+                    return true;
+                }
+
+                return false;
+            }
         }
 
         public List<PathProbeResult> DrainResults()
         {
             List<PathProbeResult> results = new List<PathProbeResult>();
-            PathProbeResult item;
-            while (_completed.TryDequeue(out item))
+            lock (_sync)
             {
-                results.Add(item);
+                while (_completed.Count > 0)
+                {
+                    results.Add(_completed.Dequeue());
+                }
+
+                _pendingCount -= results.Count;
+                if (_pendingCount < 0)
+                {
+                    _pendingCount = 0;
+                }
             }
             return results;
         }
@@ -562,15 +772,28 @@ namespace Workbench.Runtime
 
             lock (_sync)
             {
+                long gen = ++_generation;
+                _pathInvalidatedGen[key] = gen;
                 _cache.Remove(key);
             }
         }
 
         public void ClearCache()
         {
+            bool triggerRefresh = false;
             lock (_sync)
             {
+                long gen = ++_generation;
+                _globalCacheClearedGen = gen;
                 _cache.Clear();
+                _pathInvalidatedGen.Clear();
+                _driveSnapshotVersion++;
+                triggerRefresh = (_customClassifier == null && !_disposed);
+            }
+
+            if (triggerRefresh)
+            {
+                StartDriveSnapshotRefresh(null);
             }
         }
 
@@ -591,45 +814,197 @@ namespace Workbench.Runtime
                 foreach (InFlightProbe entry in _inFlight.Values)
                 {
                     entry.Completed = true;
-                    foreach (Waiter w in entry.Waiters)
-                    {
-                        if (!w.Settled)
-                        {
-                            w.Settled = true;
-                            Interlocked.Decrement(ref _unsettledWaiters);
-                        }
-                    }
+                    entry.Waiters.Clear();
                 }
                 _inFlight.Clear();
+                _completed.Clear();
+                _unsettledCount = 0;
+                _pendingCount = 0;
             }
 
             // 仅通知空闲/排队线程停止，严禁同步等待挂起 SMB 线程。
             _localPool.Stop();
             _networkPool.Stop();
-            PathProbeResult discard;
-            while (_completed.TryDequeue(out discard)) { }
+        }
+
+        private bool TryGetCachedResultLocked(string raw, string key, long generation, long reqId, string tag, out PathProbeResult result)
+        {
+            result = null;
+            long nowMs = _clockMs();
+            CacheEntry cached;
+            if (!_cache.TryGetValue(key, out cached))
+            {
+                return false;
+            }
+
+            if ((nowMs - cached.TimestampMs) > _ttlMs)
+            {
+                return false;
+            }
+
+            if (_customClassifier == null && cached.DriveSnapshotVersion != _driveSnapshotVersion)
+            {
+                return false;
+            }
+
+            result = new PathProbeResult(
+                generation,
+                reqId,
+                tag,
+                raw,
+                key,
+                cached.State,
+                cached.Pool,
+                true,
+                true,
+                0.0,
+                cached.ErrorMessage);
+            return true;
+        }
+
+        private PathProbeResult AttachWaiterLocked(InFlightProbe existing, long generation, long reqId, string tag, string raw, string key)
+        {
+            if (existing.Waiters.Count >= MaxWaitersPerProbe)
+            {
+                return new PathProbeResult(
+                    generation,
+                    reqId,
+                    tag,
+                    raw,
+                    key,
+                    PathProbeState.Busy,
+                    existing.Pool,
+                    false,
+                    true,
+                    0.0,
+                    "探测等待者已达上限，已跳过本次排队。");
+            }
+
+            long nowMs = _clockMs();
+            Waiter waiter = new Waiter
+            {
+                Generation = generation,
+                RequestId = reqId,
+                Tag = tag ?? string.Empty,
+                OriginalPath = raw,
+                NormalizedKey = key,
+                Pool = existing.Pool,
+                EnqueuedAtMs = nowMs,
+                DeadlineMs = nowMs + _timeoutMs,
+                Settled = false
+            };
+
+            existing.Waiters.Add(waiter);
+            if (generation > existing.MaxSubscribedGen)
+            {
+                existing.MaxSubscribedGen = generation;
+            }
+            _unsettledCount++;
+            _pendingCount++;
+            EnsureWatchdogStartedLocked();
+            return new PathProbeResult(generation, reqId, tag, raw, key, PathProbeState.Pending, existing.Pool, false, false, 0.0, string.Empty);
+        }
+
+        private PathProbeResult EnqueueNewProbeLocked(string key, PathProbePoolKind poolKind, long generation, long reqId, string tag, string raw)
+        {
+            long nowMs = _clockMs();
+            Waiter waiter = new Waiter
+            {
+                Generation = generation,
+                RequestId = reqId,
+                Tag = tag ?? string.Empty,
+                OriginalPath = raw,
+                NormalizedKey = key,
+                Pool = poolKind,
+                EnqueuedAtMs = nowMs,
+                DeadlineMs = nowMs + _timeoutMs,
+                Settled = false
+            };
+
+            InFlightProbe created = new InFlightProbe
+            {
+                NormalizedKey = key,
+                ProbePath = key,
+                Pool = poolKind,
+                PhysicalStartGen = generation,
+                MaxSubscribedGen = generation,
+                DriveSnapshotVersion = _driveSnapshotVersion
+            };
+            created.Waiters.Add(waiter);
+
+            BoundedPool pool = (poolKind == PathProbePoolKind.Local) ? _localPool : _networkPool;
+            if (!pool.TryEnqueue(created))
+            {
+                return new PathProbeResult(
+                    generation,
+                    reqId,
+                    tag,
+                    raw,
+                    key,
+                    PathProbeState.Busy,
+                    poolKind,
+                    false,
+                    true,
+                    0.0,
+                    "探测队列已满，已跳过本次排队。");
+            }
+
+            _inFlight[key] = created;
+            _unsettledCount++;
+            _pendingCount++;
+            EnsureWatchdogStartedLocked();
+            return new PathProbeResult(generation, reqId, tag, raw, key, PathProbeState.Pending, poolKind, false, false, 0.0, string.Empty);
+        }
+
+        private bool TrySettleWaiterLocked(Waiter w, PathProbeState state, long nowMs, string error)
+        {
+            if (w.Settled)
+            {
+                return false;
+            }
+
+            w.Settled = true;
+            _unsettledCount--;
+            _completed.Enqueue(new PathProbeResult(
+                w.Generation,
+                w.RequestId,
+                w.Tag,
+                w.OriginalPath,
+                w.NormalizedKey,
+                state,
+                w.Pool,
+                false,
+                true,
+                Math.Max(0.0, nowMs - w.EnqueuedAtMs),
+                error ?? string.Empty));
+            return true;
+        }
+
+        private void SettleExpiredWaitersLocked(InFlightProbe probe, long nowMs)
+        {
+            for (int i = 0; i < probe.Waiters.Count; i++)
+            {
+                Waiter w = probe.Waiters[i];
+                if (!w.Settled && nowMs >= w.DeadlineMs)
+                {
+                    TrySettleWaiterLocked(w, PathProbeState.Timeout, nowMs, string.Empty);
+                }
+            }
+            probe.Waiters.RemoveAll(w => w.Settled);
         }
 
         private void ExecutePhysicalProbe(InFlightProbe work)
         {
             lock (_sync)
             {
-                if (_disposed)
+                if (_disposed || work.Completed)
                 {
                     return;
                 }
 
-                bool hasUnsettled = false;
-                foreach (Waiter w in work.Waiters)
-                {
-                    if (!w.Settled)
-                    {
-                        hasUnsettled = true;
-                        break;
-                    }
-                }
-
-                if (!hasUnsettled)
+                long startNowMs = _clockMs();
+                SettleExpiredWaitersLocked(work, startNowMs);
+                if (work.Waiters.Count == 0)
                 {
                     work.Completed = true;
                     InFlightProbe cur;
@@ -640,6 +1015,8 @@ namespace Workbench.Runtime
                     StopWatchdogIfIdleLocked();
                     return;
                 }
+
+                work.Started = true;
             }
 
             bool exists = false;
@@ -654,7 +1031,6 @@ namespace Workbench.Runtime
                 error = ex.Message ?? string.Empty;
             }
 
-            long finishedMs = _clock.ElapsedMilliseconds;
             PathProbeState finalState = exists ? PathProbeState.Accessible : PathProbeState.Inaccessible;
 
             lock (_sync)
@@ -671,52 +1047,103 @@ namespace Workbench.Runtime
                     return;
                 }
 
-                // 仅当物理结果代次不落后于当前最新代次及已有缓存代次时才写入 TTL 缓存，防止迟到旧结果覆盖新代次状态。
-                CacheEntry oldCache;
-                long currentGen = Volatile.Read(ref _generation);
-                if (work.StartedGeneration >= currentGen &&
-                    (!_cache.TryGetValue(work.NormalizedKey, out oldCache) || work.StartedGeneration >= oldCache.Generation))
+                long finishedMs = _clockMs();
+                int settledRealCount = 0;
+                for (int i = 0; i < work.Waiters.Count; i++)
                 {
-                    _cache[work.NormalizedKey] = new CacheEntry
-                    {
-                        State = finalState,
-                        Pool = work.Pool,
-                        TimestampMs = finishedMs,
-                        Generation = work.StartedGeneration,
-                        ErrorMessage = error
-                    };
-                }
-
-                foreach (Waiter w in work.Waiters)
-                {
+                    Waiter w = work.Waiters[i];
                     if (w.Settled)
                     {
                         continue;
                     }
 
-                    w.Settled = true;
-                    Interlocked.Decrement(ref _unsettledWaiters);
-                    _completed.Enqueue(new PathProbeResult(
-                        w.Generation,
-                        w.RequestId,
-                        w.Tag,
-                        w.OriginalPath,
-                        w.NormalizedKey,
-                        finalState,
-                        work.Pool,
-                        false,
-                        true,
-                        Math.Max(0.0, finishedMs - w.EnqueuedAtMs),
-                        error));
+                    if (finishedMs >= w.DeadlineMs)
+                    {
+                        TrySettleWaiterLocked(w, PathProbeState.Timeout, finishedMs, string.Empty);
+                    }
+                    else
+                    {
+                        if (TrySettleWaiterLocked(w, finalState, finishedMs, error))
+                        {
+                            settledRealCount++;
+                        }
+                    }
+                }
+                work.Waiters.Clear();
+
+                // 按路径隔离代次守卫：无真实未超时订阅者、或早于全局清理/单路径失效、或落后于同路径已有缓存时拒绝回写。
+                long pathInvalidatedGen = 0;
+                _pathInvalidatedGen.TryGetValue(work.NormalizedKey, out pathInvalidatedGen);
+                CacheEntry oldCache;
+                bool hasOld = _cache.TryGetValue(work.NormalizedKey, out oldCache);
+                if (settledRealCount > 0 &&
+                    work.PhysicalStartGen > _globalCacheClearedGen &&
+                    work.PhysicalStartGen > pathInvalidatedGen &&
+                    (!hasOld || work.MaxSubscribedGen >= oldCache.Generation))
+                {
+                    if (!hasOld && _cache.Count >= MaxCacheEntries)
+                    {
+                        EvictCacheLocked(finishedMs);
+                    }
+
+                    _cache[work.NormalizedKey] = new CacheEntry
+                    {
+                        State = finalState,
+                        Pool = work.Pool,
+                        TimestampMs = finishedMs,
+                        Generation = work.MaxSubscribedGen,
+                        DriveSnapshotVersion = work.DriveSnapshotVersion,
+                        ErrorMessage = error
+                    };
                 }
 
                 StopWatchdogIfIdleLocked();
             }
         }
 
+        private void EvictCacheLocked(long nowMs)
+        {
+            List<string> expired = null;
+            foreach (KeyValuePair<string, CacheEntry> kv in _cache)
+            {
+                if ((nowMs - kv.Value.TimestampMs) > _ttlMs)
+                {
+                    if (expired == null) expired = new List<string>();
+                    expired.Add(kv.Key);
+                }
+            }
+
+            if (expired != null)
+            {
+                for (int i = 0; i < expired.Count; i++)
+                {
+                    _cache.Remove(expired[i]);
+                }
+            }
+
+            while (_cache.Count >= MaxCacheEntries)
+            {
+                string oldestKey = null;
+                long oldestTs = long.MaxValue;
+                foreach (KeyValuePair<string, CacheEntry> kv in _cache)
+                {
+                    if (kv.Value.TimestampMs < oldestTs)
+                    {
+                        oldestTs = kv.Value.TimestampMs;
+                        oldestKey = kv.Key;
+                    }
+                }
+
+                if (oldestKey == null)
+                {
+                    break;
+                }
+                _cache.Remove(oldestKey);
+            }
+        }
+
         private void OnWatchdogTick(object state)
         {
-            long nowMs = _clock.ElapsedMilliseconds;
             lock (_sync)
             {
                 if (_disposed)
@@ -724,34 +1151,41 @@ namespace Workbench.Runtime
                     return;
                 }
 
-                foreach (InFlightProbe probe in _inFlight.Values)
-                {
-                    foreach (Waiter w in probe.Waiters)
-                    {
-                        if (w.Settled || nowMs < w.DeadlineMs)
-                        {
-                            continue;
-                        }
-
-                        w.Settled = true;
-                        Interlocked.Decrement(ref _unsettledWaiters);
-                        _completed.Enqueue(new PathProbeResult(
-                            w.Generation,
-                            w.RequestId,
-                            w.Tag,
-                            w.OriginalPath,
-                            w.NormalizedKey,
-                            PathProbeState.Timeout,
-                            w.Pool,
-                            false,
-                            true,
-                            Math.Max(0.0, nowMs - w.EnqueuedAtMs),
-                            string.Empty));
-                    }
-                }
-
-                StopWatchdogIfIdleLocked();
+                ProcessTimeoutsLocked(_clockMs());
             }
+        }
+
+        private void ProcessTimeoutsLocked(long nowMs)
+        {
+            if (_inFlight.Count == 0)
+            {
+                StopWatchdogIfIdleLocked();
+                return;
+            }
+
+            List<string> toRemove = null;
+            foreach (InFlightProbe probe in _inFlight.Values)
+            {
+                SettleExpiredWaitersLocked(probe, nowMs);
+                if (!probe.Started && !probe.Completed && probe.Waiters.Count == 0)
+                {
+                    probe.Completed = true;
+                    BoundedPool pool = (probe.Pool == PathProbePoolKind.Local) ? _localPool : _networkPool;
+                    pool.TryRemoveQueued(probe);
+                    if (toRemove == null) toRemove = new List<string>();
+                    toRemove.Add(probe.NormalizedKey);
+                }
+            }
+
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    _inFlight.Remove(toRemove[i]);
+                }
+            }
+
+            StopWatchdogIfIdleLocked();
         }
 
         private void EnsureWatchdogStartedLocked()
@@ -773,11 +1207,237 @@ namespace Workbench.Runtime
                 return;
             }
 
-            if (Volatile.Read(ref _unsettledWaiters) <= 0)
+            if (_unsettledCount <= 0)
             {
                 _watchdogRunning = false;
                 _watchdog.Change(Timeout.Infinite, Timeout.Infinite);
             }
+        }
+
+        private PathProbePoolKind ClassifyFromSnapshotLocked(string normalizedKey)
+        {
+            char letter;
+            if (!TryGetAbsoluteDriveLetter(normalizedKey, out letter))
+            {
+                return PathProbePoolKind.Network;
+            }
+
+            bool added = _observedDrives.Add(letter);
+            PathProbePoolKind kind;
+            if (_driveSnapshot.TryGetValue(letter, out kind))
+            {
+                return kind;
+            }
+
+            if (added && !_disposed)
+            {
+                ScheduleDriveRefreshLocked();
+            }
+
+            // 未知盘符安全归入网络池，绝不在 UI/Submit 调用线程做同步 DriveInfo I/O。
+            return PathProbePoolKind.Network;
+        }
+
+        private void StartDriveSnapshotRefresh(IEnumerable<char> explicitLetters)
+        {
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (explicitLetters != null)
+                {
+                    foreach (char c in explicitLetters)
+                    {
+                        if (char.IsLetter(c))
+                        {
+                            _observedDrives.Add(char.ToUpperInvariant(c));
+                        }
+                    }
+                }
+
+                ScheduleDriveRefreshLocked();
+            }
+        }
+
+        private void ScheduleDriveRefreshLocked()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_driveRefreshRunning)
+            {
+                _driveRefreshPending = true;
+                return;
+            }
+
+            _driveRefreshRunning = true;
+            _driveRefreshPending = false;
+            Thread t = new Thread(DriveSnapshotRefreshLoop);
+            t.IsBackground = true;
+            t.Name = "WbPathProbe-DriveRefresh";
+            t.Start();
+        }
+
+        private void DriveSnapshotRefreshLoop()
+        {
+            while (true)
+            {
+                List<char> targets;
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        _driveRefreshRunning = false;
+                        _driveRefreshPending = false;
+                        return;
+                    }
+
+                    targets = new List<char>(_observedDrives);
+                    foreach (char k in _driveSnapshot.Keys)
+                    {
+                        if (!targets.Contains(k))
+                        {
+                            targets.Add(k);
+                        }
+                    }
+                    _driveRefreshPending = false;
+                }
+
+                Dictionary<char, PathProbePoolKind> fresh = new Dictionary<char, PathProbePoolKind>();
+                if (_customDriveTypeProvider != null)
+                {
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        char letter = targets[i];
+                        PathProbePoolKind kind = PathProbePoolKind.Network;
+                        try
+                        {
+                            kind = _customDriveTypeProvider(letter);
+                        }
+                        catch
+                        {
+                            kind = PathProbePoolKind.Network;
+                        }
+                        fresh[letter] = kind;
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        DriveInfo[] drives = DriveInfo.GetDrives();
+                        for (int i = 0; i < drives.Length; i++)
+                        {
+                            DriveInfo d = drives[i];
+                            if (d == null || string.IsNullOrEmpty(d.Name) || !char.IsLetter(d.Name[0]))
+                            {
+                                continue;
+                            }
+
+                            char letter = char.ToUpperInvariant(d.Name[0]);
+                            PathProbePoolKind kind = PathProbePoolKind.Network;
+                            try
+                            {
+                                DriveType dt = d.DriveType;
+                                if (dt == DriveType.Fixed || dt == DriveType.Ram)
+                                {
+                                    kind = PathProbePoolKind.Local;
+                                }
+                            }
+                            catch
+                            {
+                                kind = PathProbePoolKind.Network;
+                            }
+                            fresh[letter] = kind;
+                        }
+                    }
+                    catch
+                    {
+                        // 获取逻辑盘列表失败时保留系统盘预置，其余未知盘安全回落网络池。
+                        if (_systemDriveLetter != '\0')
+                        {
+                            fresh[_systemDriveLetter] = PathProbePoolKind.Local;
+                        }
+                    }
+                }
+
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        _driveRefreshRunning = false;
+                        _driveRefreshPending = false;
+                        return;
+                    }
+
+                    bool changed = false;
+                    HashSet<char> changedLetters = null;
+
+                    foreach (KeyValuePair<char, PathProbePoolKind> kv in fresh)
+                    {
+                        PathProbePoolKind prev;
+                        if (!_driveSnapshot.TryGetValue(kv.Key, out prev) || prev != kv.Value)
+                        {
+                            changed = true;
+                            if (changedLetters == null) changedLetters = new HashSet<char>();
+                            changedLetters.Add(kv.Key);
+                        }
+                    }
+
+                    foreach (char prevKey in _driveSnapshot.Keys)
+                    {
+                        if (!fresh.ContainsKey(prevKey))
+                        {
+                            changed = true;
+                            if (changedLetters == null) changedLetters = new HashSet<char>();
+                            changedLetters.Add(prevKey);
+                        }
+                    }
+
+                    _driveSnapshot.Clear();
+                    foreach (KeyValuePair<char, PathProbePoolKind> kv in fresh)
+                    {
+                        _driveSnapshot[kv.Key] = kv.Value;
+                    }
+
+                    if (changed)
+                    {
+                        _driveSnapshotVersion++;
+                        if (changedLetters != null)
+                        {
+                            List<string> staleKeys = new List<string>();
+                            foreach (string cacheKey in _cache.Keys)
+                            {
+                                char driveLetter;
+                                if (TryGetAbsoluteDriveLetter(cacheKey, out driveLetter) && changedLetters.Contains(driveLetter))
+                                {
+                                    staleKeys.Add(cacheKey);
+                                }
+                            }
+                            for (int i = 0; i < staleKeys.Count; i++)
+                            {
+                                _cache.Remove(staleKeys[i]);
+                            }
+                        }
+                    }
+
+                    if (!_driveRefreshPending)
+                    {
+                        _driveRefreshRunning = false;
+                        return;
+                    }
+                }
+            }
+        }
+
+        private long DefaultClockMs()
+        {
+            return _stopwatch.ElapsedMilliseconds;
         }
 
         private static bool DefaultProbeExists(string path)
@@ -790,70 +1450,73 @@ namespace Workbench.Runtime
             return Directory.Exists(path);
         }
 
-        private PathProbePoolKind DefaultClassifyPath(string path)
+        private static char GetSystemDriveLetterNoIo()
         {
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                return PathProbePoolKind.Network;
-            }
-
-            string trimmed = path.Trim();
-            if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) ||
-                trimmed.StartsWith("//", StringComparison.Ordinal))
-            {
-                if (trimmed.StartsWith("\\\\?\\", StringComparison.Ordinal) &&
-                    !trimmed.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase) &&
-                    trimmed.Length >= 6 &&
-                    char.IsLetter(trimmed[4]) &&
-                    trimmed[5] == ':')
-                {
-                    return ClassifyDriveLetter(char.ToUpperInvariant(trimmed[4]));
-                }
-
-                return PathProbePoolKind.Network;
-            }
-
-            if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
-            {
-                return ClassifyDriveLetter(char.ToUpperInvariant(trimmed[0]));
-            }
-
-            return PathProbePoolKind.Network;
-        }
-
-        private PathProbePoolKind ClassifyDriveLetter(char letter)
-        {
-            long nowMs = _clock.ElapsedMilliseconds;
-            lock (_driveCache)
-            {
-                Tuple<PathProbePoolKind, long> cached;
-                if (_driveCache.TryGetValue(letter, out cached) && (nowMs - cached.Item2) <= 30000)
-                {
-                    return cached.Item1;
-                }
-            }
-
-            PathProbePoolKind kind = PathProbePoolKind.Network;
             try
             {
-                DriveInfo info = new DriveInfo(letter.ToString());
-                DriveType dt = info.DriveType;
-                if (dt == DriveType.Fixed || dt == DriveType.Ram)
+                string sysDir = Environment.SystemDirectory;
+                if (!string.IsNullOrEmpty(sysDir) && sysDir.Length >= 2 && char.IsLetter(sysDir[0]) && sysDir[1] == ':')
                 {
-                    kind = PathProbePoolKind.Local;
+                    return char.ToUpperInvariant(sysDir[0]);
                 }
             }
             catch
             {
-                kind = PathProbePoolKind.Network;
             }
 
-            lock (_driveCache)
+            try
             {
-                _driveCache[letter] = Tuple.Create(kind, nowMs);
+                string envDrive = Environment.GetEnvironmentVariable("SystemDrive");
+                if (!string.IsNullOrEmpty(envDrive) && envDrive.Length >= 2 && char.IsLetter(envDrive[0]) && envDrive[1] == ':')
+                {
+                    return char.ToUpperInvariant(envDrive[0]);
+                }
+            }
+            catch
+            {
             }
 
-            return kind;
+            return '\0';
+        }
+
+        private static bool TryGetAbsoluteDriveLetter(string normalizedKey, out char letter)
+        {
+            letter = '\0';
+            if (string.IsNullOrEmpty(normalizedKey))
+            {
+                return false;
+            }
+
+            if (normalizedKey.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (normalizedKey.StartsWith("\\\\?\\", StringComparison.Ordinal) &&
+                normalizedKey.Length >= 7 &&
+                char.IsLetter(normalizedKey[4]) &&
+                normalizedKey[5] == ':' &&
+                normalizedKey[6] == '\\')
+            {
+                letter = char.ToUpperInvariant(normalizedKey[4]);
+                return true;
+            }
+
+            if (normalizedKey.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (normalizedKey.Length >= 3 &&
+                char.IsLetter(normalizedKey[0]) &&
+                normalizedKey[1] == ':' &&
+                normalizedKey[2] == '\\')
+            {
+                letter = char.ToUpperInvariant(normalizedKey[0]);
+                return true;
+            }
+
+            return false;
         }
     }
 }

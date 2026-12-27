@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 
 namespace Workbench.Runtime
@@ -7,7 +6,6 @@ namespace Workbench.Runtime
     public sealed class SettingsRootRow : INotifyPropertyChanged
     {
         private string _path;
-        private string _statusText;
         private PathProbeState _probeState;
 
         public event PropertyChangedEventHandler PropertyChanged;
@@ -21,7 +19,6 @@ namespace Workbench.Runtime
         {
             _path = path ?? string.Empty;
             _probeState = initialState;
-            _statusText = PathProbeText.FromState(initialState);
         }
 
         public string Path
@@ -34,6 +31,12 @@ namespace Workbench.Runtime
                 {
                     _path = next;
                     OnPropertyChanged("Path");
+                    if (_probeState != PathProbeState.Pending)
+                    {
+                        _probeState = PathProbeState.Pending;
+                        OnPropertyChanged("ProbeState");
+                        OnPropertyChanged("StatusText");
+                    }
                 }
             }
         }
@@ -47,33 +50,45 @@ namespace Workbench.Runtime
                 {
                     _probeState = value;
                     OnPropertyChanged("ProbeState");
-                }
-                StatusText = PathProbeText.FromState(value);
-            }
-        }
-
-        public string StatusText
-        {
-            get { return _statusText; }
-            set
-            {
-                string next = value ?? string.Empty;
-                if (!string.Equals(_statusText, next, StringComparison.Ordinal))
-                {
-                    _statusText = next;
                     OnPropertyChanged("StatusText");
                 }
             }
         }
 
-        public void ApplyResult(PathProbeResult result)
+        public string StatusText
+        {
+            get { return PathProbeText.FromState(_probeState); }
+        }
+
+        public bool ApplyResult(PathProbeResult result)
+        {
+            return ApplyResult(result, null);
+        }
+
+        public bool ApplyResult(PathProbeResult result, long? expectedGeneration)
         {
             if (result == null)
             {
-                return;
+                return false;
+            }
+
+            string rowKey = PathProbeService.NormalizePathKey(_path);
+            string resultKey = !string.IsNullOrEmpty(result.NormalizedKey)
+                ? PathProbeService.NormalizePathKey(result.NormalizedKey)
+                : PathProbeService.NormalizePathKey(result.Path);
+
+            if (string.IsNullOrEmpty(rowKey) || !string.Equals(rowKey, resultKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (expectedGeneration.HasValue && result.Generation != expectedGeneration.Value)
+            {
+                return false;
             }
 
             ProbeState = result.State;
+            return true;
         }
 
         private void OnPropertyChanged(string propertyName)

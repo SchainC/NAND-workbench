@@ -1,12 +1,50 @@
 ﻿$script:WbUsageSchemaVersion = 1
+function Assert-WbUsageNativeType([string]$SourceDesc) {
+    $t = 'WbUsageSqlite' -as [type]
+    if ($null -eq $t) {
+        throw "托管 SQLite 程序集缺少导出类型 WbUsageSqlite（$SourceDesc），AI 用量存储未启用。"
+    }
+    foreach ($methodName in @('Query', 'Batch', 'QueryBatch')) {
+        $m = $t.GetMethod($methodName, [Reflection.BindingFlags]'Public,Static')
+        if ($null -eq $m) {
+            throw "托管 SQLite 类型 WbUsageSqlite 缺少静态方法 $methodName（$SourceDesc），AI 用量存储未启用。"
+        }
+    }
+}
 function Initialize-WbUsageNative {
-    if ('WbUsageSqlite' -as [type]) { return }
+    if ('WbUsageSqlite' -as [type]) {
+        Assert-WbUsageNativeType '已加载类型'
+        return
+    }
     $sqliteDll = Join-Path $PSScriptRoot 'lib\Workbench.UsageSqlite.dll'
-    if ([IO.File]::Exists($sqliteDll)) {
-        try { Add-Type -Path $sqliteDll -ErrorAction Stop; return } catch { throw "本机 winsqlite3.dll 不可用，AI 用量存储未启用：$($_.Exception.Message)" }
+    $dllExists = $false
+    try {
+        $null = [IO.File]::GetAttributes($sqliteDll)
+        $dllExists = $true
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        $dllExists = $false
+    } catch {
+        throw "无法访问预编译托管 DLL（$sqliteDll）：$($_.Exception.Message)"
+    }
+    if ($dllExists) {
+        try {
+            Add-Type -Path $sqliteDll -ErrorAction Stop
+        } catch {
+            throw "加载预编译托管 DLL 失败（$sqliteDll）：$($_.Exception.Message)"
+        }
+        Assert-WbUsageNativeType $sqliteDll
+        return
     }
     $sqliteSource = Join-Path $PSScriptRoot 'UsageSqlite.cs'
-    try { Add-Type -Path $sqliteSource -ErrorAction Stop } catch { throw "本机 winsqlite3.dll 不可用，AI 用量存储未启用：$($_.Exception.Message)" }
+    if (-not [IO.File]::Exists($sqliteSource)) {
+        throw "找不到预编译托管 DLL（$sqliteDll），且回退源码缺失（$sqliteSource），AI 用量存储未启用。"
+    }
+    try {
+        Add-Type -Path $sqliteSource -ErrorAction Stop
+    } catch {
+        throw "编译托管 SQLite 回退源码失败（$sqliteSource）：$($_.Exception.Message)"
+    }
+    Assert-WbUsageNativeType $sqliteSource
 }
 function Invoke-WbUsageQuery([string]$DbPath,[string]$Sql,[object[]]$Parameters = @()) { Initialize-WbUsageNative; try { [WbUsageSqlite]::Query($DbPath,$Sql,$Parameters) } catch [DllNotFoundException] { throw 'Windows inbox SQLite library winsqlite3.dll is unavailable; usage storage is disabled.' } catch [EntryPointNotFoundException] { throw 'Windows inbox SQLite library winsqlite3.dll is incompatible; usage storage is disabled.' } }
 function Invoke-WbUsageBatch([string]$DbPath,[string[]]$Sql,[object[][]]$Parameters) { Initialize-WbUsageNative; try { [WbUsageSqlite]::Batch($DbPath,$Sql,$Parameters) } catch [DllNotFoundException] { throw 'Windows inbox SQLite library winsqlite3.dll is unavailable; usage storage is disabled.' } catch [EntryPointNotFoundException] { throw 'Windows inbox SQLite library winsqlite3.dll is incompatible; usage storage is disabled.' } }

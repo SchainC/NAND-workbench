@@ -172,7 +172,47 @@ try {
     $rejected=$false; try { Save-WbUsageClaudeScan -DbPath $db -Rows @($badNumeric) -Cursors @{} } catch { $rejected=$true }
     Assert-True $rejected 'store rejects fractional token counts with the same strict numeric contract'
 
-    function Invoke-UsageStoreProbe([string]$StoreScriptPath, [string]$ProbeDbPath) {
+    function Invoke-UsageStoreSubprocess([string]$ScriptBody, [switch]$UseSta, [switch]$ExpectFailure, [int]$TimeoutMs = 30000) {
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ScriptBody))
+        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $staFlag = if ($UseSta) { '-STA ' } else { '' }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $psExe
+        $psi.Arguments = "-NoProfile $staFlag-ExecutionPolicy Bypass -EncodedCommand $encoded"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = $true
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $proc.StandardInput.Close()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                try { $proc.Kill() } catch { }
+                throw "probe subprocess timed out after ${TimeoutMs}ms"
+            }
+            $proc.WaitForExit()
+            $stdout = $outTask.GetAwaiter().GetResult()
+            $stderr = $errTask.GetAwaiter().GetResult()
+            if (-not $ExpectFailure -and $proc.ExitCode -ne 0) {
+                throw "probe subprocess failed (exit=$($proc.ExitCode)): $stderr $stdout"
+            }
+            return [pscustomobject]@{
+                ExitCode = $proc.ExitCode
+                StdOut = $stdout
+                StdErr = $stderr
+            }
+        } finally {
+            $proc.Dispose()
+        }
+    }
+
+    function Invoke-UsageStoreProbe([string]$StoreScriptPath, [string]$ProbeDbPath, [switch]$ExpectFailure) {
         $probeScript = @"
 `$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(`$false)
@@ -186,29 +226,14 @@ Initialize-WbUsageDb '$($ProbeDbPath.Replace("'", "''"))'
 `$t2 = `$sw.Elapsed.TotalMilliseconds
 `$loc = [string]([WbUsageSqlite].Assembly.Location)
 `$tbl = if (`$rows.Count -gt 0) { [string]`$rows[0]['name'] } else { '' }
-Write-Output ('PROBE_JSON:' + (@{ Location = `$loc; Table = `$tbl; InitMs = [Math]::Round(`$t1 - `$t0, 2); FirstQueryMs = [Math]::Round(`$t2 - `$t1, 2) } | ConvertTo-Json -Compress))
+`$markerField = [WbUsageSqlite].GetField('TestMarker', [Reflection.BindingFlags]'Public,Static')
+`$markerVal = if (`$null -ne `$markerField) { [string]`$markerField.GetValue(`$null) } else { '' }
+Write-Output ('PROBE_JSON:' + (@{ Location = `$loc; Table = `$tbl; TestMarker = `$markerVal; NativeInitMs = [Math]::Round(`$t1 - `$t0, 2); DbInitAndQueryMs = [Math]::Round(`$t2 - `$t1, 2) } | ConvertTo-Json -Compress))
 "@
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeScript))
-        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $psExe
-        $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.RedirectStandardInput = $true
-        $utf8 = New-Object System.Text.UTF8Encoding($false)
-        $psi.StandardOutputEncoding = $utf8
-        $psi.StandardErrorEncoding = $utf8
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $proc.StandardInput.Close()
-        $stdout = $proc.StandardOutput.ReadToEnd()
-        $stderr = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
-        if ($proc.ExitCode -ne 0) { throw "probe subprocess failed (exit=$($proc.ExitCode)): $stderr $stdout" }
-        $line = ($stdout -split "`r?`n" | Where-Object { $_ -like 'PROBE_JSON:*' } | Select-Object -Last 1)
-        if (-not $line) { throw "probe subprocess missing PROBE_JSON output: $stdout $stderr" }
+        $res = Invoke-UsageStoreSubprocess -ScriptBody $probeScript -ExpectFailure:$ExpectFailure
+        if ($ExpectFailure) { return $res }
+        $line = ($res.StdOut -split "`r?`n" | Where-Object { $_ -like 'PROBE_JSON:*' } | Select-Object -Last 1)
+        if (-not $line) { throw "probe subprocess missing PROBE_JSON output: $($res.StdOut) $($res.StdErr)" }
         return ($line.Substring(11) | ConvertFrom-Json)
     }
 
@@ -220,11 +245,146 @@ Write-Output ('PROBE_JSON:' + (@{ Location = `$loc; Table = `$tbl; InitMs = [Mat
     $fallbackAppDir = Join-Path $temp 'fallback-app'
     [IO.Directory]::CreateDirectory($fallbackAppDir) | Out-Null
     [IO.File]::Copy((Join-Path $repo 'app\UsageStore.ps1'), (Join-Path $fallbackAppDir 'UsageStore.ps1'), $true)
-    [IO.File]::Copy((Join-Path $repo 'app\UsageSqlite.cs'), (Join-Path $fallbackAppDir 'UsageSqlite.cs'), $true)
+    $rawCs = [IO.File]::ReadAllText((Join-Path $repo 'app\UsageSqlite.cs'), [Text.Encoding]::UTF8)
+    $markedCs = $rawCs -replace '(public\s+static\s+class\s+WbUsageSqlite\s*\{)', "`$1`r`n    public static readonly string TestMarker = `"TEMP_SOURCE_FALLBACK_MARKER`";"
+    [IO.File]::WriteAllText((Join-Path $fallbackAppDir 'UsageSqlite.cs'), $markedCs, (New-Object Text.UTF8Encoding($false)))
     $fallbackProbe = Invoke-UsageStoreProbe (Join-Path $fallbackAppDir 'UsageStore.ps1') (Join-Path $temp 'probe-fallback.sqlite')
     Assert-Equal $fallbackProbe.Table 'usage_schema_v1' 'missing-DLL fallback subprocess compiles UsageSqlite.cs and queries usage_schema_v1'
+    Assert-Equal ([string]$fallbackProbe.TestMarker) 'TEMP_SOURCE_FALLBACK_MARKER' 'fallback subprocess proves type was compiled from temp UsageSqlite.cs'
     Assert-True (-not [string]::Equals([string]$fallbackProbe.Location, $expectedDll, [StringComparison]::OrdinalIgnoreCase)) "fallback subprocess does not point to repo precompiled DLL (actual=$($fallbackProbe.Location))"
-    Write-Output ("UsageSqlite cold timing: precompiled DLL init={0}ms firstQuery={1}ms | fallback csc init={2}ms firstQuery={3}ms" -f $dllProbe.InitMs, $dllProbe.FirstQueryMs, $fallbackProbe.InitMs, $fallbackProbe.FirstQueryMs)
+    Write-Output ("UsageSqlite cold timing: precompiled DLL NativeInitMs={0}ms DbInitAndQueryMs={1}ms | fallback csc NativeInitMs={2}ms DbInitAndQueryMs={3}ms" -f $dllProbe.NativeInitMs, $dllProbe.DbInitAndQueryMs, $fallbackProbe.NativeInitMs, $fallbackProbe.DbInitAndQueryMs)
+
+    # Negative case 1: corrupt DLL must NOT fall back and must NOT blame winsqlite3.dll
+    $corruptAppDir = Join-Path $temp 'corrupt-dll-app'
+    $corruptLibDir = Join-Path $corruptAppDir 'lib'
+    [IO.Directory]::CreateDirectory($corruptLibDir) | Out-Null
+    [IO.File]::Copy((Join-Path $repo 'app\UsageStore.ps1'), (Join-Path $corruptAppDir 'UsageStore.ps1'), $true)
+    [IO.File]::Copy((Join-Path $repo 'app\UsageSqlite.cs'), (Join-Path $corruptAppDir 'UsageSqlite.cs'), $true)
+    [IO.File]::WriteAllBytes((Join-Path $corruptLibDir 'Workbench.UsageSqlite.dll'), [byte[]](0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0x02, 0x03))
+    $corruptRes = Invoke-UsageStoreProbe (Join-Path $corruptAppDir 'UsageStore.ps1') (Join-Path $temp 'probe-corrupt.sqlite') -ExpectFailure
+    Assert-True ($corruptRes.ExitCode -ne 0) 'corrupt DLL subprocess fails instead of falling back'
+    Assert-True ($corruptRes.StdErr -match 'Workbench\.UsageSqlite\.dll') "corrupt DLL error names DLL path (err=$($corruptRes.StdErr))"
+    Assert-True ($corruptRes.StdErr -notmatch 'winsqlite3\.dll') "corrupt DLL error does not misreport winsqlite3.dll (err=$($corruptRes.StdErr))"
+
+    # Negative case 2: wrong managed DLL missing WbUsageSqlite fails at init (not later at query)
+    $wrongAppDir = Join-Path $temp 'wrong-dll-app'
+    $wrongLibDir = Join-Path $wrongAppDir 'lib'
+    [IO.Directory]::CreateDirectory($wrongLibDir) | Out-Null
+    [IO.File]::Copy((Join-Path $repo 'app\UsageStore.ps1'), (Join-Path $wrongAppDir 'UsageStore.ps1'), $true)
+    $runtimeDllPath = Join-Path $repo 'app\lib\Workbench.Runtime.dll'
+    if ([IO.File]::Exists($runtimeDllPath)) {
+        [IO.File]::Copy($runtimeDllPath, (Join-Path $wrongLibDir 'Workbench.UsageSqlite.dll'), $true)
+        $wrongRes = Invoke-UsageStoreProbe (Join-Path $wrongAppDir 'UsageStore.ps1') (Join-Path $temp 'probe-wrong.sqlite') -ExpectFailure
+        Assert-True ($wrongRes.ExitCode -ne 0) 'wrong DLL subprocess fails at native init'
+        Assert-True ($wrongRes.StdErr -match 'WbUsageSqlite') "wrong DLL error reports missing WbUsageSqlite export (err=$($wrongRes.StdErr))"
+        Assert-True ($wrongRes.StdErr -notmatch 'winsqlite3\.dll') "wrong DLL error does not misreport winsqlite3.dll (err=$($wrongRes.StdErr))"
+    }
+
+    # Negative case 3: missing DLL + syntax-error fallback source
+    $badSrcDir = Join-Path $temp 'bad-src-app'
+    [IO.Directory]::CreateDirectory($badSrcDir) | Out-Null
+    [IO.File]::Copy((Join-Path $repo 'app\UsageStore.ps1'), (Join-Path $badSrcDir 'UsageStore.ps1'), $true)
+    [IO.File]::WriteAllText((Join-Path $badSrcDir 'UsageSqlite.cs'), 'this is not valid csharp {{{', (New-Object Text.UTF8Encoding($false)))
+    $badSrcRes = Invoke-UsageStoreProbe (Join-Path $badSrcDir 'UsageStore.ps1') (Join-Path $temp 'probe-badsrc.sqlite') -ExpectFailure
+    Assert-True ($badSrcRes.ExitCode -ne 0) 'missing DLL + bad source subprocess fails'
+    Assert-True ($badSrcRes.StdErr -match 'UsageSqlite\.cs') "bad source error names UsageSqlite.cs (err=$($badSrcRes.StdErr))"
+    Assert-True ($badSrcRes.StdErr -notmatch 'winsqlite3\.dll') "bad source error does not misreport winsqlite3.dll (err=$($badSrcRes.StdErr))"
+
+    # Three-stage STA timing probe (PageInitMs, FirstFrameMs via pre-render CompositionTarget.Rendering, BackendFirstQueryMs)
+    $wpfDir = Join-Path $repo 'app\wpf'
+    $storeScript = Join-Path $repo 'app\UsageStore.ps1'
+    $staScript = @"
+`$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(`$false)
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+`$wpfDir = '$($wpfDir.Replace("'", "''"))'
+`$storeScript = '$($storeScript.Replace("'", "''"))'
+`$seedDb = '$($db.Replace("'", "''"))'
+`$pricingPath = '$($fixturePricing.Replace("'", "''"))'
+
+`$wpfRes = Join-Path `$wpfDir 'WpfResources.ps1'
+if ([IO.File]::Exists(`$wpfRes)) {
+    . `$wpfRes
+    Initialize-WbAppResources -WpfDir `$wpfDir -Theme 'Light'
+}
+
+`$swPage = [Diagnostics.Stopwatch]::StartNew()
+`$pc = New-Object System.Windows.Markup.ParserContext
+`$pc.BaseUri = [Uri]::new(([IO.Path]::GetFullPath(`$wpfDir).TrimEnd('\') + '\'), [UriKind]::Absolute)
+`$fs = [IO.File]::OpenRead((Join-Path `$wpfDir 'PageUsage.xaml'))
+try { `$pageRoot = [System.Windows.Markup.XamlReader]::Load(`$fs, `$pc) } finally { `$fs.Dispose() }
+. (Join-Path `$wpfDir 'UsagePresentation.ps1')
+`$noop = { }
+`$viewObj = Initialize-WbUsagePresentation -Root `$pageRoot -OnQuery `$noop -OnSync `$noop -OnSettings `$noop -OnOpenOfficial `$noop -OnCalibrate `$noop
+`$swPage.Stop()
+`$pageInitMs = [Math]::Round(`$swPage.Elapsed.TotalMilliseconds, 2)
+
+`$win = New-Object System.Windows.Window
+`$win.Width = 1020
+`$win.Height = 740
+`$win.Left = -3200
+`$win.Top = -3200
+`$win.ShowActivated = `$false
+`$win.ShowInTaskbar = `$false
+`$win.Content = `$pageRoot
+
+`$frame = New-Object System.Windows.Threading.DispatcherFrame
+`$rendered = `$false
+`$timer = New-Object System.Windows.Threading.DispatcherTimer
+`$timer.Interval = [TimeSpan]::FromMilliseconds(3000)
+`$timer.add_Tick({
+    `$timer.Stop()
+    `$frame.Continue = `$false
+})
+`$renderHandler = [EventHandler]{
+    param(`$s, `$e)
+    if (-not `$script:WbFirstFrameSeen) {
+        `$script:WbFirstFrameSeen = `$true
+        `$script:WbFirstFrameMs = `$script:WbFirstFrameSw.Elapsed.TotalMilliseconds
+        `$frame.Continue = `$false
+    }
+}
+`$script:WbFirstFrameSeen = `$false
+`$script:WbFirstFrameMs = -1.0
+`$script:WbFirstFrameSw = [Diagnostics.Stopwatch]::StartNew()
+try {
+    [System.Windows.Media.CompositionTarget]::add_Rendering(`$renderHandler)
+    `$timer.Start()
+    `$win.Show()
+    [System.Windows.Threading.Dispatcher]::PushFrame(`$frame)
+} finally {
+    `$timer.Stop()
+    [System.Windows.Media.CompositionTarget]::remove_Rendering(`$renderHandler)
+    if (`$viewObj -and `$viewObj.ClockTimer) { try { `$viewObj.ClockTimer.Stop() } catch { } }
+    try { `$win.Close() } catch { }
+}
+`$firstFrameMs = if (`$script:WbFirstFrameSeen) { [Math]::Round(`$script:WbFirstFrameMs, 2) } else { -1.0 }
+
+`$swQ = [Diagnostics.Stopwatch]::StartNew()
+. `$storeScript
+`$now = [DateTimeOffset]::new(2026,12,13,12,0,0,[TimeSpan]::Zero)
+`$qView = Get-WbUsageView -DbPath `$seedDb -Range 7d -Now `$now -PricingPath `$pricingPath
+`$swQ.Stop()
+`$backendFirstQueryMs = [Math]::Round(`$swQ.Elapsed.TotalMilliseconds, 2)
+
+Write-Output ('THREE_STAGE_JSON:' + (@{
+    PageInitMs = `$pageInitMs
+    FirstFrameMs = `$firstFrameMs
+    BackendFirstQueryMs = `$backendFirstQueryMs
+    RowCount = [int]`$qView.Summary.RequestCount
+} | ConvertTo-Json -Compress))
+"@
+    $stageRes = Invoke-UsageStoreSubprocess -ScriptBody $staScript -UseSta
+    $stageLine = ($stageRes.StdOut -split "`r?`n" | Where-Object { $_ -like 'THREE_STAGE_JSON:*' } | Select-Object -Last 1)
+    Assert-True ([bool]$stageLine) "three-stage STA probe returned JSON (out=$($stageRes.StdOut) err=$($stageRes.StdErr))"
+    if ($stageLine) {
+        $st = $stageLine.Substring(17) | ConvertFrom-Json
+        Assert-True ([double]$st.PageInitMs -ge 0) "three-stage PageInitMs captured ($($st.PageInitMs))"
+        Assert-True ([double]$st.FirstFrameMs -ge 0) "three-stage FirstFrameMs captured via pre-render CompositionTarget.Rendering ($($st.FirstFrameMs))"
+        Assert-True ([double]$st.BackendFirstQueryMs -ge 0) "three-stage BackendFirstQueryMs captured ($($st.BackendFirstQueryMs))"
+        Assert-Equal ([int]$st.RowCount) 4 'three-stage BackendFirstQueryMs queried seeded synthetic DB (incl. bound SQL row)'
+        Write-Output ("Usage 3-stage timing (isolated STA, FirstFrame=pre-render CompositionTarget.Rendering from Show): PageInitMs={0}ms FirstFrameMs={1}ms BackendFirstQueryMs={2}ms" -f $st.PageInitMs, $st.FirstFrameMs, $st.BackendFirstQueryMs)
+    }
 } catch { $failures.Add(($_.ScriptStackTrace + ' ' + $_.ToString())) }
 finally { if ([IO.Directory]::Exists($temp)) { Remove-Item -LiteralPath $temp -Recurse -Force } }
 if ($failures.Count -gt 0) { foreach ($failure in $failures) { Write-Error $failure }; exit 1 }
