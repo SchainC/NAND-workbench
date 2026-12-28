@@ -124,6 +124,7 @@ namespace Workbench.Links
             }
         }
 
+        // 仅克隆标准字段；未知扩展片段由 LinkStore 快照按 Id 合并，保持搜索展示零额外开销。
         public LinkItem Clone()
         {
             return new LinkItem
