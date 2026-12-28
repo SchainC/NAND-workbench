@@ -126,6 +126,9 @@
         <Setter Property="Padding" Value="10,7"/>
         <Setter Property="MinHeight" Value="42"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Focusable" Value="True"/>
+        <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Style.Triggers>
           <DataTrigger Binding="{Binding IsAlternateRow}" Value="True">

@@ -203,6 +203,50 @@ try {
     Assert-Equal $fallback.AnchorIndex 39 '锚点消失时回退到钳制后的最近索引'
     Assert-Equal $fallback.AnchorRow.Id 'R00' '回退锚点对象正确'
 
+    # ==================== 测试 5b：200 行首项沉底与末项置顶仅发 1 次 Move（P2-3） ====================
+    $col200a = New-Object 'Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]'
+    $init200a = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    for ($i = 0; $i -lt 200; $i++) { $init200a.Add((New-TaskRow ("R{0:D3}" -f $i))) }
+    $null = [Workbench.Runtime.TaskRowSync]::Sync($col200a, $init200a)
+    $refs200a = @{}
+    foreach ($it in $col200a) { $refs200a[$it.Id] = $it }
+    $moves200a = New-Object 'System.Collections.Generic.List[System.Collections.Specialized.NotifyCollectionChangedAction]'
+    $col200a.add_CollectionChanged([System.Collections.Specialized.NotifyCollectionChangedEventHandler]{
+        param($s, $e) $moves200a.Add($e.Action)
+    })
+    $headToTail = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    for ($i = 1; $i -lt 200; $i++) { $headToTail.Add((New-TaskRow ("R{0:D3}" -f $i))) }
+    $headToTail.Add((New-TaskRow 'R000'))
+    $resH2T = [Workbench.Runtime.TaskRowSync]::Sync($col200a, $headToTail)
+    Assert-Equal $resH2T.Mode ([Workbench.Runtime.TaskRowSyncMode]::Incremental) '200 行首项沉底保持 Incremental'
+    Assert-Equal $resH2T.MinMoves 1 '200 行首项沉底 MinMoves == 1'
+    Assert-Equal $resH2T.MovedCount 1 '200 行首项沉底实发 1 次 Move'
+    Assert-Equal $moves200a.Count 1 '200 行首项沉底仅触发 1 次 CollectionChanged'
+    Assert-Equal $moves200a[0] ([System.Collections.Specialized.NotifyCollectionChangedAction]::Move) '通知类型为 Move'
+    Assert-Equal $col200a[0].Id 'R001' '首项变为 R001'
+    Assert-Equal $col200a[199].Id 'R000' '末项变为 R000'
+    $reused200a = $true
+    foreach ($it in $col200a) { if (-not [object]::ReferenceEquals($it, $refs200a[$it.Id])) { $reused200a = $false; break } }
+    Assert-True $reused200a '200 行首项沉底全部复用原实例'
+
+    $moves200a.Clear()
+    $tailToHead = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    $tailToHead.Add((New-TaskRow 'R199'))
+    for ($i = 0; $i -lt 199; $i++) { $tailToHead.Add((New-TaskRow ("R{0:D3}" -f $i))) }
+    $null = [Workbench.Runtime.TaskRowSync]::Sync($col200a, $init200a)
+    $moves200a.Clear()
+    $resT2H = [Workbench.Runtime.TaskRowSync]::Sync($col200a, $tailToHead)
+    Assert-Equal $resT2H.Mode ([Workbench.Runtime.TaskRowSyncMode]::Incremental) '200 行末项置顶保持 Incremental'
+    Assert-Equal $resT2H.MinMoves 1 '200 行末项置顶 MinMoves == 1'
+    Assert-Equal $resT2H.MovedCount 1 '200 行末项置顶实发 1 次 Move'
+    Assert-Equal $moves200a.Count 1 '200 行末项置顶仅触发 1 次 CollectionChanged'
+    Assert-Equal $moves200a[0] ([System.Collections.Specialized.NotifyCollectionChangedAction]::Move) '末项置顶通知类型为 Move'
+    Assert-Equal $col200a[0].Id 'R199' '首项变为 R199'
+    Assert-Equal $col200a[199].Id 'R198' '末项变为 R198'
+    $reused200b = $true
+    foreach ($it in $col200a) { if (-not [object]::ReferenceEquals($it, $refs200a[$it.Id])) { $reused200b = $false; break } }
+    Assert-True $reused200b '200 行末项置顶全部复用原实例'
+
     # ==================== 测试 5：非法输入抛异常且保持 target 不变 ====================
     $col5 = New-Object 'Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]'
     $null = [Workbench.Runtime.TaskRowSync]::Sync($col5, (New-RowList @((New-TaskRow 'ok1'), (New-TaskRow 'ok2'))))

@@ -2871,6 +2871,69 @@ public sealed class LinkStartStub {
             } finally {
                 Set-Item Function:\script:Update-WbLinksView $origUpdateViewB3
             }
+
+            # P1-2：防抖待处理时右键被筛掉项自动冲刷并取消弹出；已开菜单遇过滤失效且点击执行 0 命令；仍可见项正常弹出
+            $script:Links.SearchDebounceEnabled = $true
+            Set-WbLinksSearchImmediate ''
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            $descP12 = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+            $cardA = @($descP12 | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext.Name -eq '研发甲' })[0]
+            $origCopyFn = ${function:Copy-WbLinkById}
+            $script:p12CopyCalls = 0
+            function script:Copy-WbLinkById { $script:p12CopyCalls++; & $origCopyFn @args }
+            try {
+                # 用例 1：输入 '常用' 挂起防抖后立即右键 '研发甲' -> Opening 冲刷并取消弹出
+                $script:Ui.Search.Text = '常用'
+                Assert-True ($script:Links.SearchDebouncePending) 'P1-2 用例1前防抖处于挂起状态'
+                $evHidden = & $openRowCm $cardA
+                Assert-True ($evHidden.Handled -and -not $script:Links.SearchDebouncePending -and [string]$script:Links.ContextMenuTargetId -eq '' -and [string]$script:Ui.LinksCountText.Text -eq '2 / 5 项') 'P1-2 防抖挂起时右键将被筛掉条目先冲刷并取消弹出'
+
+                # 用例 2：先在全量态打开 '研发甲' 菜单，再挂起 '常用' 防抖并等待生效 -> 菜单关闭/失效，点击复制执行 0 命令
+                Set-WbLinksSearchImmediate ''
+                $b3Win.UpdateLayout(); Pump-B3Ui
+                $descP12b = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+                $cardAb = @($descP12b | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext.Name -eq '研发甲' })[0]
+                $evOpen = & $openRowCm $cardAb
+                $sharedCm.IsOpen = $true
+                $b3Win.UpdateLayout(); Pump-B3Ui
+                $genBefore = [long]$script:Links.LayoutGeneration
+                $script:Ui.Search.Text = '常用'
+                Pump-B3Ui 220
+                $b3Win.UpdateLayout(); Pump-B3Ui
+                Assert-True (-not $evOpen.Handled -and -not $sharedCm.IsOpen -and -not $cardAb.DataContext.IsContextMenuActive -and [string]$script:Links.ContextMenuTargetId -eq '' -and $null -eq $sharedCm.Tag -and [long]$script:Links.LayoutGeneration -gt $genBefore) 'P1-2 过滤生效后共享菜单已关闭、清空目标/Tag/高亮并推进 LayoutGeneration'
+                $sharedCm.Items[1].RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.MenuItem]::ClickEvent))
+                Assert-True ($script:p12CopyCalls -eq 0) "P1-2 菜单因过滤失效后点击复制执行 0 次命令（实际 $($script:p12CopyCalls)）"
+
+                # 用例 3：无待处理防抖且条目仍属当前布局 -> 正常打开菜单
+                Set-WbLinksSearchImmediate '研发'
+                $b3Win.UpdateLayout(); Pump-B3Ui
+                $descP12c = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+                $cardAc = @($descP12c | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext.Name -eq '研发甲' })[0]
+                $evStill = & $openRowCm $cardAc
+                Assert-True (-not $evStill.Handled -and $cardAc.DataContext.IsContextMenuActive -and $sharedCm.Tag -is [hashtable] -and [string]$sharedCm.Tag.Id -eq $cardAc.DataContext.Id) 'P1-2 仍属当前布局的条目可正常打开共享菜单并记录 Tag 快照'
+                Invalidate-WbLinksContextMenu
+            } finally {
+                Set-Item Function:\script:Copy-WbLinkById $origCopyFn
+            }
+
+            # P2-2：键盘 Tab 入口（Focusable / IsTabStop）、聚焦展开 OpsPanel、Escape 折叠
+            Set-WbLinksSearchImmediate ''
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            $descP22 = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+            $cardKb = @($descP22 | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext.Name -eq '研发甲' })[0]
+            $opsKb = @(Get-B3Descendants $cardKb | Where-Object { $_ -is [System.Windows.Controls.StackPanel] -and $_.Name -eq 'OpsPanel' })[0]
+            $pillKb = @(Get-B3Descendants $cardKb | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'HostPill' })[0]
+            Assert-True ($cardKb.Focusable -and [System.Windows.Input.KeyboardNavigation]::GetIsTabStop($cardKb)) 'P2-2 LinkRowCard 支持 Focusable 与 KeyboardNavigation.IsTabStop'
+            [void]$cardKb.Focus()
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            Assert-True ($cardKb.IsKeyboardFocusWithin -and $opsKb.Visibility -eq 'Visible' -and $pillKb.Visibility -eq 'Collapsed') 'P2-2 聚焦 LinkRowCard 展开操作按钮区并隐藏域名胶囊'
+            $escSource = [System.Windows.PresentationSource]::FromVisual($cardKb)
+            $escArgs = New-Object System.Windows.Input.KeyEventArgs([System.Windows.Input.Keyboard]::PrimaryDevice, $escSource, 0, [System.Windows.Input.Key]::Escape)
+            $escArgs.RoutedEvent = [System.Windows.Input.Keyboard]::PreviewKeyDownEvent
+            $escArgs.Source = $cardKb
+            $cardKb.RaiseEvent($escArgs)
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            Assert-True ($escArgs.Handled -and -not $cardKb.IsKeyboardFocusWithin -and $opsKb.Visibility -eq 'Collapsed' -and $pillKb.Visibility -eq 'Visible') 'P2-2 Escape 清除焦点并折叠操作按钮区'
         } finally {
             try { Stop-WbLinksSupport } catch { }
             try { if ($b3Win) { $b3Win.Close() } } catch { }

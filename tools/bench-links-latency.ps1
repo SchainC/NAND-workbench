@@ -271,39 +271,62 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             $revisitSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
         }
 
-        # 5. 搜索 30 条满载重建（交替 '' <-> '测试'，两者均命中全部 30 条，消除双峰）
-        for ($w = 0; $w -lt 5; $w++) {
+        # 5. 搜索 30 条满载重建（偶数次预热 6 次后交替 '' <-> '测试'，两者均命中全部 30 条，过滤态变化导致真实换源）
+        for ($w = 0; $w -lt 6; $w++) {
             $script:Links.Ui.Search.Text = $(if ($w % 2 -eq 0) { '测试' } else { '' })
             $null = Invoke-WaitRenderFrame 2000
         }
         $searchFullSamples = New-Object 'System.Collections.Generic.List[double]'
+        $searchFullSwaps = 0
         for ($i = 0; $i -lt $HotN; $i++) {
+            $srcPrev = $script:Links.Ui.ColumnsHost.ItemsSource
             $q = $(if ($i % 2 -eq 0) { '测试' } else { '' })
             $t0 = $sw.Elapsed.TotalMilliseconds
             $script:Links.Ui.Search.Text = $q
             $null = Invoke-WaitRenderFrame 2000
             $searchFullSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
+            if (-not [object]::ReferenceEquals($script:Links.Ui.ColumnsHost.ItemsSource, $srcPrev)) { $searchFullSwaps++ }
         }
 
-        # 6. 搜索过滤态重建（交替 '服务1' <-> '服务2'，均命中 5 条）
-        for ($w = 0; $w -lt 5; $w++) {
+        # 6. 搜索过滤切换（偶数次预热 6 次后交替 '服务1' <-> '服务2'，均命中 5 条）
+        for ($w = 0; $w -lt 6; $w++) {
             $script:Links.Ui.Search.Text = $(if ($w % 2 -eq 0) { '服务1' } else { '服务2' })
             $null = Invoke-WaitRenderFrame 2000
         }
         $searchFilterSamples = New-Object 'System.Collections.Generic.List[double]'
+        $searchFilterSwaps = 0
         for ($i = 0; $i -lt $HotN; $i++) {
+            $srcPrev = $script:Links.Ui.ColumnsHost.ItemsSource
             $q = $(if ($i % 2 -eq 0) { '服务1' } else { '服务2' })
             $t0 = $sw.Elapsed.TotalMilliseconds
             $script:Links.Ui.Search.Text = $q
             $null = Invoke-WaitRenderFrame 2000
             $searchFilterSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
+            if (-not [object]::ReferenceEquals($script:Links.Ui.ColumnsHost.ItemsSource, $srcPrev)) { $searchFilterSwaps++ }
+        }
+
+        # 6b. 非空等价查询短路（交替 '核心系统' <-> '核心'，均命中同 8 条且过滤位均为 true，预期 0 换源）
+        for ($w = 0; $w -lt 6; $w++) {
+            $script:Links.Ui.Search.Text = $(if ($w % 2 -eq 0) { '核心系统' } else { '核心' })
+            $null = Invoke-WaitRenderFrame 2000
+        }
+        $searchEquivSamples = New-Object 'System.Collections.Generic.List[double]'
+        $searchEquivSwaps = 0
+        for ($i = 0; $i -lt $HotN; $i++) {
+            $srcPrev = $script:Links.Ui.ColumnsHost.ItemsSource
+            $q = $(if ($i % 2 -eq 0) { '核心系统' } else { '核心' })
+            $t0 = $sw.Elapsed.TotalMilliseconds
+            $script:Links.Ui.Search.Text = $q
+            $null = Invoke-WaitRenderFrame 2000
+            $searchEquivSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
+            if (-not [object]::ReferenceEquals($script:Links.Ui.ColumnsHost.ItemsSource, $srcPrev)) { $searchEquivSwaps++ }
         }
 
         # 恢复无搜索态（30 条）
         $script:Links.Ui.Search.Text = ''
         $null = Invoke-WaitRenderFrame 2000
 
-        # 7. 悬停移入 / 移出（预热 5 次 + HotN 次，通过 DataTemplate 的 LinkRowView.IsContextMenuActive 触发真实样式与操作区切换）
+        # 7. 行高亮激活 / 撤销（预热 6 次 + HotN 次，通过 DataTemplate 的 LinkRowView.IsContextMenuActive 触发样式与操作区切换，非鼠标命中悬停）
         function Get-LinkRowViewsFromVisual($RootEl) {
             $found = New-Object 'System.Collections.Generic.List[Workbench.Links.LinkRowView]'
             $q = New-Object System.Collections.Generic.Queue[object]
@@ -322,9 +345,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $rows = Get-LinkRowViewsFromVisual $script:Links.Ui.ColumnsHost
         if ($rows.Count -eq 0) { throw '未找到书签行 LinkRowCard 元素，无法执行悬停测量。' }
 
-        for ($w = 0; $w -lt 5; $w++) {
-            $rv = $rows[$w % $rows.Count]
-            $rv.IsContextMenuActive = $true
+        for ($w = 0; $w -lt 6; $w++) {
             $null = Invoke-WaitRenderFrame 2000
             $rv.IsContextMenuActive = $false
             $null = Invoke-WaitRenderFrame 2000
@@ -354,6 +375,26 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $sizeChangedSpuriousRebuild = ($null -ne $srcBefore -and -not [object]::ReferenceEquals($srcBefore, $srcAfter))
         $win.Width = 1320
         $script:Links.Ui.Search.Text = ''
+        $null = Invoke-WaitRenderFrame 2000
+
+        # 8b. 真实跨列重排 Resize（宽度 1320 [3列] <-> 860 [2列]）
+        $resizeSamples = New-Object 'System.Collections.Generic.List[double]'
+        $resizeSwaps = 0
+        $resizeN = [Math]::Min($HotN, 20)
+        for ($w = 0; $w -lt 4; $w++) {
+            $win.Width = $(if ($w % 2 -eq 0) { 860 } else { 1320 })
+            $null = Invoke-WaitRenderFrame 2000
+        }
+        for ($i = 0; $i -lt $resizeN; $i++) {
+            $srcPrev = $script:Links.Ui.ColumnsHost.ItemsSource
+            $targetW = $(if ($i % 2 -eq 0) { 860 } else { 1320 })
+            $t0 = $sw.Elapsed.TotalMilliseconds
+            $win.Width = $targetW
+            $null = Invoke-WaitRenderFrame 2000
+            $resizeSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
+            if (-not [object]::ReferenceEquals($script:Links.Ui.ColumnsHost.ItemsSource, $srcPrev)) { $resizeSwaps++ }
+        }
+        $win.Width = 1320
         $null = Invoke-WaitRenderFrame 2000
 
         # 9. 保存后完整链路：Upsert 落盘 + Reload-WbLinksFromStore + Pre-Render 帧
@@ -480,6 +521,12 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             RenderingLeakCheckCounts   = ($leakCheckCounts -join ',')
             WaitFrameTimeouts          = $script:BenchTimeouts
             SizeChangedSpuriousRebuild = $sizeChangedSpuriousRebuild
+            SourceSwapCount            = [ordered]@{
+                Search30Full            = $searchFullSwaps
+                Search30Filter          = $searchFilterSwaps
+                SearchEquivShortCircuit = $searchEquivSwaps
+                ResizeActualColChange   = $resizeSwaps
+            }
             Cold                       = [ordered]@{
                 AppResourcesXamlMs = [Math]::Round($tAppResourcesXaml, 2)
                 MainWindowXamlMs   = [Math]::Round($tMainWindowXaml, 2)
@@ -496,9 +543,11 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 CSharpLoad        = Get-Stats $csLoadSamples.ToArray() -IncludeRaw
                 CSharpBuildGroups = Get-Stats $csGroupSamples.ToArray() -IncludeRaw
                 RevisitPage       = Get-Stats $revisitSamples.ToArray() -IncludeRaw
-                Search30Full      = Get-Stats $searchFullSamples.ToArray() -IncludeRaw
-                Search30Filter    = Get-Stats $searchFilterSamples.ToArray() -IncludeRaw
-                HoverEnter        = Get-Stats $hoverEnterSamples.ToArray() -IncludeRaw
+                Search30Full        = Get-Stats $searchFullSamples.ToArray() -IncludeRaw
+                Search30Filter      = Get-Stats $searchFilterSamples.ToArray() -IncludeRaw
+                SearchEquivShortCircuit = Get-Stats $searchEquivSamples.ToArray() -IncludeRaw
+                ResizeActualColChange   = Get-Stats $resizeSamples.ToArray() -IncludeRaw
+                HoverEnter          = Get-Stats $hoverEnterSamples.ToArray() -IncludeRaw
                 HoverLeave        = Get-Stats $hoverLeaveSamples.ToArray() -IncludeRaw
                 UpsertOnly        = Get-Stats $upsertOnlySamples.ToArray() -IncludeRaw
                 SaveAndReload     = Get-Stats $saveReloadSamples.ToArray() -IncludeRaw
@@ -611,6 +660,8 @@ Write-Output ("显示          : 逻辑 {0}  |  DPI {1}  |  WPF Tier: {2}" -f $f
 Write-Output ("样本与顺序    : {0}  |  顺序: {1}" -f $first.Dataset, ($schedule -join ' -> '))
 Write-Output ("退订自检      : LeakFree={0} (各轮5次回调计数: {1})  |  总超时次数: {2}" -f $allLeakFree, (($runs | ForEach-Object { $_.RenderingLeakCheckCounts }) -join '; '), $totalTimeouts)
 Write-Output ("少数组Resize  : SizeChanged 误触发整页重建 = {0}" -f $anySpuriousResize)
+$swapSummary = @($runs | ForEach-Object { "{0}[Full={1},Flt={2},Equiv={3},Resize={4}]" -f $_.RenderMode, $_.SourceSwapCount.Search30Full, $_.SourceSwapCount.Search30Filter, $_.SourceSwapCount.SearchEquivShortCircuit, $_.SourceSwapCount.ResizeActualColChange })
+Write-Output ("换源次数      : " + ($swapSummary -join ' | '))
 Write-Output '计时口径      : 帧指标基于 CompositionTarget.Rendering（渲染前回调，非物理扫描上屏）。'
 
 Write-Output ''
@@ -628,7 +679,7 @@ $coldSpec = @(
     @('7. PageLinks.xaml 解析', 'PageLinksXamlMs'),
     @('8. Initialize-WbLinksSupport (30条)', 'InitLinksSupportMs'),
     @('9. 首次切可见 -> 渲染前帧', 'LinksFirstFrameMs'),
-    @('10. 首次切入书签页全链路合计', 'FirstVisitTotalMs')
+    @('10. 首次切入书签页 (不含DLL/冷读)', 'FirstVisitTotalMs')
 )
 foreach ($sp in $coldSpec) {
     Write-Output ($coldFmt -f $sp[0], (Format-ColdRuns $swRuns $sp[1]), (Format-ColdRuns $hwRuns $sp[1]))
@@ -644,9 +695,11 @@ $hotSpec = @(
     @('11. C# BuildGroups (30条)', 'CSharpBuildGroups'),
     @('12. 复访切页 Overview->Links', 'RevisitPage'),
     @('13. 搜索满载重建 (30条->30条)', 'Search30Full'),
-    @('14. 搜索过滤重建 (30条->5条)', 'Search30Filter'),
-    @('15. 悬停移入 + 帧回调', 'HoverEnter'),
-    @('16. 悬停移出 + 帧回调', 'HoverLeave'),
+    @('14. 搜索过滤切换 (5条<->5条)', 'Search30Filter'),
+    @('14b. 非空等价查询短路 (核心系统<->核心)', 'SearchEquivShortCircuit'),
+    @('14c. 跨列重排 Resize (3列<->2列)', 'ResizeActualColChange'),
+    @('15. 行高亮激活 (IsContextMenuActive)', 'HoverEnter'),
+    @('16. 行高亮撤销 (IsContextMenuActive)', 'HoverLeave'),
     @('17. 保存: 仅 C# Upsert 落盘', 'UpsertOnly'),
     @('18. 保存: Upsert+整页重载+帧回调', 'SaveAndReload'),
     @('19. 弹窗: 仅 DialogLink.xaml 解析', 'DialogsXamlParse'),
@@ -682,6 +735,7 @@ $compactRuns = @($runs | ForEach-Object {
         RenderingLeakCheckCounts   = $_.RenderingLeakCheckCounts
         WaitFrameTimeouts          = $_.WaitFrameTimeouts
         SizeChangedSpuriousRebuild = $_.SizeChangedSpuriousRebuild
+        SourceSwapCount            = $_.SourceSwapCount
         Cold                       = $_.Cold
         Hot                        = $hotCompact
     }

@@ -2177,7 +2177,6 @@ function Capture-Screens {
             $dataPrepared = $true
         }
         Apply-Theme $theme
-        if ($script:PagesLoaded['Links']) { Update-WbLinksTheme }
         foreach ($size in $sizes) {
             $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
             $script:Window.WindowState = 'Normal'
@@ -2456,6 +2455,33 @@ function Run-TodoFeatures {
             }
         }
         Add-FtCheck '待办按进度排序（进行中在前）' $statOk ($statDump -join ' / ')
+        [void](Set-FtCombo $script:Ui.TodoSort 'DueAsc')
+
+        # 8b. P1-1：列头排序（Kind）-> 下拉排序（PriorityDesc）-> 筛选（InProgress），校验显示序与清除 SortDescriptions/SortDirection
+        $kindCol = @($testGrid.Columns | Where-Object { [string]$_.SortMemberPath -eq 'Kind' })[0]
+        $performSortMethod = [System.Windows.Controls.DataGrid].GetMethod('PerformSort', [Reflection.BindingFlags]'Instance,NonPublic')
+        $colSortActive = $false
+        if ($null -ne $kindCol -and $null -ne $performSortMethod) {
+            [void]$performSortMethod.Invoke($testGrid, [object[]]@([System.Windows.Controls.DataGridColumn]$kindCol))
+            $testGrid.UpdateLayout(); Pump-Ui
+            $colSortActive = ($testGrid.Items.SortDescriptions.Count -gt 0 -and $null -ne $kindCol.SortDirection)
+        }
+        Add-FtCheck 'P1-1 列头排序触发 SortDescriptions 与 SortDirection' $colSortActive ("sd=$($testGrid.Items.SortDescriptions.Count) dir=$($kindCol.SortDirection)")
+        [void](Set-FtCombo $script:Ui.TodoSort 'PriorityDesc')
+        $testGrid.UpdateLayout(); Pump-Ui
+        $p11ViewPri = @($testGrid.Items | ForEach-Object { [int]$_.Task.priority })
+        $p11PriOk = $true
+        for ($i = 1; $i -lt $p11ViewPri.Count; $i++) { if ($p11ViewPri[$i] -gt $p11ViewPri[$i - 1]) { $p11PriOk = $false } }
+        Add-FtCheck 'P1-1 下拉星级排序清除列头排序并按显示序生效' ($testGrid.Items.SortDescriptions.Count -eq 0 -and $null -eq $kindCol.SortDirection -and $p11PriOk) ("sd=$($testGrid.Items.SortDescriptions.Count) dir=$($kindCol.SortDirection) pri=$($p11ViewPri -join ',')")
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'InProgress')
+        $testGrid.UpdateLayout(); Pump-Ui
+        $p11Filtered = @($testGrid.Items)
+        $p11FltStatusOk = (@($p11Filtered | Where-Object { [string]$_.Task.status -ne 'InProgress' }).Count -eq 0)
+        $p11FltPri = @($p11Filtered | ForEach-Object { [int]$_.Task.priority })
+        $p11FltPriOk = $true
+        for ($i = 1; $i -lt $p11FltPri.Count; $i++) { if ($p11FltPri[$i] -gt $p11FltPri[$i - 1]) { $p11FltPriOk = $false } }
+        Add-FtCheck 'P1-1 下拉排序后再筛选保持业务排序且零残留列头排序' ($testGrid.Items.SortDescriptions.Count -eq 0 -and $null -eq $kindCol.SortDirection -and $p11FltStatusOk -and $p11FltPriOk) ("rows=$($p11Filtered.Count) pri=$($p11FltPri -join ',')")
+        [void](Set-FtCombo $script:Ui.TodoStatusFilter 'All')
         [void](Set-FtCombo $script:Ui.TodoSort 'DueAsc')
 
         Show-Page 'Overview'

@@ -1124,7 +1124,94 @@ function Get-WbVisualChildOfType($Parent, [type]$TargetType) {
     }
     return $null
 }
-function Sync-TaskGridRows([string]$GridKey, $Grid, [System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]]$DesiredRows) {
+function Clear-WbDataGridViewSort($Grid) {
+    if ($null -eq $Grid -or $Grid -isnot [System.Windows.Controls.DataGrid]) { return $false }
+    $cleared = $false
+    if ($null -ne $Grid.Items -and $null -ne $Grid.Items.SortDescriptions -and $Grid.Items.SortDescriptions.Count -gt 0) {
+        $Grid.Items.SortDescriptions.Clear()
+        $cleared = $true
+    }
+    if ($null -ne $Grid.ItemsSource) {
+        $view = [System.Windows.Data.CollectionViewSource]::GetDefaultView($Grid.ItemsSource)
+        if ($null -ne $view -and $view.CanSort -and $null -ne $view.SortDescriptions -and $view.SortDescriptions.Count -gt 0) {
+            $view.SortDescriptions.Clear()
+            $cleared = $true
+        }
+    }
+    if ($null -ne $Grid.Columns) {
+        foreach ($column in $Grid.Columns) {
+            if ($null -ne $column.SortDirection) {
+                $column.SortDirection = $null
+                $cleared = $true
+            }
+        }
+    }
+    return $cleared
+}
+function Get-WbDataGridTopVisibleAnchor($Grid) {
+    $anchor = @{ Id = ''; Index = -1 }
+    if ($null -eq $Grid -or $Grid -isnot [System.Windows.Controls.DataGrid] -or $null -eq $Grid.Items -or $Grid.Items.Count -eq 0) {
+        return $anchor
+    }
+    $sv = Get-WbVisualChildOfType $Grid ([System.Windows.Controls.ScrollViewer])
+    $viewport = Get-WbVisualChildOfType $Grid ([System.Windows.Controls.ScrollContentPresenter])
+    if ($null -eq $viewport) { $viewport = $sv }
+    if ($null -ne $viewport -and $viewport.ActualHeight -gt 0) {
+        $bestFullRow = $null
+        $bestFullTop = [double]::PositiveInfinity
+        $bestPartRow = $null
+        $bestPartTop = [double]::PositiveInfinity
+        $queue = New-Object System.Collections.Generic.Queue[object]
+        $queue.Enqueue($viewport)
+        while ($queue.Count -gt 0) {
+            $cur = $queue.Dequeue()
+            if ($cur -isnot [System.Windows.Media.Visual] -and $cur -isnot [System.Windows.Media.Media3D.Visual3D]) { continue }
+            if ($cur -is [System.Windows.Controls.DataGridRow] -and $cur.ActualHeight -gt 0 -and $cur.Item -is [Workbench.Runtime.TaskRowItem]) {
+                try {
+                    $top = $cur.TransformToAncestor($viewport).Transform([System.Windows.Point]::new(0, 0)).Y
+                    $bottom = $top + $cur.ActualHeight
+                    if ($bottom -gt 0.5 -and $top -lt $viewport.ActualHeight) {
+                        if ($top -ge -1.0 -and $top -lt $bestFullTop) {
+                            $bestFullTop = $top
+                            $bestFullRow = $cur
+                        }
+                        if ($top -lt $bestPartTop) {
+                            $bestPartTop = $top
+                            $bestPartRow = $cur
+                        }
+                    }
+                } catch { }
+                continue
+            }
+            $cnt = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cur)
+            for ($ci = 0; $ci -lt $cnt; $ci++) {
+                $queue.Enqueue([System.Windows.Media.VisualTreeHelper]::GetChild($cur, $ci))
+            }
+        }
+        $picked = $(if ($null -ne $bestFullRow) { $bestFullRow } else { $bestPartRow })
+        if ($null -ne $picked) {
+            $pickedItem = $picked.Item
+            $viewIdx = $Grid.Items.IndexOf($pickedItem)
+            if ($viewIdx -ge 0) {
+                $anchor.Index = $viewIdx
+                if (-not [string]::IsNullOrWhiteSpace($pickedItem.Id)) { $anchor.Id = [string]$pickedItem.Id }
+                return $anchor
+            }
+        }
+    }
+    if ($null -ne $sv -and $sv.CanContentScroll -and [System.Windows.Controls.VirtualizingPanel]::GetScrollUnit($Grid) -eq [System.Windows.Controls.ScrollUnit]::Item) {
+        $idx = [int][Math]::Floor([double]$sv.VerticalOffset)
+        if ($idx -lt 0) { $idx = 0 }
+        if ($idx -ge $Grid.Items.Count) { $idx = $Grid.Items.Count - 1 }
+        $anchor.Index = $idx
+        $viewItem = $Grid.Items[$idx]
+        if ($viewItem -is [Workbench.Runtime.TaskRowItem] -and -not [string]::IsNullOrWhiteSpace($viewItem.Id)) {
+            $anchor.Id = [string]$viewItem.Id
+        }
+    }
+    return $anchor
+}
+function Sync-TaskGridRows([string]$GridKey, $Grid, [System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]]$DesiredRows, [switch]$ClearViewSort) {
     Ensure-WbRuntimeLibraryLoaded
     if ($null -eq $script:TaskGridCollections) { $script:TaskGridCollections = @{} }
     if (-not $script:TaskGridCollections.ContainsKey($GridKey) -or $null -eq $script:TaskGridCollections[$GridKey]) {
@@ -1155,23 +1242,24 @@ function Sync-TaskGridRows([string]$GridKey, $Grid, [System.Collections.Generic.
         } elseif ($Grid.SelectedItem -is [Workbench.Runtime.TaskRowItem] -and -not [string]::IsNullOrWhiteSpace($Grid.SelectedItem.Id)) {
             $prevCurrentId = [string]$Grid.SelectedItem.Id
         }
-        $sv = Get-WbVisualChildOfType $Grid ([System.Windows.Controls.ScrollViewer])
-        if ($null -ne $sv -and $col.Count -gt 0) {
-            $idx = [int][Math]::Floor([double]$sv.VerticalOffset)
-            if ($idx -lt 0) { $idx = 0 }
-            if ($idx -ge $col.Count) { $idx = $col.Count - 1 }
-            $prevAnchorIndex = $idx
-            if (-not [string]::IsNullOrWhiteSpace($col[$idx].Id)) {
-                $prevAnchorId = [string]$col[$idx].Id
-            }
-        }
+        $anchorInfo = Get-WbDataGridTopVisibleAnchor $Grid
+        $prevAnchorId = [string]$anchorInfo.Id
+        $prevAnchorIndex = [int]$anchorInfo.Index
     }
     $prevUpdating = [bool]$script:UpdatingGrid
     $script:UpdatingGrid = $true
     try {
+        $viewSortCleared = $false
+        if ($ClearViewSort -and $isDataGrid) {
+            $viewSortCleared = Clear-WbDataGridViewSort $Grid
+        }
         $syncRes = [Workbench.Runtime.TaskRowSync]::Sync($col, $DesiredRows)
-        if ($syncRes.Mode -eq [Workbench.Runtime.TaskRowSyncMode]::BatchReset -and $isDataGrid) {
-            $restored = [Workbench.Runtime.TaskRowSync]::ResolveSelectionAfterSync($col, $prevSelectedIds, $prevCurrentId, $prevAnchorId, $prevAnchorIndex)
+        if (($syncRes.Mode -eq [Workbench.Runtime.TaskRowSyncMode]::BatchReset -or $viewSortCleared) -and $isDataGrid) {
+            $viewRows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+            foreach ($vi in $Grid.Items) {
+                if ($vi -is [Workbench.Runtime.TaskRowItem]) { $viewRows.Add($vi) }
+            }
+            $restored = [Workbench.Runtime.TaskRowSync]::ResolveSelectionAfterSync($viewRows, $prevSelectedIds, $prevCurrentId, $prevAnchorId, $prevAnchorIndex)
             if ($Grid.SelectionMode -eq [System.Windows.Controls.DataGridSelectionMode]::Single) {
                 $Grid.SelectedItem = $(if ($restored.SelectedRows.Count -gt 0) { $restored.SelectedRows[0] } else { $null })
             } else {
@@ -1262,7 +1350,7 @@ function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     $row.Task = $Task
     return $row
 }
-function Update-Overview {
+function Update-Overview([switch]$ClearViewSort) {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Overview = $true; return }
     $now = [datetimeoffset]::Now
     $script:NandOverdueIds = Get-WbNandOverdueIdSignature $now
@@ -1292,8 +1380,8 @@ function Update-Overview {
         $row = New-OverviewRow $t $now
         if ((Get-TodoCategory $t) -eq 'Test') { $testRows.Add($row) } else { $personalRows.Add($row) }
     }
-    Sync-TaskGridRows 'OverviewGrid' $script:Ui.OverviewGrid $personalRows
-    Sync-TaskGridRows 'OverviewTestGrid' $script:Ui.OverviewTestGrid $testRows
+    Sync-TaskGridRows 'OverviewGrid' $script:Ui.OverviewGrid $personalRows -ClearViewSort:$ClearViewSort
+    Sync-TaskGridRows 'OverviewTestGrid' $script:Ui.OverviewTestGrid $testRows -ClearViewSort:$ClearViewSort
     $script:Ui.OverviewEmpty.Visibility = $(if ($personalRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     $script:Ui.OverviewTestEmpty.Visibility = $(if ($testRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     Update-OverviewSectionCollapse $personalRows.Count $testRows.Count
@@ -1382,7 +1470,7 @@ function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Vie
     }
     return ,($list.ToArray())
 }
-function Update-Todo {
+function Update-Todo([switch]$ClearViewSort) {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Todo = $true; return }
     if (-not $script:PagesLoaded['Todo']) { return }
     Update-TodoTagFilterOptions
@@ -1425,7 +1513,7 @@ function Update-Todo {
         if ($null -eq $t) { continue }
         $rows.Add((New-TodoRow $t $now $script:ShowArchive))
     }
-    Sync-TaskGridRows 'TodoGrid' $script:Ui.TodoGrid $rows
+    Sync-TaskGridRows 'TodoGrid' $script:Ui.TodoGrid $rows -ClearViewSort:$ClearViewSort
     $script:Ui.TodoEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     $script:Ui.TodoListTitle.Text = $(if ($script:ShowArchive) { "已归档待办 ($($rows.Count))" } else { "全部待办 ($($rows.Count))" })
     $script:Ui.TodoArchiveToggle.Content = $(if ($script:ShowArchive) { '返回待办' } else { "查看归档 ($($archived.Count))" })
@@ -4910,7 +4998,7 @@ function Initialize-ShellAndOverview {
         })
     $u.ThemeToggle.Add_Click({ Switch-Theme })
     if ($u.SidebarToggle) { $u.SidebarToggle.Add_Click({ Toggle-Sidebar }) }
-    if ($u.OverviewSort) { $u.OverviewSort.Add_SelectionChanged({ if (-not $script:UpdatingFilters) { Update-Overview } }) }
+    if ($u.OverviewSort) { $u.OverviewSort.Add_SelectionChanged({ if (-not $script:UpdatingFilters) { Update-Overview -ClearViewSort } }) }
     $u.StripView.Add_Click({ Show-Page 'Todo'; Set-TodoFilter 'Overdue'; Hide-Strip })
     $u.StripOk.Add_Click({ Hide-Strip })
 
@@ -5145,14 +5233,15 @@ function Initialize-Todo {
     Add-GridDoubleClick $g
     Add-GridContextMenu $g
     $u.TodoSearch.Add_TextChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } })
-    foreach ($cb in @($u.TodoStatusFilter, $u.TodoTagFilter, $u.TodoSort)) {
+    foreach ($cb in @($u.TodoStatusFilter, $u.TodoTagFilter)) {
         if ($cb) { $cb.Add_SelectionChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo } }) }
     }
+    if ($u.TodoSort) { $u.TodoSort.Add_SelectionChanged({ if ($script:PagesLoaded['Todo'] -and -not $script:UpdatingFilters) { Update-Todo -ClearViewSort } }) }
     $u.TodoFilterAll.Add_Click({ Set-TodoFilter 'All' })
     $u.TodoFilterToday.Add_Click({ Set-TodoFilter 'Today' })
     $u.TodoFilterWeek.Add_Click({ Set-TodoFilter 'Week' })
     $u.TodoFilterOverdue.Add_Click({ Set-TodoFilter 'Overdue' })
-    $u.TodoArchiveToggle.Add_Click({ $script:ShowArchive = -not $script:ShowArchive; Update-Todo })
+    $u.TodoArchiveToggle.Add_Click({ $script:ShowArchive = -not $script:ShowArchive; Update-Todo -ClearViewSort })
     $u.TodoNew.Add_Click({ Save-Task $null })
     $u.TodoBakeNew.Add_Click({ Show-Page 'Bake'; Load-Bake $null })
     $u.TodoEdit.Add_Click({
@@ -5476,10 +5565,12 @@ try {
                 return
             }
             if ($ScreenshotDir) {
-                if ($env:WB_SMOKE) { try { Run-Smoke } catch { $script:SmokeError = $_.Exception.Message } }
+                $script:ScreenshotExitCode = 0
+                if ($env:WB_SMOKE) { try { Run-Smoke } catch { $script:SmokeError = $_.Exception.Message; $script:ScreenshotExitCode = 1 } }
                 try {
                     Write-Diag 'Capture-Screens start'; Capture-Screens; Write-Diag 'Capture-Screens done'
-                } catch { $script:SmokeError = '截图失败：' + $_.Exception.Message; Write-AppLog ($script:SmokeError + "`r`n" + $_.InvocationInfo.PositionMessage) }
+                } catch { $script:SmokeError = '截图失败：' + $_.Exception.Message; $script:ScreenshotExitCode = 1; Write-AppLog ($script:SmokeError + "`r`n" + $_.InvocationInfo.PositionMessage) }
+                if ($script:SmokeError) { $script:ScreenshotExitCode = 1 }
                 $script:Window.Dispatcher.BeginInvoke([Action] { $script:Window.Close() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
                 return
             }
@@ -5512,6 +5603,9 @@ try {
     if ($script:RestartRequested) {
         # 主窗口关闭和单实例锁释放后再启动，沿用当前状态目录环境变量。
         Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"')) -WorkingDirectory $PSScriptRoot
+    }
+    if ($ScreenshotDir -and [int]$script:ScreenshotExitCode -ne 0) {
+        exit ([int]$script:ScreenshotExitCode)
     }
 } catch {
     Stop-WbLaunchAndProbeServices

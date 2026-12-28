@@ -61,13 +61,18 @@ function Get-Stats([double[]]$Values, [switch]$IncludeRaw) {
 function Count-BookmarkRows($Element) {
     if ($null -eq $Element) { return 0 }
     $n = 0
-    if ($Element -is [System.Windows.Controls.Border] -and $Element.Tag -is [System.Collections.IDictionary] -and $Element.Tag.Contains('Id') -and $Element.Tag.Contains('BaseBgKey')) { $n++ }
-    if ($Element -is [System.Windows.Controls.Panel]) {
-        foreach ($child in @($Element.Children)) { $n += (Count-BookmarkRows $child) }
-    } elseif ($Element -is [System.Windows.Controls.Decorator]) {
-        $n += (Count-BookmarkRows $Element.Child)
-    } elseif ($Element -is [System.Windows.Controls.ContentControl]) {
-        if ($Element.Content -is [System.Windows.DependencyObject]) { $n += (Count-BookmarkRows $Element.Content) }
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    $queue.Enqueue($Element)
+    while ($queue.Count -gt 0) {
+        $cur = $queue.Dequeue()
+        if ($cur -isnot [System.Windows.Media.Visual] -and $cur -isnot [System.Windows.Media.Media3D.Visual3D]) { continue }
+        if ($cur -is [System.Windows.Controls.Border] -and $cur.Name -eq 'LinkRowCard' -and $cur.DataContext -is [Workbench.Links.LinkRowView]) {
+            $n++
+        }
+        $cnt = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cur)
+        for ($ci = 0; $ci -lt $cnt; $ci++) {
+            $queue.Enqueue([System.Windows.Media.VisualTreeHelper]::GetChild($cur, $ci))
+        }
     }
     return $n
 }
@@ -372,9 +377,11 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 $todoItemsRef = $script:Ui.TodoGrid.ItemsSource
             }
             if ($page -eq 'Links') {
+                $script:Ui.LinksColumnsHost.UpdateLayout()
                 $linkCount = @($script:Links.Items).Count
                 $linksRenderedCount = Count-BookmarkRows $script:Ui.LinksColumnsHost
-                if ($linkCount -ne 30 -or $linksRenderedCount -ne 30 -or $script:Ui.LinksColumnsHost.Children.Count -le 0) { throw "书签首刷样本异常：Links.Items=$linkCount RenderedRows=$linksRenderedCount ColumnsHost.Children=$($script:Ui.LinksColumnsHost.Children.Count)，预期实际渲染 30 条书签行" }
+                $colItemsCount = $script:Ui.LinksColumnsHost.Items.Count
+                if ($linkCount -ne 30 -or $linksRenderedCount -ne 30 -or $colItemsCount -le 0) { throw "书签首刷样本异常：Links.Items=$linkCount RenderedRows=$linksRenderedCount ColumnsHost.Items=$colItemsCount，预期实际渲染 30 条书签行" }
             }
             if ($page -eq 'Settings') {
                 $dataPathText = [string]$script:Ui.SettingsDataPath.Text
@@ -443,6 +450,42 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             if ($i -ge 3) { $todoFilterSamples.Add($elapsed) }
         }
         $actions['TodoFilterClick'] = Get-Stats $todoFilterSamples.ToArray() -IncludeRaw
+
+        # 5a-2. 待办单行勾选（Toggle-Task + Refresh + 渲染前回调，偶数预热 4 次）
+        Set-TodoFilter 'All'
+        $null = Invoke-WaitRenderFrame 2000
+        $targetTask = $script:Ui.TodoGrid.Items[0].Task
+        $todoCheckSamples = New-Object 'System.Collections.Generic.List[double]'
+        for ($i = 0; $i -lt (4 + $HotN); $i++) {
+            $t0 = $sw.Elapsed.TotalMilliseconds
+            Invoke-TaskCheckToggle $targetTask
+            $null = Invoke-WaitRenderFrame 2000
+            $elapsed = $sw.Elapsed.TotalMilliseconds - $t0
+            if ($i -ge 4) { $todoCheckSamples.Add($elapsed) }
+        }
+        $actions['TodoSingleCheckToggle'] = Get-Stats $todoCheckSamples.ToArray() -IncludeRaw
+
+        # 5a-3. 待办排序切换（PriorityDesc <-> DueAsc，偶数预热 4 次）
+        $todoSortCb = $script:Ui.TodoSort
+        $idxDue = -1; $idxPri = -1
+        for ($ci = 0; $ci -lt $todoSortCb.Items.Count; $ci++) {
+            $tg = [string]$todoSortCb.Items[$ci].Tag
+            if ($tg -eq 'DueAsc') { $idxDue = $ci }
+            elseif ($tg -eq 'PriorityDesc') { $idxPri = $ci }
+        }
+        if ($idxDue -lt 0 -or $idxPri -lt 0) { throw '未找到 TodoSort 的 DueAsc 或 PriorityDesc 选项。' }
+        $todoSortSamples = New-Object 'System.Collections.Generic.List[double]'
+        for ($i = 0; $i -lt (4 + $HotN); $i++) {
+            $nextIdx = $(if ($i % 2 -eq 0) { $idxPri } else { $idxDue })
+            $t0 = $sw.Elapsed.TotalMilliseconds
+            $todoSortCb.SelectedIndex = $nextIdx
+            $null = Invoke-WaitRenderFrame 2000
+            $elapsed = $sw.Elapsed.TotalMilliseconds - $t0
+            if ($i -ge 4) { $todoSortSamples.Add($elapsed) }
+        }
+        $todoSortCb.SelectedIndex = $idxDue
+        $null = Invoke-WaitRenderFrame 2000
+        $actions['TodoSortPriorityFlip'] = Get-Stats $todoSortSamples.ToArray() -IncludeRaw
 
         # 5b. 总览页刷新（Update-Overview，30 条数据重绑双 DataGrid）
         Show-Page 'Overview'
@@ -722,6 +765,8 @@ Write-Output ($rFmt -f '按钮操作', 'SoftwareOnly', 'Default (硬件)')
 Write-Output ('-' * 74)
 foreach ($pair in @(
         @('待办筛选 (All<->Today)', 'TodoFilterClick'),
+        @('待办单行勾选 (30条)', 'TodoSingleCheckToggle'),
+        @('待办排序切换 (星级<->截止)', 'TodoSortPriorityFlip'),
         @('总览整表刷新 (30条)', 'OverviewRefresh'),
         @('点「新建待办」开弹窗', 'OpenNewTaskDialog'),
         @('点「新增网址」开弹窗', 'OpenNewLinkDialog'),

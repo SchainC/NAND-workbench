@@ -66,9 +66,12 @@ function script:Initialize-WbLinksSupport($Root) {
         LastColumnCount           = 0
         LastLayoutSignature       = ''
         LastLayout                = $null
+        LayoutGeneration          = 0L
+        VisibleRowIds             = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal))
         ContextMenu               = $null
         ContextMenuRow            = $null
         ContextMenuTargetId       = ''
+        ContextMenuOpenGeneration = -1L
         ContextMenuUpItem         = $null
         ContextMenuDownItem       = $null
         SearchDebounceTimer       = $debounceTimer
@@ -97,8 +100,14 @@ function script:Initialize-WbLinksSupport($Root) {
         $mi.Add_Click({
                 param($s, $e)
                 if (-not $script:Links) { return }
-                $id = [string]$script:Links.ContextMenuTargetId
-                if (-not $id) { return }
+                $meta = $null
+                if ($script:Links.ContextMenu -and $script:Links.ContextMenu.Tag -is [hashtable]) {
+                    $meta = $script:Links.ContextMenu.Tag
+                }
+                $id = $(if ($meta) { [string]$meta.Id } else { [string]$script:Links.ContextMenuTargetId })
+                $gen = $(if ($meta) { [long]$meta.Gen } else { [long]$script:Links.ContextMenuOpenGeneration })
+                if (-not $id -or $gen -ne [long]$script:Links.LayoutGeneration) { return }
+                if (-not $script:Links.VisibleRowIds -or -not $script:Links.VisibleRowIds.Contains($id)) { return }
                 $targetItem = Find-WbLinkById $id
                 if ($null -eq $targetItem) { return }
                 switch ([string]$s.Tag) {
@@ -121,19 +130,47 @@ function script:Initialize-WbLinksSupport($Root) {
     $ui.ColumnsHost.Add_ContextMenuOpening({
             param($s, $e)
             if (-not $script:Links) { $e.Handled = $true; return }
-            Clear-WbLinksContextMenuRow
+            Invalidate-WbLinksContextMenu
+            if ($script:Links.SearchDebouncePending -or ($script:Links.SearchDebounceTimer -and $script:Links.SearchDebounceTimer.IsEnabled)) {
+                Flush-WbLinksSearch
+                if ($script:Links.Ui.ColumnsHost) { $script:Links.Ui.ColumnsHost.UpdateLayout() }
+            }
             $rv = Find-WbLinkRowViewFromSource $e.OriginalSource $s
-            if ($null -eq $rv) {
+            if ($null -eq $rv -or -not (Test-WbLinkRowInCurrentLayout $rv)) {
                 $e.Handled = $true
                 return
             }
+            $gen = [long]$script:Links.LayoutGeneration
             $rv.IsContextMenuActive = $true
             $script:Links.ContextMenuRow = $rv
             $script:Links.ContextMenuTargetId = [string]$rv.Id
+            $script:Links.ContextMenuOpenGeneration = $gen
+            if ($script:Links.ContextMenu) {
+                $script:Links.ContextMenu.Tag = @{ Id = [string]$rv.Id; Gen = $gen }
+            }
             if ($script:Links.ContextMenuUpItem) { $script:Links.ContextMenuUpItem.IsEnabled = [bool]$rv.CanMoveUp }
             if ($script:Links.ContextMenuDownItem) { $script:Links.ContextMenuDownItem.IsEnabled = [bool]$rv.CanMoveDown }
         })
     $ui.ColumnsHost.Add_ContextMenuClosing({ Clear-WbLinksContextMenuRow })
+    $ui.ColumnsHost.Add_PreviewKeyDown({
+            param($s, $e)
+            if (-not $script:Links) { return }
+            if ($e.Key -eq [System.Windows.Input.Key]::Enter -or $e.Key -eq [System.Windows.Input.Key]::Space) {
+                $src = $e.OriginalSource -as [System.Windows.Controls.Border]
+                if ($null -ne $src -and $src.Name -eq 'LinkRowCard' -and $src.DataContext -is [Workbench.Links.LinkRowView]) {
+                    $e.Handled = $true
+                    Open-WbLinkById ([string]$src.DataContext.Id)
+                }
+            } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+                if ($script:Links.ContextMenu -and $script:Links.ContextMenu.IsOpen) {
+                    Invalidate-WbLinksContextMenu
+                    $e.Handled = $true
+                } elseif ($s.IsKeyboardFocusWithin) {
+                    [System.Windows.Input.Keyboard]::ClearFocus()
+                    $e.Handled = $true
+                }
+            }
+        })
 
     $ui.ColumnsHost.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] {
             param($s, $e)
@@ -307,6 +344,37 @@ function script:Clear-WbLinksContextMenuRow {
     $script:Links.ContextMenuRow = $null
 }
 
+function script:Invalidate-WbLinksContextMenu {
+    if (-not $script:Links) { return }
+    Clear-WbLinksContextMenuRow
+    $script:Links.ContextMenuTargetId = ''
+    $script:Links.ContextMenuOpenGeneration = -1L
+    if ($script:Links.ContextMenu) {
+        $script:Links.ContextMenu.Tag = $null
+        if ($script:Links.ContextMenu.IsOpen) {
+            $script:Links.ContextMenu.IsOpen = $false
+        }
+    }
+}
+
+function script:Test-WbLinkRowInCurrentLayout($RowView) {
+    if (-not $script:Links -or $RowView -isnot [Workbench.Links.LinkRowView]) { return $false }
+    $id = [string]$RowView.Id
+    if (-not $id -or -not $script:Links.VisibleRowIds -or -not $script:Links.VisibleRowIds.Contains($id)) { return $false }
+    $layout = $script:Links.LastLayout
+    if ($null -eq $layout -or $null -eq $layout.Columns) { return $false }
+    foreach ($colView in $layout.Columns) {
+        if ($null -eq $colView -or $null -eq $colView.Cards) { continue }
+        foreach ($card in $colView.Cards) {
+            if ($null -eq $card -or $null -eq $card.Rows) { continue }
+            foreach ($r in $card.Rows) {
+                if ([object]::ReferenceEquals($r, $RowView)) { return $true }
+            }
+        }
+    }
+    return $false
+}
+
 function script:Reload-WbLinksFromStore {
     if (-not $script:Links) { return }
     Cancel-WbLinksSearchDebounce
@@ -324,7 +392,7 @@ function script:Find-WbLinkById([string]$Id) {
 
 function script:Stop-WbLinksSupport {
     Cancel-WbLinksSearchDebounce
-    Clear-WbLinksContextMenuRow
+    Invalidate-WbLinksContextMenu
     if ($script:Links.LaunchTimer) { $script:Links.LaunchTimer.Stop() }
     if ($script:Links.Launcher) { $script:Links.Launcher.Dispose() }
 }
@@ -526,7 +594,9 @@ function script:Update-WbLinksView {
         $ui.EmptyCard.Visibility = 'Visible'
         $ui.NoMatchCard.Visibility = 'Collapsed'
         $ui.ColumnsHost.Visibility = 'Collapsed'
-        Clear-WbLinksContextMenuRow
+        Invalidate-WbLinksContextMenu
+        $script:Links.LayoutGeneration = [long]$script:Links.LayoutGeneration + 1L
+        $script:Links.VisibleRowIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
         $script:Links.LastLayoutSignature = $layout.Signature
         $script:Links.LastLayout = $layout
         $script:Links.LastColumnCount = 0
@@ -545,7 +615,9 @@ function script:Update-WbLinksView {
     if ($layout.ShownCount -eq 0) {
         $ui.NoMatchCard.Visibility = 'Visible'
         $ui.ColumnsHost.Visibility = 'Collapsed'
-        Clear-WbLinksContextMenuRow
+        Invalidate-WbLinksContextMenu
+        $script:Links.LayoutGeneration = [long]$script:Links.LayoutGeneration + 1L
+        $script:Links.VisibleRowIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
         $script:Links.LastLayoutSignature = $layout.Signature
         $script:Links.LastLayout = $layout
         $script:Links.LastColumnCount = 0
@@ -561,7 +633,21 @@ function script:Update-WbLinksView {
         return
     }
 
-    Clear-WbLinksContextMenuRow
+    Invalidate-WbLinksContextMenu
+    $nextVisibleIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    if ($layout.Columns) {
+        foreach ($colView in $layout.Columns) {
+            if ($null -eq $colView -or $null -eq $colView.Cards) { continue }
+            foreach ($card in $colView.Cards) {
+                if ($null -eq $card -or $null -eq $card.Rows) { continue }
+                foreach ($r in $card.Rows) {
+                    if ($null -ne $r -and -not [string]::IsNullOrEmpty($r.Id)) { [void]$nextVisibleIds.Add([string]$r.Id) }
+                }
+            }
+        }
+    }
+    $script:Links.LayoutGeneration = [long]$script:Links.LayoutGeneration + 1L
+    $script:Links.VisibleRowIds = $nextVisibleIds
     $script:Links.LastLayoutSignature = $layout.Signature
     $script:Links.LastLayout = $layout
     $script:Links.LastColumnCount = $layout.ActualColumns

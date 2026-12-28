@@ -409,7 +409,15 @@ namespace Workbench.Runtime
             }
 
             int commonCount = commonOldPositions.Count;
-            int lisLength = ComputeLisLength(commonOldPositions);
+            bool[] lisMask = ComputeLisMask(commonOldPositions);
+            int lisLength = 0;
+            for (int i = 0; i < commonCount; i++)
+            {
+                if (lisMask[i])
+                {
+                    lisLength++;
+                }
+            }
             int minMoves = commonCount - lisLength;
             int removedCount = target.Count - commonCount;
             int addedCount = desired.Count - commonCount;
@@ -458,7 +466,7 @@ namespace Workbench.Runtime
                     target.Count);
             }
 
-            // 增量路径：先从后往前剔除旧项，再在实时维护索引映射下执行 Move/Insert 与无条件原地 CopyFrom。
+            // 增量路径：先从后往前剔除旧项，再仅移动不在 LIS 中的共有项到其首个已就位后继之前（严格最小 Move 次数），最后单遍插入新项并原地 CopyFrom。
             int removedActual = 0;
             for (int i = target.Count - 1; i >= 0; i--)
             {
@@ -469,10 +477,32 @@ namespace Workbench.Runtime
                 }
             }
 
+            Dictionary<string, int> finalCommonRank = new Dictionary<string, int>(commonCount, StringComparer.OrdinalIgnoreCase);
+            string[] commonIds = new string[commonCount];
+            int rankCursor = 0;
+            for (int i = 0; i < desired.Count; i++)
+            {
+                if (existingIndexById.ContainsKey(desired[i].Id))
+                {
+                    finalCommonRank[desired[i].Id] = rankCursor;
+                    commonIds[rankCursor] = desired[i].Id;
+                    rankCursor++;
+                }
+            }
+
+            bool[] placed = new bool[commonCount];
+            for (int i = 0; i < commonCount; i++)
+            {
+                placed[i] = lisMask[i];
+            }
+
+            int[] targetRanks = new int[target.Count];
             Dictionary<string, int> liveIndex = new Dictionary<string, int>(target.Count, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < target.Count; i++)
             {
-                liveIndex[target[i].Id] = i;
+                string id = target[i].Id;
+                liveIndex[id] = i;
+                targetRanks[i] = finalCommonRank[id];
             }
 
             int addedActual = 0;
@@ -480,26 +510,69 @@ namespace Workbench.Runtime
             int updatedItemCount = 0;
             int changedFieldCount = 0;
 
-            for (int i = 0; i < desired.Count; i++)
+            for (int r = 0; r < commonCount; r++)
             {
-                TaskRowItem want = desired[i];
-                int oldIdx;
-                if (liveIndex.TryGetValue(want.Id, out oldIdx))
+                if (placed[r])
                 {
-                    TaskRowItem existing = target[oldIdx];
-                    if (oldIdx != i)
+                    continue;
+                }
+
+                int oldIdx = liveIndex[commonIds[r]];
+                int anchorIdx = -1;
+                for (int k = 0; k < target.Count; k++)
+                {
+                    int kr = targetRanks[k];
+                    if (placed[kr] && kr > r)
                     {
-                        target.Move(oldIdx, i);
-                        movedActual++;
-                        int lo = (oldIdx < i) ? oldIdx : i;
-                        int hi = (oldIdx > i) ? oldIdx : i;
-                        for (int k = lo; k <= hi; k++)
+                        anchorIdx = k;
+                        break;
+                    }
+                }
+
+                int dest;
+                if (anchorIdx >= 0)
+                {
+                    dest = (oldIdx < anchorIdx) ? (anchorIdx - 1) : anchorIdx;
+                }
+                else
+                {
+                    dest = target.Count - 1;
+                }
+
+                if (dest != oldIdx)
+                {
+                    int movingRank = targetRanks[oldIdx];
+                    target.Move(oldIdx, dest);
+                    movedActual++;
+                    if (oldIdx < dest)
+                    {
+                        for (int k = oldIdx; k < dest; k++)
                         {
+                            targetRanks[k] = targetRanks[k + 1];
                             liveIndex[target[k].Id] = k;
                         }
                     }
+                    else
+                    {
+                        for (int k = oldIdx; k > dest; k--)
+                        {
+                            targetRanks[k] = targetRanks[k - 1];
+                            liveIndex[target[k].Id] = k;
+                        }
+                    }
+                    targetRanks[dest] = movingRank;
+                    liveIndex[target[dest].Id] = dest;
+                }
 
-                    int changed = existing.CopyFrom(want);
+                placed[r] = true;
+            }
+
+            for (int i = 0; i < desired.Count; i++)
+            {
+                TaskRowItem want = desired[i];
+                if (i < target.Count && string.Equals(target[i].Id, want.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    int changed = target[i].CopyFrom(want);
                     if (changed > 0)
                     {
                         updatedItemCount++;
@@ -510,10 +583,6 @@ namespace Workbench.Runtime
                 {
                     target.Insert(i, want);
                     addedActual++;
-                    for (int k = i; k < target.Count; k++)
-                    {
-                        liveIndex[target[k].Id] = k;
-                    }
                 }
             }
 
@@ -622,23 +691,27 @@ namespace Workbench.Runtime
             return new TaskSelectionRestoreResult(selected, currentRow, anchorRow, anchorIndex);
         }
 
-        private static int ComputeLisLength(List<int> values)
+        private static bool[] ComputeLisMask(List<int> values)
         {
-            if (values.Count == 0)
+            int n = values.Count;
+            bool[] inLis = new bool[n];
+            if (n == 0)
             {
-                return 0;
+                return inLis;
             }
 
-            List<int> tails = new List<int>(values.Count);
-            for (int i = 0; i < values.Count; i++)
+            int[] tailPos = new int[n];
+            int[] prevPos = new int[n];
+            int tailLen = 0;
+            for (int i = 0; i < n; i++)
             {
                 int v = values[i];
                 int lo = 0;
-                int hi = tails.Count;
+                int hi = tailLen;
                 while (lo < hi)
                 {
                     int mid = lo + ((hi - lo) >> 1);
-                    if (tails[mid] < v)
+                    if (values[tailPos[mid]] < v)
                     {
                         lo = mid + 1;
                     }
@@ -648,17 +721,22 @@ namespace Workbench.Runtime
                     }
                 }
 
-                if (lo == tails.Count)
+                prevPos[i] = (lo > 0) ? tailPos[lo - 1] : -1;
+                tailPos[lo] = i;
+                if (lo == tailLen)
                 {
-                    tails.Add(v);
-                }
-                else
-                {
-                    tails[lo] = v;
+                    tailLen++;
                 }
             }
 
-            return tails.Count;
+            int cur = tailPos[tailLen - 1];
+            while (cur >= 0)
+            {
+                inLis[cur] = true;
+                cur = prevPos[cur];
+            }
+
+            return inLis;
         }
     }
 }
