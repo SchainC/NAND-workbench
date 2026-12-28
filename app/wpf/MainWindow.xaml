@@ -9,14 +9,6 @@
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="44" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
   </WindowChrome.WindowChrome>
-  <Window.Resources>
-    <ResourceDictionary>
-      <ResourceDictionary.MergedDictionaries>
-        <ResourceDictionary Source="Controls.xaml"/>
-      </ResourceDictionary.MergedDictionaries>
-    </ResourceDictionary>
-  </Window.Resources>
-
   <Border x:Name="RootLayout" Background="{DynamicResource Brush.Canvas}" BorderBrush="{DynamicResource Brush.WindowBorder}" BorderThickness="1">
     <Grid>
       <Grid.RowDefinitions>

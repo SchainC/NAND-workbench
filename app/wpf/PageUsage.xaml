@@ -4,8 +4,6 @@
       x:Name="UsageRoot" MinWidth="690" MinHeight="520" Background="{DynamicResource Brush.Canvas}">
   <Grid.Resources>
     <ResourceDictionary>
-      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Controls.xaml"/></ResourceDictionary.MergedDictionaries>
-
       <!-- 指标条单元：整格可点，选中时底部一条 2px 正文色线（对齐 CC Switch 的指标条交互） -->
       <Style x:Key="Usage.MetricCell" TargetType="{x:Type RadioButton}">
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>

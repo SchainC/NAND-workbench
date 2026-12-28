@@ -115,6 +115,9 @@ try {
     $notifySource = [System.IO.File]::ReadAllText($notifyPath, [System.Text.Encoding]::UTF8)
     Assert-True ($notifySource -notmatch 'csc\.exe|Add-Type\s+-TypeDefinition') '提醒模块不调用 csc 或 Add-Type 编译'
     . $notifyPath
+    $wpfDir = Join-Path $Repo 'app\wpf'
+    . (Join-Path $wpfDir 'WpfResources.ps1')
+    Initialize-WbAppResources -WpfDir $wpfDir -Theme 'Light'
     $context = New-Object System.Windows.Markup.ParserContext
     $context.BaseUri = [Uri]::new((Join-Path $Repo 'app\wpf') + '\', [UriKind]::Absolute)
     $stream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\MainWindow.xaml'))
@@ -132,7 +135,7 @@ try {
     $script:NavPage = ''
     $script:CurrentTheme = 'Light'
     $script:SyncUiCount = 0
-    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -AppDir $Repo -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id } -NavigateAction { param($page) $script:NavPage = [string]$page } -ThemeAction { param($themeName) $script:CurrentTheme = [string]$themeName; $t = $main.Resources['Theme.' + $themeName]; foreach ($k in @($t.Keys)) { $main.Resources[$k] = $t[$k] } } -GetThemeAction { return $script:CurrentTheme } -SyncUiAction { $script:SyncUiCount++ }
+    Initialize-WbNotifySupport -Window $main -State $state -StateDir $run -MutexSuffix 'NotifyTest' -IconPath (Join-Path $Repo 'app\wpf\app.ico') -AppDir $Repo -SaveAction { $script:SaveCount++ } -ScanAction { param($manual) if ($manual) { $script:ScanCount++ } } -ExitAction { $script:ExitCount++ } -LocateAction { param($task) $script:LocatedTaskId = [string]$task.id } -NavigateAction { param($page) $script:NavPage = [string]$page } -ThemeAction { param($themeName) $script:CurrentTheme = [string]$themeName; Apply-WbAppTheme -Theme $themeName } -GetThemeAction { return $script:CurrentTheme } -SyncUiAction { $script:SyncUiCount++ }
     Assert-True ($global:WbNotify.TrayIcon -and $global:WbNotify.TrayIcon.Visible) 'NotifyIcon 已创建并可见'
     $trayMenu = $global:WbNotify.TrayMenu
     $itemIds = @($trayMenu.Items | Where-Object { $_.Kind -ne 'Separator' } | ForEach-Object { $_.Id })
@@ -205,8 +208,7 @@ try {
 
     foreach ($menuTheme in 'Light', 'Dark') {
         $script:CurrentTheme = $menuTheme
-        $themeDict = $main.Resources['Theme.' + $menuTheme]
-        foreach ($k in @($themeDict.Keys)) { $main.Resources[$k] = $themeDict[$k] }
+        Apply-WbAppTheme -Theme $menuTheme
         $trayMenu.ShowAt([System.Drawing.Point]::new(600, 600))
         Pump-Wpf 100
         $w = $trayMenu.Window
@@ -220,7 +222,7 @@ try {
         $trayMenu.Close()
         Pump-Wpf 40
     }
-    $script:CurrentTheme = 'Light'
+    $script:CurrentTheme = 'Light'; Apply-WbAppTheme -Theme 'Light'
     $expectedStructSize = $(if ([IntPtr]::Size -eq 8) { 32 } else { 20 })
     $actualStructSize = [System.Runtime.InteropServices.Marshal]::SizeOf([System.Activator]::CreateInstance([WbNotifyFlashInfo]))
     Assert-True ($actualStructSize -eq $expectedStructSize) "FLASHWINFO 布局为 $expectedStructSize 字节" "actual=$actualStructSize"
@@ -229,15 +231,21 @@ try {
     Assert-True ($flashCalled) 'FlashWindowEx 调用无异常'
     Assert-True ((Test-WindowsToastAvailable) -is [bool]) 'Windows 通知与专注助手探测返回布尔值'
 
+    $seenSurfaceColors = @{}
     foreach ($themeName in 'Light', 'Dark') {
-        $theme = $main.Resources['Theme.' + $themeName]
-        foreach ($key in @($theme.Keys)) { $main.Resources[$key] = $theme[$key] }
+        $script:CurrentTheme = $themeName
+        Apply-WbAppTheme -Theme $themeName
         $popup = Show-CompletionPopup -Title $(if ($themeName -eq 'Light') { '测试已完成' } else { '疑似已完成' }) -TaskTitle ($themeName + ' 主题提醒') -Detail '驻留验证' -TaskId 'estimated-task' -Status $(if ($themeName -eq 'Light') { 'Done' } else { 'LikelyDone' })
         Pump-Wpf 1500
         Assert-True ($popup.IsVisible) "$themeName 弹窗 1.5 秒后仍驻留"
-        $expectedBrush = $main.Resources['Brush.Surface']
-        $actualBrush = $popup.Resources['Brush.Surface']
-        Assert-True ($actualBrush.Color -eq $expectedBrush.Color) "$themeName 弹窗使用对应主题资源"
+        $popup.UpdateLayout()
+        $expectedBrush = $main.TryFindResource('Brush.Surface')
+        $actualBrush = $popup.TryFindResource('Brush.Surface')
+        $card = $popup.Content
+        $cardColor = $(if ($card -and $card.Background) { $card.Background.Color } else { $null })
+        Assert-True ($null -ne $expectedBrush -and $null -ne $actualBrush -and $actualBrush.Color -eq $expectedBrush.Color -and $cardColor -eq $expectedBrush.Color) "$themeName 弹窗使用对应主题资源"
+        Assert-True (-not $seenSurfaceColors.ContainsKey([string]$cardColor)) "$themeName 弹窗背景随全局主题真实切换"
+        $seenSurfaceColors[[string]$cardColor] = $true
         $workArea = [System.Windows.SystemParameters]::WorkArea
         Assert-True ([math]::Abs(($popup.Left + $popup.Width) - ($workArea.Right - 16)) -lt 1) "$themeName 弹窗位于工作区右下角"
         $dismiss = $popup.FindName('NotifyDismiss')
@@ -245,6 +253,29 @@ try {
         Pump-Wpf 80
         Assert-True (-not $popup.IsVisible) "$themeName 知道了按钮关闭弹窗"
     }
+
+    $script:CurrentTheme = 'Light'
+    Apply-WbAppTheme -Theme 'Light'
+    Pump-Wpf 80
+    $roundTripPopup = Show-CompletionPopup -Title '主题往返验证' -TaskTitle '同一卡片往返切换' -Detail 'Light-Dark-Light' -TaskId 'roundtrip-card' -Status 'Done'
+    Pump-Wpf 200
+    $rtCard = $roundTripPopup.Content
+    $lightColor1 = $rtCard.Background.Color
+    $script:CurrentTheme = 'Dark'
+    Apply-WbAppTheme -Theme 'Dark'
+    Pump-Wpf 120
+    $roundTripPopup.UpdateLayout()
+    $darkColor = $rtCard.Background.Color
+    $darkExpected = $main.TryFindResource('Brush.Surface').Color
+    $script:CurrentTheme = 'Light'
+    Apply-WbAppTheme -Theme 'Light'
+    Pump-Wpf 120
+    $roundTripPopup.UpdateLayout()
+    $lightColor2 = $rtCard.Background.Color
+    $lightExpected = $main.TryFindResource('Brush.Surface').Color
+    Assert-True ($darkColor -eq $darkExpected -and $darkColor -ne $lightColor1 -and $lightColor2 -eq $lightExpected -and $lightColor2 -eq $lightColor1) '同一张已打开通知卡片 Light-Dark-Light 往返背景色真实跟随' "light1=$lightColor1 dark=$darkColor expectedDark=$darkExpected light2=$lightColor2"
+    $roundTripPopup.Close()
+    Pump-Wpf 80
 
     $first = Show-CompletionPopup -TaskTitle '堆叠提醒一' -Detail '第一张'
     $second = Show-CompletionPopup -TaskTitle '堆叠提醒二' -Detail '第二张'

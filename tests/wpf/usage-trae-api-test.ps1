@@ -116,6 +116,8 @@ try {
 
     # 4. WPF 引导面板与设置抽屉直连交互测试（零浏览器）
     $script:WpfDir = (Get-Item -LiteralPath (Join-Path $repoPath 'app\wpf')).FullName
+    . (Join-Path $script:WpfDir 'WpfResources.ps1')
+    Initialize-WbAppResources -WpfDir $script:WpfDir -Theme 'Light'
     $script:StateDir = Join-Path $testDir 'wpf-state'
     $script:IsAutomatedRun = $false
     $script:CurrentPage = 'Usage'
@@ -132,8 +134,7 @@ try {
     $window = New-Object Windows.Window
     $window.Width = 960; $window.Height = 700; $window.Content = $root; $window.ShowActivated = $false; $window.ShowInTaskbar = $false
     try {
-        $light = $root.Resources['Theme.Light']
-        foreach ($key in $light.Keys) { $window.Resources[$key] = $light[$key] }
+        Initialize-WbAppResources -WpfDir $script:WpfDir -Theme 'Light'
         $window.Show()
         Initialize-WbTraeBackground
         Initialize-WbUsageSupport $root

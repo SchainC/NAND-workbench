@@ -3,6 +3,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase
 $wpfDir = (Get-Item -LiteralPath (Join-Path $Repo 'app\wpf')).FullName
+. (Join-Path $wpfDir 'WpfResources.ps1')
 $presentationPath = Join-Path $wpfDir 'UsagePresentation.ps1'
 $script:presentationModule = New-Module -Name WbUsagePresentationTestModule -ArgumentList $presentationPath -ScriptBlock {
     param($Path)
@@ -38,8 +39,8 @@ function Import-UsageXaml {
 }
 
 function Set-UsageTheme($Window, [string]$Name) {
-    $theme = $Window.Content.Resources['Theme.' + $Name]
-    foreach ($key in $theme.Keys) { $Window.Resources[$key] = $theme[$key] }
+    Apply-WbAppTheme -Theme $Name
+    $Window.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'Brush.Canvas')
 }
 
 function Assert-Usage($Condition, [string]$Message) {
@@ -147,6 +148,7 @@ $script:replyOnQuery = $false
 $script:correctionSawRendering = $null
 
 try {
+    Initialize-WbAppResources -WpfDir $wpfDir -Theme 'Light'
     $root = Import-UsageXaml
     $window = New-Object System.Windows.Window
     $window.Title = '用量页回归'; $window.Width = 1020; $window.Height = 740; $window.MinWidth = 820; $window.MinHeight = 620
@@ -429,10 +431,10 @@ try {
 
     # 深色主题下的动态资源
     Invoke-UsageDispatcher $window { $root.FindName('UsageGrid').SelectedIndex = 0 }
-    $light = $root.Resources['Theme.Light']
-    $dark = $root.Resources['Theme.Dark']
+    $light = $window.TryFindResource('Theme.Light')
+    $dark = $window.TryFindResource('Theme.Dark')
     Assert-Usage ($null -ne $light -and $null -ne $dark) '控件主题字典未加载'
-    foreach ($key in $dark.Keys) { $window.Resources[$key] = $dark[$key] }
+    Apply-WbAppTheme -Theme 'Dark'
     $window.UpdateLayout()
     Invoke-UsageDispatcher $window { }
     $heading = $root.FindName('UsageDetailFields').Children[0].Children[0]
@@ -442,10 +444,10 @@ try {
     Invoke-UsageClick $root.FindName('UsageDetailClose')
 
     # 截图：双主题、双尺寸
-    foreach ($key in $light.Keys) { $window.Resources[$key] = $light[$key] }
+    Apply-WbAppTheme -Theme 'Light'
     $window.Width = 1020; $window.Height = 740; $window.UpdateLayout()
     Save-UsageShot $window (Join-Path $run 'usage-light-1020.png')
-    foreach ($key in $dark.Keys) { $window.Resources[$key] = $dark[$key] }
+    Apply-WbAppTheme -Theme 'Dark'
     $window.Width = 1320; $window.Height = 820; $window.UpdateLayout()
     Save-UsageShot $window (Join-Path $run 'usage-dark-1320.png')
     $window.Width = 900; $window.Height = 680; $window.UpdateLayout()
@@ -454,7 +456,7 @@ try {
         $path = Join-Path $run $shot
         Assert-Usage ((Get-Item -LiteralPath $path).Length -gt 5000) ('截图无内容或太小：' + $shot)
     }
-    foreach ($key in $light.Keys) { $window.Resources[$key] = $light[$key] }
+    Apply-WbAppTheme -Theme 'Light'
     $window.Width = 1020; $window.Height = 740; $window.UpdateLayout()
 
     Invoke-UsageClick $root.FindName('UsageSync')
@@ -563,7 +565,7 @@ try {
     Assert-Usage ($firstDay.Tag.DayOfWeek -eq 'Monday' -and $firstDay.ToolTip -match '900 Token') '周一位置或悬停真实用量有误'
     Assert-Usage ($firstDay.Template.FindName('Intensity', $firstDay).Opacity -gt 0) '用量颜色没有显示在格子模板中'
     Invoke-UsageDispatcher $window { $root.FindName('UsageKpiCost').IsChecked = $true }
-    $orange = $window.Resources['Brush.Orange'].Color
+    $orange = $window.TryFindResource('Brush.Orange').Color
     Assert-Usage ($secondDay.Background.Color -eq $orange) '成本未知的格子必须与零用量区分'
     $view.Page = 2
     Invoke-UsageClick $secondDay

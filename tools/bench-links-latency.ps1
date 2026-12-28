@@ -94,7 +94,10 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
     $script:BenchTimeouts = 0
 
     function script:Get-Brush([string]$Key) {
-        if ($script:Window -and $script:Window.Resources.Contains($Key)) { return $script:Window.Resources[$Key] }
+        $b = $null
+        if ($script:Window) { $b = $script:Window.TryFindResource($Key) }
+        if ($null -eq $b -and [System.Windows.Application]::Current) { $b = [System.Windows.Application]::Current.TryFindResource($Key) }
+        if ($null -ne $b) { return $b }
         return [System.Windows.Media.Brushes]::Transparent
     }
 
@@ -140,6 +143,11 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
     $win = $null
     try {
         $sw = [Diagnostics.Stopwatch]::StartNew()
+        $t0 = $sw.Elapsed.TotalMilliseconds
+        . (Join-Path $wpfDir 'WpfResources.ps1')
+        Initialize-WbAppResources -WpfDir $wpfDir -Theme 'Light'
+        $tAppResourcesXaml = $sw.Elapsed.TotalMilliseconds - $t0
+
         $pc = New-Object System.Windows.Markup.ParserContext
         $pc.BaseUri = [Uri]::new(($wpfDir + '\'), [UriKind]::Absolute)
 
@@ -155,9 +163,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $win.WindowStartupLocation = 'CenterScreen'
         $win.ShowInTaskbar = $false
 
-        $ctrlDict = $win.Resources.MergedDictionaries[0]
-        $themeDict = $ctrlDict['Theme.Light']
-        foreach ($k in @($themeDict.Keys)) { $win.Resources[$k] = $themeDict[$k] }
+        Apply-WbAppTheme -Theme 'Light'
         $script:Window = $win
 
         $pageOverview = $win.FindName('PageOverview')
@@ -408,7 +414,6 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 $dwin.AllowsTransparency = $AllowTrans
                 if ($AllowTrans) { $dwin.Background = [System.Windows.Media.Brushes]::Transparent }
                 else { $dwin.Background = Get-Brush 'Brush.Canvas' }
-                foreach ($rk in @($win.Resources.Keys)) { try { $dwin.Resources[$rk] = $win.Resources[$rk] } catch { } }
                 $dwin.Content = $panel
                 $dwin.Show()
                 $null = Invoke-WaitRenderFrame 2000
@@ -468,6 +473,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             WaitFrameTimeouts          = $script:BenchTimeouts
             SizeChangedSpuriousRebuild = $sizeChangedSpuriousRebuild
             Cold                       = [ordered]@{
+                AppResourcesXamlMs = [Math]::Round($tAppResourcesXaml, 2)
                 MainWindowXamlMs   = [Math]::Round($tMainWindowXaml, 2)
                 MainFirstFrameMs   = [Math]::Round($tMainFirstFrame, 2)
                 AddTypeDllMs       = [Math]::Round($tAddType, 2)
@@ -605,15 +611,16 @@ $coldFmt = '{0,-34} {1,22} {2,22}'
 Write-Output ($coldFmt -f '测量项', 'SoftwareOnly (各轮)', 'Default (各轮)')
 Write-Output ('-' * 80)
 $coldSpec = @(
-    @('1. MainWindow.xaml 解析', 'MainWindowXamlMs'),
-    @('2. 主壳首次出帧 (总览)', 'MainFirstFrameMs'),
-    @('3. Add-Type Workbench.Links.dll', 'AddTypeDllMs'),
-    @('4. C# LinkStore.Load (冷)', 'StoreColdLoadMs'),
-    @('5. Dot-source LinksSupport.ps1', 'DotSourceMs'),
-    @('6. PageLinks.xaml 解析 (+Controls)', 'PageLinksXamlMs'),
-    @('7. Initialize-WbLinksSupport (30条)', 'InitLinksSupportMs'),
-    @('8. 首次切可见 -> 渲染前帧', 'LinksFirstFrameMs'),
-    @('9. 首次切入书签页全链路合计', 'FirstVisitTotalMs')
+    @('1. 全局 Controls.xaml 资源加载', 'AppResourcesXamlMs'),
+    @('2. MainWindow.xaml 解析', 'MainWindowXamlMs'),
+    @('3. 主壳首次出帧 (总览)', 'MainFirstFrameMs'),
+    @('4. Add-Type Workbench.Links.dll', 'AddTypeDllMs'),
+    @('5. C# LinkStore.Load (冷)', 'StoreColdLoadMs'),
+    @('6. Dot-source LinksSupport.ps1', 'DotSourceMs'),
+    @('7. PageLinks.xaml 解析', 'PageLinksXamlMs'),
+    @('8. Initialize-WbLinksSupport (30条)', 'InitLinksSupportMs'),
+    @('9. 首次切可见 -> 渲染前帧', 'LinksFirstFrameMs'),
+    @('10. 首次切入书签页全链路合计', 'FirstVisitTotalMs')
 )
 foreach ($sp in $coldSpec) {
     Write-Output ($coldFmt -f $sp[0], (Format-ColdRuns $swRuns $sp[1]), (Format-ColdRuns $hwRuns $sp[1]))

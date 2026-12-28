@@ -34,6 +34,8 @@ function Save-GuideShot($Name) {
     $file = [IO.File]::Create((Join-Path $script:StateDir "$Name.png"))
     try { $encoder.Save($file) } finally { $file.Dispose() }
 }
+. (Join-Path $script:WpfDir 'WpfResources.ps1')
+Initialize-WbAppResources -WpfDir $script:WpfDir -Theme 'Light'
 $context = New-Object Windows.Markup.ParserContext
 $context.BaseUri = [Uri]::new($script:WpfDir + '\', [UriKind]::Absolute)
 $stream = [IO.File]::OpenRead((Join-Path $script:WpfDir 'PageUsage.xaml'))
@@ -47,8 +49,7 @@ $window.ShowInTaskbar = $false
 try {
     Initialize-WbTraeBackground
     Initialize-WbUsageSupport $root
-    $light = $root.Resources['Theme.Light']
-    foreach ($key in $light.Keys) { $window.Resources[$key] = $light[$key] }
+    Apply-WbAppTheme -Theme 'Light'
     $window.Show()
     $view = $script:Usage.View
     $view.App = $script:Usage.App = 'trae'
@@ -99,8 +100,7 @@ function Invoke-WbTraeBrowserSync($DbPath,[switch]$Automatic,$Progress,[switch]$
     Start-WbUsageManualSync
     Wait-GuideState { $script:TraeMode -eq 'Intro' }
     Assert-Guide (-not $script:TraeJob -and $script:TraeState -eq 'Login') '失效时未重新引导'
-    $dark = $root.Resources['Theme.Dark']
-    foreach ($key in $dark.Keys) { $window.Resources[$key] = $dark[$key] }
+    Apply-WbAppTheme -Theme 'Dark'
     $window.Width = 730; $window.Height = 565
     Save-GuideShot 'dark'
     Invoke-GuideClick 'TraeNext'

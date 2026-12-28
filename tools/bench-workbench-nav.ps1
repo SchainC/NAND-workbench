@@ -2,7 +2,7 @@
 # 测量内容：
 #   1. 真实主壳启动：MainWindow.xaml 解析、总览初始化与首帧渲染前回调。
 #   2. 全部 7 个懒加载导航按钮首次点击（NAND / Bake / 待办 / DPPM / AI用量 / 常用网址 / 设置）的 6 阶段耗时拆分：
-#      模块加载 | XAML解析(+Controls) | 挂载与FindName | Initialize-* | Show/Refresh | 渲染前首帧。
+#      模块加载 | XAML解析 | 挂载与FindName | Initialize-* | Show/Refresh | 渲染前首帧。
 #   3. 全部 8 个导航按钮二次复访点击（预热 3 次 + 采样 N 次，输出 P50 / P95 / Max）。
 #   4. 常用页内按钮（待办筛选、总览刷新、新建待办弹窗、新增网址弹窗、切换主题、收起导航栏）。
 #   5. 退订自检：CompositionTarget.Rendering 在 PushFrame 外层 finally 退订，避免回调累积泄漏。
@@ -21,6 +21,8 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }
 $Repo = [System.IO.Path]::GetFullPath($Repo)
+Add-Type -AssemblyName PresentationFramework
+. (Join-Path $Repo 'app\wpf\WpfResources.ps1')
 
 if ($Quick) {
     if (-not $PSBoundParameters.ContainsKey('Order')) { $Order = 'AB' }
@@ -56,6 +58,20 @@ function Get-Stats([double[]]$Values, [switch]$IncludeRaw) {
     return $res
 }
 
+function Count-BookmarkRows($Element) {
+    if ($null -eq $Element) { return 0 }
+    $n = 0
+    if ($Element -is [System.Windows.Controls.Border] -and $Element.Tag -is [System.Collections.IDictionary] -and $Element.Tag.Contains('Id') -and $Element.Tag.Contains('BaseBgKey')) { $n++ }
+    if ($Element -is [System.Windows.Controls.Panel]) {
+        foreach ($child in @($Element.Children)) { $n += (Count-BookmarkRows $child) }
+    } elseif ($Element -is [System.Windows.Controls.Decorator]) {
+        $n += (Count-BookmarkRows $Element.Child)
+    } elseif ($Element -is [System.Windows.Controls.ContentControl]) {
+        if ($Element.Content -is [System.Windows.DependencyObject]) { $n += (Count-BookmarkRows $Element.Content) }
+    }
+    return $n
+}
+
 function Initialize-BenchFixtures([string]$StateDir) {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [void][System.IO.Directory]::CreateDirectory($StateDir)
@@ -81,7 +97,7 @@ function Initialize-BenchFixtures([string]$StateDir) {
             archived        = $false
             priority        = (($i % 5) + 1)
             tags            = $tagsPool[$i % $tagsPool.Count]
-            dueAt           = $due
+            due             = $due
             notes           = "合成测试备注 #$i"
             autoSync        = $isTest
             createdAt       = $now.AddDays(-2).ToString('o')
@@ -205,6 +221,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
 
         $script:AppDir = $appDir
         $script:WpfDir = $wpfDir
+        . (Join-Path $wpfDir 'WpfResources.ps1')
         $script:StateDir = $isolatedDir
         $script:IsAutomatedRun = $true
 
@@ -274,6 +291,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 InitFuncMs   = [Math]::Round($iMs, 2)
                 EnsureSumMs  = [Math]::Round(($mMs + $xMs + $fMs + $iMs), 2)
             }
+            if ($PageName -in @('Todo', 'Settings') -and $null -ne $script:UiDirty -and $script:UiDirty.ContainsKey($PageName)) { $script:UiDirty[$PageName] = $true }
         }
 
         # 2. 按真实启动顺序初始化主壳与总览
@@ -286,6 +304,11 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $script:Load = Load-WbState $isolatedDir
         $script:State = $script:Load.State
         $tTaskStoreState = $sw.Elapsed.TotalMilliseconds - $t0
+
+        $t0 = $sw.Elapsed.TotalMilliseconds
+        $prefs = Get-SavedPreferences
+        Initialize-WbAppResources -WpfDir $wpfDir -Theme $prefs.Theme
+        $tAppResourcesXaml = $sw.Elapsed.TotalMilliseconds - $t0
 
         $t0 = $sw.Elapsed.TotalMilliseconds
         $pc = New-Object System.Windows.Markup.ParserContext
@@ -305,6 +328,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $script:Window.ShowInTaskbar = $false
         . (Join-Path $wpfDir 'TraeSync.ps1')
         Show-Page 'Overview'
+        Update-Overview
         $tInitShellOverview = $sw.Elapsed.TotalMilliseconds - $t0
 
         $t0 = $sw.Elapsed.TotalMilliseconds
@@ -312,6 +336,10 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $null = Invoke-WaitRenderFrame 3000
         $script:ContentRendered = $true
         $tMainFirstFrame = $sw.Elapsed.TotalMilliseconds - $t0
+        $ovStartupRows = $script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count
+        if ($ovStartupRows -ne 30) { throw "总览首刷样本行数异常（OverviewGrid + OverviewTestGrid = $ovStartupRows），预期 30，拒绝假达标" }
+        $ovItemsRef = $script:Ui.OverviewGrid.ItemsSource
+        $ovTestItemsRef = $script:Ui.OverviewTestGrid.ItemsSource
 
         # 退订泄漏自检
         $probeStates = @()
@@ -332,12 +360,29 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         # 3. 依次首次点击全部 7 个懒加载导航按钮（按左侧导航顺序）
         $lazyPages = @('Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Links', 'Settings')
         $firstClicks = [ordered]@{}
+        $linksRenderedCount = 0
         foreach ($page in $lazyPages) {
             $tClickStart = $sw.Elapsed.TotalMilliseconds
             Show-Page $page
             $tAfterShow = $sw.Elapsed.TotalMilliseconds
             $null = Invoke-WaitRenderFrame 3000
             $tAfterFrame = $sw.Elapsed.TotalMilliseconds
+            if ($page -eq 'Todo') {
+                if ($script:Ui.TodoGrid.Items.Count -ne 30) { throw "待办首刷样本行数异常：TodoGrid=$($script:Ui.TodoGrid.Items.Count)，预期 30" }
+                $todoItemsRef = $script:Ui.TodoGrid.ItemsSource
+            }
+            if ($page -eq 'Links') {
+                $linkCount = @($script:Links.Items).Count
+                $linksRenderedCount = Count-BookmarkRows $script:Ui.LinksColumnsHost
+                if ($linkCount -ne 30 -or $linksRenderedCount -ne 30 -or $script:Ui.LinksColumnsHost.Children.Count -le 0) { throw "书签首刷样本异常：Links.Items=$linkCount RenderedRows=$linksRenderedCount ColumnsHost.Children=$($script:Ui.LinksColumnsHost.Children.Count)，预期实际渲染 30 条书签行" }
+            }
+            if ($page -eq 'Settings') {
+                $dataPathText = [string]$script:Ui.SettingsDataPath.Text
+                $testText = [string]$script:Ui.SettingsTest.Text
+                if ([string]::IsNullOrWhiteSpace($dataPathText) -or [string]::IsNullOrWhiteSpace($testText) -or $dataPathText.IndexOf($isolatedDir, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                    throw "设置页首刷未实际执行：SettingsDataPath='$dataPathText' SettingsTest='$testText'"
+                }
+            }
 
             $bd = $script:PageLoadBreakdown[$page]
             $showRefreshMs = [Math]::Max(0.0, ($tAfterShow - $tClickStart) - [double]$bd.EnsureSumMs)
@@ -369,6 +414,14 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 if ($round -ge 3) { $revisitMap[$p].Add($elapsed) }
             }
         }
+        if (-not [object]::ReferenceEquals($script:Ui.OverviewGrid.ItemsSource, $ovItemsRef) -or -not [object]::ReferenceEquals($script:Ui.OverviewTestGrid.ItemsSource, $ovTestItemsRef)) { throw '复访过程中 Overview 列表 ItemsSource 被重建，零重建复访未达标' }
+        if (-not [object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $todoItemsRef)) { throw '复访过程中 TodoGrid.ItemsSource 被重建，零重建复访未达标' }
+        $ovRevisitRows = $script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count
+        $linksRenderedAfterRevisit = Count-BookmarkRows $script:Ui.LinksColumnsHost
+        if ($script:Ui.TodoGrid.Items.Count -ne 30 -or $ovRevisitRows -ne 30 -or $linksRenderedAfterRevisit -ne 30 -or @($script:Links.Items).Count -ne 30) {
+            throw "复访后实际渲染样本行数异常：Overview=$ovRevisitRows Todo=$($script:Ui.TodoGrid.Items.Count) LinksRendered=$linksRenderedAfterRevisit（预期均 30）"
+        }
+        $sampleRows = [ordered]@{ Overview = [int]$ovRevisitRows; Todo = [int]$script:Ui.TodoGrid.Items.Count; Links = [int]$linksRenderedAfterRevisit }
         $revisitStats = [ordered]@{}
         foreach ($p in $allPages) {
             $revisitStats[$p] = Get-Stats $revisitMap[$p].ToArray() -IncludeRaw
@@ -478,10 +531,14 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             Startup                  = [ordered]@{
                 LoadMainScriptMs    = [Math]::Round($tLoadMainScript, 2)
                 TaskStoreAndStateMs = [Math]::Round($tTaskStoreState, 2)
+                AppResourcesXamlMs  = [Math]::Round($tAppResourcesXaml, 2)
                 MainWindowXamlMs    = [Math]::Round($tMainXaml, 2)
                 InitShellOverviewMs = [Math]::Round($tInitShellOverview, 2)
                 MainFirstFrameMs    = [Math]::Round($tMainFirstFrame, 2)
+                StartupTotalMs      = [Math]::Round($tLoadMainScript + $tTaskStoreState + $tAppResourcesXaml + $tMainXaml + $tInitShellOverview + $tMainFirstFrame, 2)
             }
+            StartupTotalMs           = [Math]::Round($tLoadMainScript + $tTaskStoreState + $tAppResourcesXaml + $tMainXaml + $tInitShellOverview + $tMainFirstFrame, 2)
+            SampleRows               = $sampleRows
             FirstClick               = $firstClicks
             Revisit                  = $revisitStats
             Actions                  = $actions
@@ -597,14 +654,18 @@ Write-Output ('-' * 62)
 foreach ($sp in @(
         @('解析 WorkbenchWpf.ps1 脚本', 'LoadMainScriptMs'),
         @('加载 TaskStore + state.json', 'TaskStoreAndStateMs'),
-        @('解析 MainWindow.xaml (+Controls)', 'MainWindowXamlMs'),
+        @('加载全局 Controls.xaml 资源', 'AppResourcesXamlMs'),
+        @('解析 MainWindow.xaml', 'MainWindowXamlMs'),
         @('初始化主壳与总览页', 'InitShellOverviewMs'),
-        @('主窗口首次出帧 (渲染前回调)', 'MainFirstFrameMs')
+        @('主窗口首次出帧 (渲染前回调)', 'MainFirstFrameMs'),
+        @('启动总值 StartupTotalMs(含资源)', 'StartupTotalMs')
     )) {
     $v1 = if ($swRuns.Count) { "{0:F1}" -f (Get-MeanField $swRuns 'Startup' '' $sp[1]) } else { '-' }
     $v2 = if ($hwRuns.Count) { "{0:F1}" -f (Get-MeanField $hwRuns 'Startup' '' $sp[1]) } else { '-' }
     Write-Output ($stFmt -f $sp[0], $v1, $v2)
 }
+$srSummary = @($runs | ForEach-Object { "{0}:{1}/{2}/{3}(StartupTotalMs={4:F1})" -f $_.RenderMode, $_.SampleRows.Overview, $_.SampleRows.Todo, $_.SampleRows.Links, [double]$_.StartupTotalMs })
+Write-Output ("SampleRows(总览/待办/书签) 与 StartupTotalMs: " + ($srSummary -join ' | '))
 
 function Write-FirstClickTable($RunList, [string]$Title) {
     if (-not $RunList -or $RunList.Count -eq 0) { return }
@@ -693,6 +754,8 @@ $compactRuns = @($runs | ForEach-Object {
         RenderingLeakCheckCounts = $_.RenderingLeakCheckCounts
         WaitFrameTimeouts        = $_.WaitFrameTimeouts
         Startup                  = $_.Startup
+        StartupTotalMs           = $_.StartupTotalMs
+        SampleRows               = $_.SampleRows
         FirstClick               = $_.FirstClick
         Revisit                  = $revC
         Actions                  = $actC

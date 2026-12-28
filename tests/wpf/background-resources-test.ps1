@@ -188,13 +188,17 @@ Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pending
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Test-WbTimeBoundaryCrossed','Test-WbLocalDateRollover','Update-WbPageTimeBounds','Get-WbNandOverdueIdSignature','Update-SettingsSyncStatus','Get-DueSortKey','Get-WbTaskUiSignature','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
 foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
 $syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
 . ([scriptblock]::Create($syncAssignment.Extent.Text))
 $script:AppDir = $app; $script:StateDir = Join-Path $run 'state'; $script:State = $state
-$script:Sync = @{ Cache = @{}; Generation = 0 }; $script:Ui = @{}; $script:PagesLoaded = @{Todo=$true}
+$script:Sync = @{ Cache = @{}; Generation = 0 }
+$script:Ui = @{ SettingsLast = @{Text=''}; SettingsSourceHint = @{Text=''}; SettingsMessages = @{Text=''} }
+$script:PagesLoaded = @{Todo=$true; Settings=$true}
 $script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage = 'Overview'
+$script:PageTimeBounds = @{ Overview=$null; Todo=$null }
+$script:LastLocalDate = [datetime]::Today
 $script:Window = @{ IsVisible=$false; WindowState='Minimized' }; $script:ContentRendered = $true
 $script:redraws = 0; $script:failSave = $true; $script:saves = 0; $script:notifications = @()
 function Ensure-ModuleLoaded($Names) { }
@@ -240,23 +244,62 @@ Set-WbTaskStatus $task 'InProgress'
 Start-SyncScan $false; Finish-TestScan
 Assert-True ($script:Sync.Cache.Count -gt 0 -and -not $script:Sync.SaveFailed) 'accepted replay did not publish signatures'
 $afterFirstAcceptedSave = $script:saves
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }
 Start-SyncScan $false; Finish-TestScan
 Assert-True ($script:saves -eq $afterFirstAcceptedSave) 'an unchanged scan rewrote state.json'
+Assert-True (-not $script:UiDirty.Overview -and -not $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and $script:UiDirty.Status -and -not $script:UiDirty.NavBadge -and $script:redraws -eq 0 -and $script:Ui.SettingsLast.Text -like '上次检查：*') 'zero-change scan updates sync status text without dirtying Overview/Todo/Settings/NavBadge'
+Request-TaskUiRefresh -IncludeSettings -Status
 Assert-True ($script:redraws -eq 0 -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings) 'hidden/minimized sync redrew pages instead of queuing refresh'
 $script:Window.IsVisible=$true; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
 Assert-True ($script:redraws -eq 1 -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and $script:UiTimer.Enabled) 'window restore did not flush the active page and shared controls'
 $script:CurrentPage='Todo'; Invoke-WbFlushUiDirty
 Assert-True ($script:redraws -eq 2 -and -not $script:UiDirty.Todo -and $script:UiDirty.Settings) 'page activation did not flush queued todo refresh'
 $script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Overview'
+$script:LastLocalDate = [datetime]::Today
+$script:PageTimeBounds = @{ Overview=$null; Todo=$null }
+$redrawsBeforeCleanMin = $script:redraws
 $script:Window.IsVisible=$true; $script:Window.WindowState='Minimized'; Update-VisibleUiTimer
-Assert-True (-not $script:UiTimer.Enabled -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and $script:UiDirty.NavBadge -and $script:UiDirty.Status) 'minimize did not stop the timer and dirty visible content'
+Assert-True (-not $script:UiTimer.Enabled -and -not $script:UiDirty.Overview -and -not $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'clean minimize stops timer without dirtying pages'
 $script:Window.WindowState='Normal'; Update-VisibleUiTimer
-Assert-True ($script:redraws -eq 3 -and $script:UiTimer.Enabled -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'minimize restore did not redraw the active page and defer background pages'
-$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Todo'
+Assert-True ($script:redraws -eq $redrawsBeforeCleanMin -and $script:UiTimer.Enabled -and -not $script:UiDirty.Overview -and -not $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'clean minimize restore redraws 0 times'
+$script:CurrentPage='Todo'
+$redrawsBeforeCleanHide = $script:redraws
 $script:Window.IsVisible=$false; $script:Window.WindowState='Normal'; Update-VisibleUiTimer
-Assert-True (-not $script:UiTimer.Enabled -and $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and $script:UiDirty.NavBadge -and $script:UiDirty.Status) 'tray hide did not stop the timer and dirty visible content'
+Assert-True (-not $script:UiTimer.Enabled -and -not $script:UiDirty.Overview -and -not $script:UiDirty.Todo -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'clean tray hide stops timer without dirtying pages'
 $script:Window.IsVisible=$true; Update-VisibleUiTimer
-Assert-True ($script:redraws -eq 4 -and $script:UiTimer.Enabled -and -not $script:UiDirty.Todo -and $script:UiDirty.Overview -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'tray restore did not redraw the active page and defer background pages'
+Assert-True ($script:redraws -eq $redrawsBeforeCleanHide -and $script:UiTimer.Enabled -and -not $script:UiDirty.Todo -and -not $script:UiDirty.Overview -and -not $script:UiDirty.Settings -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'clean tray restore redraws 0 times'
+
+# 隐藏期间有真正后台数据变化：延迟到恢复可见时只刷活动页一次。
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Overview'
+$script:Window.IsVisible=$false; Update-VisibleUiTimer
+Request-TaskUiRefresh -Status
+$redrawsBeforeBgRestore = $script:redraws
+$script:Window.IsVisible=$true; Update-VisibleUiTimer
+Assert-True ($script:redraws -eq ($redrawsBeforeBgRestore + 1) -and -not $script:UiDirty.Overview -and $script:UiDirty.Todo -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status) 'background data change during hide is flushed once on restore'
+
+# 最小化期间跨过到期边界：标脏但不可见不重画，恢复可见时刷新活动页一次。
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }; $script:CurrentPage='Overview'
+$baseTime = [datetimeoffset]::Now
+$script:LastLocalDate = $baseTime.LocalDateTime.Date
+$script:State.tasks = @(@{ id='min-due'; kind='Manual'; done=$false; archived=$false; due=$baseTime.AddMinutes(5).ToString('o'); binding=@{} })
+Update-WbPageTimeBounds -Page 'Overview' -Now $baseTime
+Update-WbPageTimeBounds -Page 'Todo' -Now $baseTime
+$script:Window.WindowState='Minimized'; Update-VisibleUiTimer
+$minCrossHit = Test-WbTimeBoundaryCrossed 'Overview' $baseTime.AddMinutes(6)
+Assert-True ($minCrossHit -and $script:UiDirty.Overview -and -not $script:UiTimer.Enabled -and $null -ne $script:PageTimeBounds.Overview) 'due boundary crossing while minimized marks dirty without redrawing'
+$redrawsBeforeMinCrossRestore = $script:redraws
+$script:Window.WindowState='Normal'; Update-VisibleUiTimer
+Assert-True ($script:redraws -eq ($redrawsBeforeMinCrossRestore + 1) -and -not $script:UiDirty.Overview -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and $script:UiTimer.Enabled -and $script:State.tasks.Count -eq 1 -and [string]$script:State.tasks[0].id -eq 'min-due' -and $null -ne $script:PageTimeBounds.Overview) 'boundary-crossed minimize restore flushes active page once without resetting tasks or snapshots'
+$uiTimerBinding = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$script:UiTimer' -and $n.Member.Value -eq 'Add_Tick' }, $true))
+if ($uiTimerBinding.Count -ne 1) { throw 'expected exactly one dispatcher UI timer tick binding' }
+$uiTickArg = $uiTimerBinding[0].Arguments[0]
+if ($uiTickArg -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { throw 'dispatcher UI timer tick callback not found' }
+$uiTickText = $uiTickArg.Extent.Text
+$uiTimerTickCallback = [scriptblock]::Create($uiTickText.Substring(1, $uiTickText.Length - 2))
+$redrawsAfterMinCrossRestore = $script:redraws
+& $uiTimerTickCallback
+Assert-True ($script:redraws -eq $redrawsAfterMinCrossRestore -and -not $script:UiDirty.Overview -and -not $script:UiDirty.NavBadge -and -not $script:UiDirty.Status -and [string]$script:State.tasks[0].id -eq 'min-due') 'next UI timer tick after boundary-crossed restore causes 0 additional redraws'
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }
 
 # Completion dispatch is transactional: failed saves do not notify or retain the dedupe key;
 # a successful retry writes it before dispatch, and restoring that file suppresses duplicates.
@@ -330,4 +373,33 @@ $script:failSave = $false
 $saveBeforeReplay = $script:saves
 Send-NandResultNotifications $manualResults
 Assert-True ($script:saves -eq ($saveBeforeReplay + 1) -and $script:notifications.Count -eq ($notifyBeforeBatch + 2) -and $state.shown.Count -eq 3 -and $state.shown['existing-key'] -eq 'existing-value') 'manual completion replay must persist once and publish each notification once'
+
+# NAND 同步保存失败回滚：原对象原位恢复字段，表格行 Task 与 State.tasks 引用 100% 一致，且触发任务页刷新标脏。
+$rbWriter = [IO.File]::AppendText($base); $rbWriter.WriteLine('[20261203-100250]program_01 <block> 100 <cycle> 88'); $rbWriter.Dispose()
+$rbTask = New-WbTask -Title 'rollback-ref' -Kind 'NandEta' -Due $now.AddHours(3) -AutoSync $true -Binding @{
+    die='85'; script=$planPath; planPath=$planPath; planHash=$plan.Sha256; eta=$now.AddHours(3).ToString('o'); etaKind='final'
+    lastEventTime=$session.LastEventTime.ToString('o'); pending=$null; pendingSession=$null
+    segments=@(@{sessionPath=$base;relation='NewSegment';json=$planPath})
+}
+$state.tasks = @($rbTask); $state.shown = @{}
+$script:StateNeedsSave = $false; $script:LastSyncSaveUtc = [datetimeoffset]::UtcNow
+$script:Window.IsVisible=$false; $script:Window.WindowState='Normal'; $script:CurrentPage='Overview'
+$script:UiDirty = @{ Overview=$false; Todo=$false; Settings=$false; NavBadge=$false; Status=$false }
+$origTaskRef = $state.tasks[0]
+$origBindingRef = $rbTask.binding
+$origDue = $rbTask.due
+$origLastEvent = $rbTask.binding.lastEventTime
+$rowObj = [pscustomobject]@{ Task = $state.tasks[0] }
+$script:failSave = $true
+$savesBeforeRb = $script:saves
+$redrawsBeforeRb = $script:redraws
+Start-SyncScan $false
+Finish-TestScan
+$script:failSave = $false
+Assert-True ($script:Sync.SaveFailed -and $script:saves -eq ($savesBeforeRb + 1)) 'injected rollback save actually failed during sync commit'
+Assert-True ([object]::ReferenceEquals($state.tasks[0], $origTaskRef) -and [object]::ReferenceEquals($rowObj.Task, $state.tasks[0])) 'rollback keeps State.tasks reference identical to rendered row Task'
+Assert-True ([object]::ReferenceEquals($origTaskRef.binding, $origBindingRef) -and $origTaskRef.due -eq $origDue -and $origTaskRef.binding.lastEventTime -eq $origLastEvent -and $null -eq $origTaskRef.binding.pending) 'rollback restores due/binding/pending fields in place on original task'
+Assert-True ($script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:redraws -eq $redrawsBeforeRb) 'rollback queues Overview/Todo task refresh when hidden without redrawing'
+$script:Window.IsVisible=$true; Invoke-WbFlushUiDirty
+Assert-True (-not $script:UiDirty.Overview -and [object]::ReferenceEquals($rowObj.Task, $state.tasks[0])) 'visible flush refreshes active page and row.Task still aliases State.tasks after rollback'
 Write-Output "PASS: $script:checks isolated checks ($run)"

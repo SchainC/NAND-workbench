@@ -117,22 +117,15 @@ function global:Copy-WbThemeResources {
         $SourceWindow = $null
     )
     if ($null -eq $TargetWindow) { return }
-    if ($null -eq $SourceWindow -and $global:WbNotify) { $SourceWindow = $global:WbNotify.Window }
-    $resourceKeys = @(
-        'Brush.Canvas', 'Brush.Sidebar', 'Brush.Surface', 'Brush.SurfaceAlt', 'Brush.SurfaceSubtle',
-        'Brush.Border', 'Brush.Line', 'Brush.Text', 'Brush.TextMuted',
-        'Brush.Accent', 'Brush.AccentHover', 'Brush.AccentSoft', 'Brush.NavSelected', 'Brush.OnAccent', 'Brush.Done',
-        'Brush.Red', 'Brush.RedSoft', 'Brush.Green', 'Brush.GreenSoft', 'Brush.Orange', 'Brush.OrangeSoft',
-        'Font.UI', 'Font.Mono', 'Button.Base', 'Button.Primary'
-    )
-    foreach ($key in $resourceKeys) {
-        if ($SourceWindow -and $SourceWindow.Resources.Contains($key)) {
-            $TargetWindow.Resources[$key] = $SourceWindow.Resources[$key]
-        }
+    $app = [System.Windows.Application]::Current
+    $hasAppResources = ($null -ne $app -and ($app.Resources.Contains('Wb.ControlsLoaded') -or $null -ne $app.TryFindResource('Brush.Surface')))
+    if ($hasAppResources) {
+        $TargetWindow.SetResourceReference([System.Windows.Controls.Control]::FontFamilyProperty, 'Font.UI')
+    } elseif ($null -ne $SourceWindow) {
+        $font = $SourceWindow.TryFindResource('Font.UI')
+        if ($null -ne $font) { $TargetWindow.FontFamily = $font }
     }
-    if ($TargetWindow.Resources.Contains('Font.UI')) {
-        $TargetWindow.FontFamily = $TargetWindow.Resources['Font.UI']
-    }
+    Update-WbWindowThemeShadow -Window $TargetWindow
 }
 
 function global:Get-WbTrayThemeName {
@@ -143,13 +136,29 @@ function global:Get-WbTrayThemeName {
             if ($t -in @('Light', 'Dark')) { return $t }
         } catch { }
     }
-    if ($ctx -and $ctx.Window -and $ctx.Window.Resources.Contains('Brush.Surface')) {
+    if ($ctx -and $ctx.Window) {
         try {
-            $surface = $ctx.Window.Resources['Brush.Surface']
+            $surface = $ctx.Window.TryFindResource('Brush.Surface')
             if ($surface -and $surface.Color.R -lt 128) { return 'Dark' }
         } catch { }
     }
     return 'Light'
+}
+
+function global:Update-WbWindowThemeShadow {
+    param($Window)
+    if ($null -eq $Window -or $null -eq $Window.Content) { return }
+    $border = $Window.Content -as [System.Windows.Controls.Border]
+    if ($null -eq $border) { return }
+    $effect = $border.Effect -as [System.Windows.Media.Effects.DropShadowEffect]
+    if ($null -ne $effect) { $effect.Opacity = $(if ((Get-WbTrayThemeName) -eq 'Dark') { 0.42 } else { 0.16 }) }
+}
+
+function global:Update-WbTrayShadowOpacity {
+    $ctx = $global:WbNotify
+    if ($null -eq $ctx -or $null -eq $ctx.TrayMenu) { return }
+    if ($ctx.TrayMenu.Window) { Update-WbWindowThemeShadow -Window $ctx.TrayMenu.Window }
+    if ($ctx.TrayMenu.SubWindow) { Update-WbWindowThemeShadow -Window $ctx.TrayMenu.SubWindow }
 }
 
 function global:New-WbVectorIcon {
@@ -934,13 +943,15 @@ function global:Show-CompletionPopup {
     $viewButton.Content = '查看待办'
     $viewButton.MinWidth = 88
     $viewButton.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
-    if ($popup.Resources.Contains('Button.Primary')) { $viewButton.Style = $popup.Resources['Button.Primary'] }
+    $primaryStyle = $popup.TryFindResource('Button.Primary')
+    if ($null -ne $primaryStyle) { $viewButton.Style = $primaryStyle }
     [System.Windows.Automation.AutomationProperties]::SetAutomationId($viewButton, 'NotifyView')
     $dismissButton = New-Object System.Windows.Controls.Button
     $dismissButton.Name = 'NotifyDismiss'
     $dismissButton.Content = '知道了'
     $dismissButton.MinWidth = 76
-    if ($popup.Resources.Contains('Button.Base')) { $dismissButton.Style = $popup.Resources['Button.Base'] }
+    $baseStyle = $popup.TryFindResource('Button.Base')
+    if ($null -ne $baseStyle) { $dismissButton.Style = $baseStyle }
     [System.Windows.Automation.AutomationProperties]::SetAutomationId($dismissButton, 'NotifyDismiss')
     [void]$buttons.Children.Add($viewButton)
     [void]$buttons.Children.Add($dismissButton)

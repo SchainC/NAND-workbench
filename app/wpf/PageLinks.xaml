@@ -4,9 +4,6 @@
       x:Name="LinksRoot" Background="{DynamicResource Brush.Canvas}">
   <Grid.Resources>
     <ResourceDictionary>
-      <ResourceDictionary.MergedDictionaries>
-        <ResourceDictionary Source="Controls.xaml"/>
-      </ResourceDictionary.MergedDictionaries>
       <Style x:Key="Links.PillButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Base}">
         <Setter Property="Height" Value="32"/>
         <Setter Property="Padding" Value="13,0"/>

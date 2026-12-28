@@ -1,10 +1,12 @@
-param([string]$Repo = (Join-Path $PSScriptRoot '..\..'))
+﻿param([string]$Repo = (Join-Path $PSScriptRoot '..\..'))
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, PresentationFramework
 
 $wpfDir = (Get-Item -LiteralPath (Join-Path $Repo 'app\wpf')).FullName
 $fontDir = Join-Path $wpfDir 'fonts'
+. (Join-Path $wpfDir 'WpfResources.ps1')
+Initialize-WbAppResources -WpfDir $wpfDir -Theme 'Light'
 
 function Import-WpfXaml([string]$Name) {
     $context = New-Object System.Windows.Markup.ParserContext
@@ -12,10 +14,6 @@ function Import-WpfXaml([string]$Name) {
     $stream = [IO.File]::OpenRead((Join-Path $wpfDir $Name))
     try { return [System.Windows.Markup.XamlReader]::Load($stream, $context) }
     finally { $stream.Dispose() }
-}
-
-function Set-LightResources($Window, $Theme) {
-    foreach ($key in $Theme.Keys) { $Window.Resources[$key] = $Theme[$key] }
 }
 
 function Get-DrawnTypefaces($Drawing) {
@@ -45,8 +43,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $fontDir 'LICENSE.txt') -PathType Le
 }
 
 $main = Import-WpfXaml 'MainWindow.xaml'
-$light = $main.Resources['Theme.Light']
-Set-LightResources $main $light
 $heading = $main.FindName('OverviewTitle')
 $body = $main.FindName('StatusText')
 $body.Text = $heading.Text + ' NAND 123'
@@ -65,7 +61,6 @@ try {
     $dialog.Owner = $main
     $dialog.ShowInTaskbar = $false
     $dialog.SizeToContent = 'WidthAndHeight'
-    Set-LightResources $dialog $light
     $dialog.Show()
     try {
         $dialog.UpdateLayout()

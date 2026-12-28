@@ -715,7 +715,7 @@ function Test-DppmThemeStyles($Row) {
             Apply-Theme $theme
             $u.DppmGrid.ScrollIntoView($Row, $verdictColumn)
             $script:Window.UpdateLayout(); Pump-Ui
-            $brushes = $script:Window.Resources['Theme.' + $theme]
+            $brushes = $script:Window.TryFindResource('Theme.' + $theme)
             $preset = $u.DppmConfidencePreset60.Template.FindName('Bd', $u.DppmConfidencePreset60)
             $badgePill = Get-DppmSmokeDescendant ($verdictColumn.GetCellContent($Row)) ([System.Windows.Controls.Border])
             $badgeIcon = Get-DppmSmokeDescendant $badgePill ([System.Windows.Controls.Control])
@@ -831,7 +831,7 @@ function Run-DppmWorkbookUiTest {
         $saved = Read-DppmWorkbook -Path $path
         $checks.FailedSavePreserved = $checks.FailedSavePreserved -and $saved.Rows[0].Defective -eq '1'
 
-        [IO.File]::WriteAllText($invalid, 'not an xlsx')
+        [IO.File]::WriteAllText($invalid, 'not an xlsx', (New-Object System.Text.UTF8Encoding($false)))
         $dialog.Path = $invalid; $dialog.Discard = $false
         Invoke-FtClick $u.DppmLoad
         $checks.DiscardCanceled = $dialog.DiscardCalls -eq 1 -and $dialog.PathCalls -eq 2 -and $d.Dirty -and $d.Path -ceq $path -and $row.Defective -eq '2'
@@ -852,10 +852,10 @@ function Run-DppmWorkbookUiTest {
         $archive = [IO.Compression.ZipFile]::Open($external, [IO.Compression.ZipArchiveMode]::Update)
         try {
             $entry = $archive.GetEntry('xl/worksheets/sheet1.xml')
-            $reader = [IO.StreamReader]::new($entry.Open())
+            $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::UTF8)
             try { $xml = $reader.ReadToEnd().Replace('PersonalWorkbench:DppmBatchWorkbook:1', 'ExternalTemplate') } finally { $reader.Dispose() }
             $entry.Delete()
-            $writer = [IO.StreamWriter]::new($archive.CreateEntry('xl/worksheets/sheet1.xml').Open())
+            $writer = [IO.StreamWriter]::new($archive.CreateEntry('xl/worksheets/sheet1.xml').Open(), [Text.UTF8Encoding]::new($false))
             try { $writer.Write($xml) } finally { $writer.Dispose() }
         } finally { $archive.Dispose() }
         $hash = (Get-FileHash -LiteralPath $external).Hash
@@ -903,7 +903,7 @@ function Run-DppmWorkbookUiTest {
         $checks.SaveAs = $checks.SaveAs -and $dialog.PathCalls -eq $callsBefore -and
             (Get-DppmConfidenceRatio (Read-DppmWorkbook -Path $copyPath).Confidence) -eq 0.91 -and
             (Get-FileHash -LiteralPath $boundPath).Hash -ceq $originalHash
-        $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json')) -match '测试料号|自定义 批次')
+        $checks.WorkbenchStateUntouched = -not ([IO.File]::ReadAllText((Join-Path $script:StateDir 'state.json'), [System.Text.Encoding]::UTF8) -match '测试料号|自定义 批次')
     } finally {
         Set-Item -Path Function:script:Select-DppmWorkbookPath -Value $selector
         Set-Item -Path Function:script:Confirm-DppmDiscard -Value $confirm
@@ -1281,8 +1281,8 @@ function Get-ElementRectInRoot($Element, $Root) {
     return @{ X = $x; Y = $y; W = $w; H = $h }
 }
 function Get-ColorCounts($Bitmap, $LogicalRect, [int]$DpiX, [int]$DpiY) {
-    $light = $script:Window.Resources['Theme.Light']
-    $dark = $script:Window.Resources['Theme.Dark']
+    $light = $script:Window.TryFindResource('Theme.Light')
+    $dark = $script:Window.TryFindResource('Theme.Dark')
     $lightFg = $light['Brush.Text'].Color; $darkFg = $dark['Brush.Text'].Color
     $lightSurface = $light['Brush.Surface'].Color; $darkSurface = $dark['Brush.Surface'].Color
     $x0 = [int][Math]::Max(0, [Math]::Floor($LogicalRect.X * $DpiX / 96.0))
@@ -1359,7 +1359,7 @@ function Run-ThemeRegression {
             $rows = $script:Ui.NandStageGrid.Items.Count
             $detail = [string]$script:Ui.NandDetail.Text
             $retained = ($eta -eq $baseEta -and $rows -eq $baseRows -and $detail -eq $baseDetail)
-            $expected = $script:Window.Resources['Theme.' + $script:Theme]['Brush.Text'].Color
+            $expected = $script:Window.TryFindResource('Theme.' + $script:Theme)['Brush.Text'].Color
             # Antialiased pixels can resemble the other theme; check the actual brush and the rendered foreground/background.
             $foregroundMatches = ($script:Ui.NandDetail.Foreground.Color -eq $expected)
             $pass = $retained -and $foregroundMatches

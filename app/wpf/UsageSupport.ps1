@@ -88,16 +88,16 @@ function script:TryParse-WbUsageManualDecimal([string]$Text, [ref]$Value) {
 }
 
 function script:Set-WbUsageDialogTheme($Window) {
-    $theme = $script:Window.Resources['Theme.' + $script:Theme]
-    if ($null -eq $theme) { throw ('找不到当前窗口主题资源：' + [string]$script:Theme) }
-    foreach ($key in @($theme.Keys)) {
-        if ([string]$key -like 'Brush.*') { $Window.Resources[$key] = $theme[$key] }
+    if ($null -eq $Window) { return }
+    $app = [System.Windows.Application]::Current
+    $hasActiveTheme = ($null -ne $app -and $null -ne $app.Resources['Wb.ActiveThemeDict'])
+    if (-not $hasActiveTheme -and (Get-Command Apply-WbAppTheme -ErrorAction SilentlyContinue)) {
+        $t = [string]$script:Theme
+        if ($t -notin @('Light', 'Dark')) { $t = 'Light' }
+        Apply-WbAppTheme -Theme $t
     }
-    foreach ($key in @('Button.Base','Button.Primary','TextBox.Base','CheckBox.Base')) {
-        $Window.Resources[$key] = $script:Window.FindResource($key)
-    }
-    $Window.Background = $theme['Brush.Canvas']
-    $Window.Foreground = $Window.Resources['Brush.Text']
+    $Window.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'Brush.Canvas')
+    $Window.SetResourceReference([System.Windows.Window]::ForegroundProperty, 'Brush.Text')
 }
 
 function script:Start-WbUsageQuery($InputObject = $null) {
@@ -485,9 +485,9 @@ function script:Show-WbUsageCalibration {
     $win = [System.Windows.Markup.XamlReader]::Parse($xaml)
     $win.Owner = $script:Window
     Set-WbUsageDialogTheme $win
-    foreach ($name in @('Unit','Total','Used','PeriodStart','PeriodEnd','ResetText')) { $win.FindName($name).Style = $win.Resources['TextBox.Base'] }
-    $win.FindName('Cancel').Style = $win.Resources['Button.Base']
-    $win.FindName('Save').Style = $win.Resources['Button.Primary']
+    foreach ($name in @('Unit','Total','Used','PeriodStart','PeriodEnd','ResetText')) { $win.FindName($name).Style = $win.TryFindResource('TextBox.Base') }
+    $win.FindName('Cancel').Style = $win.TryFindResource('Button.Base')
+    $win.FindName('Save').Style = $win.TryFindResource('Button.Primary')
     if ($script:Usage.Quota) {
         foreach ($name in @('Unit','Total','Used','PeriodStart','PeriodEnd','ResetText')) {
             $value = Get-WbUsageValue $script:Usage.Quota $name
