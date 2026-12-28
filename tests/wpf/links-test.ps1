@@ -2675,6 +2675,215 @@ public sealed class LinkStartStub {
     while ($launcher.IsWorkerAlive -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 5 }
     Assert-True (!$launcher.IsWorkerAlive -and !$launcher.HasPendingWork) '解除阻塞后后台线程退出'
 
+    # 41b. Batch B3 (B4) PageLinks.xaml DataTemplate + 共享 ContextMenu + 防抖 + 列数防抖动实测（STA）
+    if ([Threading.Thread]::CurrentThread.ApartmentState -eq [Threading.ApartmentState]::STA) {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $wpfDirB3 = Join-Path $Repo 'app\wpf'
+        . (Join-Path $wpfDirB3 'WpfResources.ps1')
+        Initialize-WbAppResources -WpfDir $wpfDirB3 -Theme 'Light'
+
+        $b3StateDir = Join-Path $run 'b3-ui-state'
+        [void][IO.Directory]::CreateDirectory($b3StateDir)
+        $savedStateDirB3 = $script:StateDir
+        $savedWpfDirB3 = $script:WpfDir
+        $savedUiB3 = $script:Ui
+        $savedWindowB3 = $script:Window
+        $savedLinksB3 = $script:Links
+        $savedAutoB3 = $script:IsAutomatedRun
+        $savedClosedB3 = $script:Closed
+
+        $script:StateDir = $b3StateDir
+        $script:WpfDir = $wpfDirB3
+        $script:Ui = @{}
+        $script:IsAutomatedRun = $true
+        $script:Closed = $false
+
+        function Get-B3Descendants($RootEl) {
+            $out = New-Object System.Collections.Generic.List[object]
+            $q = New-Object System.Collections.Generic.Queue[object]
+            $q.Enqueue($RootEl)
+            while ($q.Count -gt 0) {
+                $cur = $q.Dequeue()
+                if ($cur -isnot [System.Windows.Media.Visual] -and $cur -isnot [System.Windows.Media.Media3D.Visual3D]) { continue }
+                $cnt = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cur)
+                for ($ci = 0; $ci -lt $cnt; $ci++) {
+                    $ch = [System.Windows.Media.VisualTreeHelper]::GetChild($cur, $ci)
+                    $out.Add($ch)
+                    $q.Enqueue($ch)
+                }
+            }
+            return $out.ToArray()
+        }
+
+        function Pump-B3Ui([int]$Ms = 0) {
+            $swP = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $frameP = New-Object System.Windows.Threading.DispatcherFrame
+                [void][System.Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke(
+                    [System.Windows.Threading.DispatcherPriority]::Background,
+                    [Action]{ $frameP.Continue = $false }
+                )
+                [System.Windows.Threading.Dispatcher]::PushFrame($frameP)
+                if ($Ms -gt 0 -and $swP.ElapsedMilliseconds -lt $Ms) { Start-Sleep -Milliseconds 10 }
+            } while ($Ms -gt 0 -and $swP.ElapsedMilliseconds -lt $Ms)
+        }
+
+        $b3Win = $null
+        try {
+            $pcB3 = New-Object System.Windows.Markup.ParserContext
+            $pcB3.BaseUri = [Uri]::new(([IO.Path]::GetFullPath($wpfDirB3).TrimEnd('\') + '\'), [UriKind]::Absolute)
+            $fsB3 = [IO.File]::OpenRead((Join-Path $wpfDirB3 'PageLinks.xaml'))
+            try { $b3Root = [System.Windows.Markup.XamlReader]::Load($fsB3, $pcB3) } finally { $fsB3.Dispose() }
+
+            $b3Win = New-Object System.Windows.Window
+            $b3Win.Width = 1320; $b3Win.Height = 860; $b3Win.Left = -3200; $b3Win.Top = -3200
+            $b3Win.ShowActivated = $false; $b3Win.ShowInTaskbar = $false
+            $b3Win.Content = $b3Root
+            $script:Window = $b3Win
+
+            Initialize-WbLinksSupport -Root $b3Root
+            $b3Store = $script:Links.Store
+            [void]$b3Store.Upsert((New-TestLink '研发甲' 'https://dev-a.example.local' '研发项目' '主站'))
+            [void]$b3Store.Upsert((New-TestLink '研发乙' 'https://dev-b.example.local' '研发项目' ''))
+            [void]$b3Store.Upsert((New-TestLink '研发丙' 'https://dev-c.example.local' '研发项目' '看板'))
+            [void]$b3Store.Upsert((New-TestLink '常用一' 'https://home-1.example.local' '' ''))
+            [void]$b3Store.Upsert((New-TestLink '常用二' 'https://home-2.example.local' '' ''))
+            Reload-WbLinksFromStore
+
+            $b3Win.Show()
+            $b3Win.UpdateLayout()
+            Pump-B3Ui
+
+            Assert-True ($script:Ui.LinksColumnsHost -is [System.Windows.Controls.ItemsControl]) 'B3 LinksColumnsHost 为 ItemsControl'
+            Assert-True ([string]$script:Ui.LinksCountText.Text -eq '5 项') 'B3 未过滤计数显示 5 项'
+
+            $descB3 = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+            $rowCards = @($descB3 | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext -is [Workbench.Links.LinkRowView] })
+            Assert-True ($rowCards.Count -eq 5) "B3 渲染出全部 5 条 LinkRowCard（实际 $($rowCards.Count)）"
+
+            $all3BtnsOk = $true
+            foreach ($rc in $rowCards) {
+                $btns = @(Get-B3Descendants $rc | Where-Object { $_ -is [System.Windows.Controls.Button] })
+                $tags = @($btns | ForEach-Object { [string]$_.Tag }) -join ','
+                if ($tags -ne 'Copy,Edit,Delete') { $all3BtnsOk = $false }
+            }
+            Assert-True $all3BtnsOk 'B3 每行保留复制/编辑/删除 3 个快捷按钮且使用固定动作 Tag'
+
+            $renameBtns = @($descB3 | Where-Object { $_ -is [System.Windows.Controls.Button] -and [string]$_.Tag -eq 'RenameGroup' })
+            $devRename = @($renameBtns | Where-Object { [System.Windows.Automation.AutomationProperties]::GetName($_) -eq '重命名分组：研发项目' })
+            $defRename = @($renameBtns | Where-Object { $_.DataContext -and $_.DataContext.GroupName -eq [Workbench.Links.LinkItem]::DefaultGroup })
+            Assert-True ($devRename.Count -eq 1 -and $devRename[0].Visibility -eq 'Visible' -and $defRename.Count -eq 1 -and $defRename[0].Visibility -eq 'Collapsed') 'B3 改名按钮自动化名与默认组隐藏正确'
+
+            # 共享 ContextMenu：命中行高亮+显示 OpsPanel、Up/Down 状态准确、空白处取消
+            $sharedCm = $script:Ui.LinksColumnsHost.ContextMenu
+            Assert-True ($null -ne $sharedCm -and $sharedCm.Items.Count -eq 6) 'B3 LinksColumnsHost 挂载单一 6 项共享 ContextMenu'
+            $devFirstCard = @($rowCards | Where-Object { $_.DataContext.Name -eq '研发甲' })[0]
+            $devMidCard = @($rowCards | Where-Object { $_.DataContext.Name -eq '研发乙' })[0]
+            $cmCtor = [System.Windows.Controls.ContextMenuEventArgs].GetConstructor(
+                [Reflection.BindingFlags]'Instance,NonPublic',
+                $null,
+                [type[]]@([object], [bool], [double], [double]),
+                $null
+            )
+            $cmArgsBlank = $cmCtor.Invoke([object[]]@($script:Ui.LinksColumnsHost, $true, 0.0, 0.0))
+            $cmArgsBlank.RoutedEvent = [System.Windows.Controls.ContextMenuService]::ContextMenuOpeningEvent
+            $cmArgsBlank.Source = $script:Ui.LinksColumnsHost
+            $script:Ui.LinksColumnsHost.RaiseEvent($cmArgsBlank)
+            Assert-True ($cmArgsBlank.Handled -eq $true) 'B3 右键空白处取消共享 ContextMenu 弹出'
+
+            $openRowCm = {
+                param($TargetEl)
+                $ev = $cmCtor.Invoke([object[]]@($TargetEl, $true, 10.0, 10.0))
+                $ev.RoutedEvent = [System.Windows.Controls.ContextMenuService]::ContextMenuOpeningEvent
+                $ev.Source = $TargetEl
+                $TargetEl.RaiseEvent($ev)
+                return $ev
+            }
+            $ev0 = & $openRowCm $devFirstCard
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            $ops0 = @(Get-B3Descendants $devFirstCard | Where-Object { $_ -is [System.Windows.Controls.StackPanel] -and $_.Name -eq 'OpsPanel' })[0]
+            $pill0 = @(Get-B3Descendants $devFirstCard | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'HostPill' })[0]
+            Assert-True (-not $ev0.Handled -and $devFirstCard.DataContext.IsContextMenuActive -and $ops0.Visibility -eq 'Visible' -and $pill0.Visibility -eq 'Collapsed' -and -not $script:Links.ContextMenuUpItem.IsEnabled -and $script:Links.ContextMenuDownItem.IsEnabled) 'B3 右键首行置 IsContextMenuActive=true、保持 OpsPanel 可见且禁用上移/启用下移'
+
+            Clear-WbLinksContextMenuRow
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            Assert-True (-not $devFirstCard.DataContext.IsContextMenuActive -and $ops0.Visibility -eq 'Collapsed' -and $pill0.Visibility -eq 'Visible') 'B3 关闭右键菜单后清除 IsContextMenuActive 并恢复 HostPill'
+
+            # 过期目标 ID 安全：目标被删后点击菜单项不抛异常
+            $savedItemsCopy = $script:Links.Items
+            $script:Links.ContextMenuTargetId = 'deleted-nonexistent-id'
+            $staleOk = $true
+            try { $sharedCm.Items[1].RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.MenuItem]::ClickEvent)) } catch { $staleOk = $false }
+            Assert-True $staleOk 'B3 共享菜单目标 ID 过期时安全无操作不抛错'
+            $script:Links.Items = $savedItemsCopy
+
+            # Signature 短路 + 全量命中过滤态更新 CountText 且禁用上下移
+            $srcBeforeNoop = $script:Ui.LinksColumnsHost.ItemsSource
+            Update-WbLinksView
+            Assert-True ([object]::ReferenceEquals($script:Ui.LinksColumnsHost.ItemsSource, $srcBeforeNoop)) 'B3 相同布局 Signature 短路保留 ItemsSource 引用'
+
+            Set-WbLinksSearchImmediate 'http'
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            $srcFiltered = $script:Ui.LinksColumnsHost.ItemsSource
+            Assert-True ([string]$script:Ui.LinksCountText.Text -eq '5 / 5 项' -and -not [object]::ReferenceEquals($srcFiltered, $srcBeforeNoop)) 'B3 全量命中搜索更新计数为 5 / 5 项且不误命中未过滤 Signature'
+            $descFlt = @(Get-B3Descendants $script:Ui.LinksColumnsHost)
+            $fltMid = @($descFlt | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext.Name -eq '研发乙' })[0]
+            $null = & $openRowCm $fltMid
+            Assert-True (-not $script:Links.ContextMenuUpItem.IsEnabled -and -not $script:Links.ContextMenuDownItem.IsEnabled) 'B3 搜索态中行禁用同组上移与下移'
+            Clear-WbLinksContextMenuRow
+            Set-WbLinksSearchImmediate ''
+            $b3Win.UpdateLayout(); Pump-B3Ui
+
+            # SizeChanged：2 组微调窗口宽度 1320 -> 1324 不重建
+            $srcBeforeResize = $script:Ui.LinksColumnsHost.ItemsSource
+            $b3Win.Width = 1324
+            $b3Win.UpdateLayout(); Pump-B3Ui
+            Assert-True ([object]::ReferenceEquals($script:Ui.LinksColumnsHost.ItemsSource, $srcBeforeResize)) 'B3 SizeChanged 少数组微调宽度零重建'
+
+            # 真实 120ms 防抖测试：3 次连敲合并为 1 次、Flush 立即生效、清空绕过防抖、Stop 停表不重绘
+            $script:Links.SearchDebounceEnabled = $true
+            $origUpdateViewB3 = ${function:Update-WbLinksView}
+            $script:b3ViewCalls = 0
+            function script:Update-WbLinksView { $script:b3ViewCalls++; & $origUpdateViewB3 @args }
+            try {
+                $script:Ui.Search.Text = 'r'
+                $script:Ui.Search.Text = 're'
+                $script:Ui.Search.Text = '研发'
+                Assert-True ($script:b3ViewCalls -eq 0 -and $script:Links.SearchDebouncePending) 'B3 连敲 3 次未立即重绘且挂起防抖'
+                Pump-B3Ui 220
+                Assert-True ($script:b3ViewCalls -eq 1 -and -not $script:Links.SearchDebouncePending -and [string]$script:Ui.LinksCountText.Text -eq '3 / 5 项') "B3 120ms 防抖合并 3 次输入为 1 次重建（calls=$($script:b3ViewCalls) count=$($script:Ui.LinksCountText.Text)）"
+
+                $script:b3ViewCalls = 0
+                $script:Ui.Search.Text = '常用'
+                Assert-True ($script:b3ViewCalls -eq 0 -and $script:Links.SearchDebouncePending) 'B3 Flush 前尚在防抖等待'
+                Flush-WbLinksSearch
+                Assert-True ($script:b3ViewCalls -eq 1 -and -not $script:Links.SearchDebouncePending -and [string]$script:Ui.LinksCountText.Text -eq '2 / 5 项') 'B3 Flush-WbLinksSearch 立即同步冲刷'
+
+                $script:b3ViewCalls = 0
+                $script:Ui.Search.Text = ''
+                Assert-True ($script:b3ViewCalls -eq 1 -and -not $script:Links.SearchDebouncePending -and [string]$script:Ui.LinksCountText.Text -eq '5 项') 'B3 清空搜索绕过防抖立即生效'
+
+                $script:b3ViewCalls = 0
+                $script:Ui.Search.Text = '看板'
+                Stop-WbLinksSupport
+                Pump-B3Ui 220
+                Assert-True ($script:b3ViewCalls -eq 0 -and -not $script:Links.SearchDebouncePending -and -not $script:Links.SearchDebounceTimer.IsEnabled) 'B3 Stop-WbLinksSupport 停表不触发多余重绘'
+            } finally {
+                Set-Item Function:\script:Update-WbLinksView $origUpdateViewB3
+            }
+        } finally {
+            try { Stop-WbLinksSupport } catch { }
+            try { if ($b3Win) { $b3Win.Close() } } catch { }
+            $script:StateDir = $savedStateDirB3
+            $script:WpfDir = $savedWpfDirB3
+            $script:Ui = $savedUiB3
+            $script:Window = $savedWindowB3
+            $script:Links = $savedLinksB3
+            $script:IsAutomatedRun = $savedAutoB3
+            $script:Closed = $savedClosedB3
+        }
+    }
+
     # 42. 正常路径写操作及全部测试结束后的本库临时文件与锁文件残留总检查
     $normTmpDir = Join-Path $run 'normal-paths-no-tmp-check'
     $ntStore = New-Object Workbench.Links.LinkStore($normTmpDir)

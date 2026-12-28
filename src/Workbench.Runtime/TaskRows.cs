@@ -168,6 +168,11 @@ namespace Workbench.Runtime
         // PowerShell 侧任务对象桥接引用；CopyFrom 始终无条件刷新，避免原地复用后持有过期 PS 对象。
         public object Task { get; set; }
 
+        public override string ToString()
+        {
+            return _title;
+        }
+
         public int CopyFrom(TaskRowItem source)
         {
             if (source == null)

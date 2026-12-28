@@ -220,7 +220,7 @@ try {
     Assert-True ($null -ne $initSettingsAst -and -not $hasSettingsRefresh) 'Initialize-Settings does not double-refresh before Show-Page'
 
     $script:AppDir = Join-Path $Repo 'app'
-    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings','Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices')) {
+    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings','Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices','Get-WbVisualChildOfType','Sync-TaskGridRows')) {
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "Missing WPF function $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -357,6 +357,18 @@ try {
     foreach ($p in @('Overview', 'Todo', 'Settings', 'Links', 'Todo', 'Overview', 'Settings', 'Links', 'Overview')) { Show-Page $p }
     Assert-True ($script:ovCount -eq 0 -and $script:todoCount -eq 0 -and $script:setCount -eq 0) 'Zero-change revisit across Overview/Todo/Settings/Links rebuilds nothing (increments all 0)'
     Assert-True ($null -ne $refOv -and [object]::ReferenceEquals($script:Ui.OverviewGrid.ItemsSource, $refOv) -and [object]::ReferenceEquals($script:Ui.OverviewTestGrid.ItemsSource, $refOvTest) -and [object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $refTodo) -and [object]::ReferenceEquals($script:Ui.SettingsRootGrid.ItemsSource, $refSetRoot) -and [object]::ReferenceEquals($script:Ui.SettingsSourceGrid.ItemsSource, $refSetSrc) -and ($script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count) -eq 4 -and $script:Ui.TodoGrid.Items.Count -eq 4) 'Zero-change revisit keeps every grid ItemsSource reference and row counts unchanged'
+    Assert-True (($refOv -is [Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]]) -and ($refOvTest -is [Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]]) -and ($refTodo -is [Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]])) 'OverviewGrid/OverviewTestGrid/TodoGrid use permanent BatchObservableCollection<TaskRowItem>'
+    # Batch C: 实际增改任务并重刷总览/待办后，三张表常驻集合引用仍保持不变。
+    $tMut = New-WbTask -Title 'batch-c-mut' -Kind 'Manual' -Due $nowFirst.AddHours(6) -Now $nowFirst
+    $script:State.tasks = @($script:State.tasks) + @($tMut)
+    $tF3.title = 'ov-active-manual-edited'
+    Update-Overview
+    Update-Todo
+    Assert-True ([object]::ReferenceEquals($script:Ui.OverviewGrid.ItemsSource, $refOv) -and [object]::ReferenceEquals($script:Ui.OverviewTestGrid.ItemsSource, $refOvTest) -and [object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $refTodo) -and ($script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count) -eq 5 -and $script:Ui.TodoGrid.Items.Count -eq 5) 'Task mutation updates all three grids in place without replacing ItemsSource reference'
+    $script:State.tasks = @($tF1, $tF2, $tF3, $tF4)
+    $tF3.title = 'ov-active-manual'
+    Update-Overview
+    Update-Todo
 
     $deadline = [datetime]::UtcNow.AddSeconds(3)
     while ($script:PathProbeTimer.IsEnabled -and [datetime]::UtcNow -lt $deadline) {

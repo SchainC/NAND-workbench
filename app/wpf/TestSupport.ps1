@@ -1401,6 +1401,9 @@ function Invoke-WbThemeSemanticRegression {
     $savedCurrentPage = $script:CurrentPage
     $savedTheme = $script:Theme
     $origTasks = $script:State.tasks
+    $origLinksItems = $null
+    $origLinksSearch = ''
+    $linksSeeded = $false
     $timerNames = @('UiTimer', 'ReminderTimer', 'NandTimer', 'UndoTimer', 'SyncTimer')
     $timersToRestart = New-Object System.Collections.Generic.List[object]
     $childWin = $null; $ctxMenu = $null; $popup = $null
@@ -1408,7 +1411,18 @@ function Invoke-WbThemeSemanticRegression {
     try {
         $script:Window.WindowState = 'Normal'
         $script:Window.Width = 1320; $script:Window.Height = 860
-        foreach ($pg in @('Overview', 'Todo', 'Settings', 'Bake', 'Nand')) { Show-Page $pg }
+        foreach ($pg in @('Overview', 'Todo', 'Settings', 'Bake', 'Nand', 'Links')) { Show-Page $pg }
+        $origLinksItems = $script:Links.Items
+        $origLinksSearch = [string]$script:Links.Ui.Search.Text
+        $seedLinks = New-Object 'System.Collections.Generic.List[Workbench.Links.LinkItem]'
+        $lk1 = New-Object Workbench.Links.LinkItem
+        $lk1.Id = 'b3-theme-1'; $lk1.Name = 'B3主题书签一'; $lk1.Url = 'https://alpha.example.local'; $lk1.Group = '研发项目'; $lk1.Note = '备注一'; $lk1.SortOrder = 0
+        $lk2 = New-Object Workbench.Links.LinkItem
+        $lk2.Id = 'b3-theme-2'; $lk2.Name = 'B3主题书签二'; $lk2.Url = 'https://beta.example.local'; $lk2.Group = '研发项目'; $lk2.SortOrder = 1
+        [void]$seedLinks.Add($lk1); [void]$seedLinks.Add($lk2)
+        $script:Links.Items = $seedLinks
+        Set-WbLinksSearchImmediate ''
+        $linksSeeded = $true
         $script:ShowArchive = $false
         Set-TodoFilter 'All'
         Update-Overview
@@ -1429,9 +1443,10 @@ function Invoke-WbThemeSemanticRegression {
             OverviewTestGrid = $script:Ui.OverviewTestGrid
             TodoGrid = $script:Ui.TodoGrid
             NandStageGrid = $script:Ui.NandStageGrid
+            LinksColumnsHost = $script:Ui.LinksColumnsHost
         }
         $beforeSources = @{}; $ccTrackers = @{}; $ccHandlers = @{}; $ccSources = @{}
-        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid', 'LinksColumnsHost')) {
             $src = $grids[$gk].ItemsSource
             $beforeSources[$gk] = $src
             $ccTrackers[$gk] = @{ Count = 0 }
@@ -1446,7 +1461,7 @@ function Invoke-WbThemeSemanticRegression {
             }
         }
 
-        $fnNames = @('Update-Overview', 'Update-Todo', 'Update-Settings', 'Update-NandView', 'Update-Bake')
+        $fnNames = @('Update-Overview', 'Update-Todo', 'Update-Settings', 'Update-NandView', 'Update-Bake', 'Update-WbLinksView')
         $allHookNames = @($fnNames) + @('Get-Brush')
         $origFns = @{}
         $fnState = @{ Counts = @{} }
@@ -1487,7 +1502,7 @@ function Invoke-WbThemeSemanticRegression {
         $getBrushCalls = [int]$fnState.Counts['Get-Brush']
         $refDetails = @{}; $refAllSame = $true
         $ccCountsOut = @{}; $totalCc = 0
-        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid', 'LinksColumnsHost')) {
             $same = [object]::ReferenceEquals($beforeSources[$gk], $grids[$gk].ItemsSource)
             $refDetails[$gk] = $same
             if (-not $same) { $refAllSame = $false }
@@ -1496,9 +1511,9 @@ function Invoke-WbThemeSemanticRegression {
             $totalCc += $cnt
         }
         $zrPass = ($totalFnCalls -eq 0 -and $getBrushCalls -eq 0 -and $refAllSame -and $totalCc -eq 0)
-        & $addCheck 'ZeroRebuild' 'Light->Dark->Light 五个业务刷新函数调用全为 0' ($totalFnCalls -eq 0) "Total=$totalFnCalls counts=$($fnCountsOut | ConvertTo-Json -Compress)"
+        & $addCheck 'ZeroRebuild' 'Light->Dark->Light 六个业务刷新函数调用全为 0' ($totalFnCalls -eq 0) "Total=$totalFnCalls counts=$($fnCountsOut | ConvertTo-Json -Compress)"
         & $addCheck 'ZeroRebuild' '切主题过程业务 Get-Brush 调用为 0' ($getBrushCalls -eq 0) "Get-Brush calls=$getBrushCalls"
-        & $addCheck 'ZeroRebuild' '四个表格 ItemsSource 引用完全相同' $refAllSame ($refDetails | ConvertTo-Json -Compress)
+        & $addCheck 'ZeroRebuild' '五个视图宿主 ItemsSource 引用完全相同' $refAllSame ($refDetails | ConvertTo-Json -Compress)
         & $addCheck 'ZeroRebuild' '四个表格 CollectionChanged 次数全为 0' ($totalCc -eq 0) "Total=$totalCc counts=$($ccCountsOut | ConvertTo-Json -Compress)"
         $zeroRebuild = @{
             Passed = $zrPass
@@ -1537,6 +1552,7 @@ function Invoke-WbThemeSemanticRegression {
             OverviewTestGrid = $script:Ui.OverviewTestGrid.ItemsSource
             TodoGrid = $script:Ui.TodoGrid.ItemsSource
             NandStageGrid = $script:Ui.NandStageGrid.ItemsSource
+            LinksColumnsHost = $script:Ui.LinksColumnsHost.ItemsSource
         }
 
         $nandStatusCodesSeen = @{}
@@ -1545,11 +1561,11 @@ function Invoke-WbThemeSemanticRegression {
             Set-ThemeAndRefresh $themeName
             $script:Window.UpdateLayout(); Pump-Ui
             $stepRefOk = $true
-            foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+            foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid', 'LinksColumnsHost')) {
                 $curSrc = $script:Ui[$gk].ItemsSource
                 if (-not [object]::ReferenceEquals($preStepSources[$gk], $curSrc)) { $stepRefOk = $false }
             }
-            & $addCheck 'VisualColors' "$step 切主题全程四个表格 ItemsSource 引用未变" $stepRefOk ''
+            & $addCheck 'VisualColors' "$step 切主题全程五个视图宿主 ItemsSource 引用未变" $stepRefOk ''
 
             # 总览两张表
             Show-Page 'Overview'
@@ -1717,6 +1733,18 @@ function Invoke-WbThemeSemanticRegression {
                 & $recordColor 'NandStage' "状态列#$nIdx($code)" $step 'Foreground' $(if ($stTb) { $stTb.Foreground.Color } else { $null }) $expectedKey
             }
 
+            # 常用网址页 DataTemplate 实色跟随主题
+            Show-Page 'Links'
+            $script:Window.UpdateLayout(); Pump-Ui
+            $linkCardBorder = @(Get-VisualDescendants $script:Ui.LinksColumnsHost | Where-Object { $_ -is [System.Windows.Controls.Border] -and $_.Name -eq 'LinkRowCard' -and $_.DataContext -is [Workbench.Links.LinkRowView] -and -not $_.DataContext.IsAlternateRow }) | Select-Object -First 1
+            & $addCheck 'Links' "$step 常用网址首行 LinkRowCard 已实现" ($null -ne $linkCardBorder) ''
+            if ($null -ne $linkCardBorder) {
+                & $recordColor 'Links' '书签行背景' $step 'Background' $(if ($linkCardBorder.Background) { $linkCardBorder.Background.Color } else { $null }) 'Brush.Surface'
+                & $recordColor 'Links' '书签行边框' $step 'BorderBrush' $(if ($linkCardBorder.BorderBrush) { $linkCardBorder.BorderBrush.Color } else { $null }) 'Brush.Line'
+                $lkTitleTb = @(Get-VisualDescendants $linkCardBorder | Where-Object { $_ -is [System.Windows.Controls.TextBlock] -and [string]$_.Text -ceq 'B3主题书签一' }) | Select-Object -First 1
+                & $recordColor 'Links' '书签行标题前景' $step 'Foreground' $(if ($lkTitleTb) { $lkTitleTb.Foreground.Color } else { $null }) 'Brush.Text'
+            }
+
         }
 
         # (d) 已打开子窗口 / ContextMenu / Popup 独立往返 Light -> Dark -> Light-after 实色校验（期间不切页、不重开）
@@ -1834,6 +1862,12 @@ function Invoke-WbThemeSemanticRegression {
         try { if ($null -ne $popup) { $popup.IsOpen = $false } } catch { }
         try { if ($null -ne $childWin -and $childWin.IsVisible) { $childWin.Close() } } catch { }
         $script:State.tasks = $origTasks
+        if ($linksSeeded -and $script:Links) {
+            try {
+                $script:Links.Items = $origLinksItems
+                Set-WbLinksSearchImmediate $origLinksSearch
+            } catch { }
+        }
         $script:Filter = $savedFilter
         $script:ShowArchive = $savedArchive
         $script:Window.Width = $savedWidth
@@ -2342,8 +2376,13 @@ function Run-TodoFeatures {
         Show-Page 'Todo'
         Update-Todo
 
-        # 3. 多选批量归档 / 取消归档
+        # 3. 多选批量归档 / 取消归档 + Batch C 常驻集合引用与多选保持验证
+        $todoPermanentSource = $script:Ui.TodoGrid.ItemsSource
+        Add-FtCheck 'TodoGrid 使用常驻 BatchObservableCollection<TaskRowItem>' ($todoPermanentSource -is [Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]])
         Select-FtRows @('FT 已完成 一星', 'FT 已完成 五星')
+        Update-Todo
+        Add-FtCheck '刷新后保留多选不退化为单选' ($script:Ui.TodoGrid.SelectedItems.Count -eq 2) "选中 $($script:Ui.TodoGrid.SelectedItems.Count)"
+        Add-FtCheck '刷新后 TodoGrid ItemsSource 引用不变' ([object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $todoPermanentSource))
         Add-FtCheck '多选后归档按钮计数' ([string]$script:Ui.TodoArchive.Content -ceq '归档 (2)' -and $script:Ui.TodoArchive.IsEnabled) ([string]$script:Ui.TodoArchive.Content)
         Invoke-FtClick $script:Ui.TodoArchive
         $a1 = Get-FtTask 'FT 已完成 一星'; $a2 = Get-FtTask 'FT 已完成 五星'

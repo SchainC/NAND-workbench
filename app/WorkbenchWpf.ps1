@@ -43,6 +43,7 @@ $script:CurrentPage = 'Overview'
 $script:Filter = 'All'
 $script:ShowArchive = $false
 $script:UpdatingGrid = $false
+$script:TaskGridCollections = @{}
 $script:UpdatingFilters = $false
 $script:UpdatingSettings = $false
 $script:Navigating = $false
@@ -605,7 +606,6 @@ function Set-ThemeAndRefresh([string]$Name) {
     if ($Name -notin @('Light', 'Dark')) { return }
     Apply-Theme $Name
     Save-ThemePreference
-    if ($script:PagesLoaded['Links']) { Update-WbLinksTheme }
 }
 
 function Switch-Theme {
@@ -697,6 +697,9 @@ function Get-SelectedTodo {
 function Show-Page([string]$Name) {
     if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links')) { return }
     if ($script:CurrentPage -eq 'Usage' -and $Name -ne 'Usage') { Set-WbUsagePageVisible $false }
+    if ($script:CurrentPage -eq 'Links' -and $Name -ne 'Links' -and (Get-Command Flush-WbLinksSearch -ErrorAction SilentlyContinue)) {
+        Flush-WbLinksSearch
+    }
     if ($script:CurrentPage -eq 'Dppm' -and $Name -ne 'Dppm') {
         [void](Complete-DppmEdit); Update-DppmRecordConfidence
     }
@@ -1104,7 +1107,86 @@ function Invoke-TaskCheckToggle($Task) {
     }
     Request-TaskUiRefresh
 }
+function Get-WbVisualChildOfType($Parent, [type]$TargetType) {
+    if ($null -eq $Parent -or $null -eq $TargetType) { return $null }
+    if ($Parent -isnot [System.Windows.Media.Visual] -and $Parent -isnot [System.Windows.Media.Media3D.Visual3D]) { return $null }
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    $queue.Enqueue($Parent)
+    while ($queue.Count -gt 0) {
+        $cur = $queue.Dequeue()
+        if ($cur -isnot [System.Windows.Media.Visual] -and $cur -isnot [System.Windows.Media.Media3D.Visual3D]) { continue }
+        $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cur)
+        for ($i = 0; $i -lt $count; $i++) {
+            $child = [System.Windows.Media.VisualTreeHelper]::GetChild($cur, $i)
+            if ($TargetType.IsInstanceOfType($child)) { return $child }
+            $queue.Enqueue($child)
+        }
+    }
+    return $null
+}
+function Sync-TaskGridRows([string]$GridKey, $Grid, [System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]]$DesiredRows) {
+    Ensure-WbRuntimeLibraryLoaded
+    if ($null -eq $script:TaskGridCollections) { $script:TaskGridCollections = @{} }
+    if (-not $script:TaskGridCollections.ContainsKey($GridKey) -or $null -eq $script:TaskGridCollections[$GridKey]) {
+        $script:TaskGridCollections[$GridKey] = New-Object 'Workbench.Runtime.BatchObservableCollection[Workbench.Runtime.TaskRowItem]'
+    }
+    $col = $script:TaskGridCollections[$GridKey]
+    if (-not [object]::ReferenceEquals($Grid.ItemsSource, $col)) {
+        $Grid.ItemsSource = $col
+        if ($Grid -isnot [System.Windows.Controls.ItemsControl]) {
+            $Grid.Items = $col
+        }
+    }
+    $isDataGrid = ($Grid -is [System.Windows.Controls.DataGrid])
+    $prevSelectedIds = New-Object 'System.Collections.Generic.List[string]'
+    $prevCurrentId = ''
+    $prevAnchorId = ''
+    $prevAnchorIndex = -1
+    if ($isDataGrid) {
+        if ($Grid.SelectedItems) {
+            foreach ($sr in @($Grid.SelectedItems)) {
+                if ($sr -is [Workbench.Runtime.TaskRowItem] -and -not [string]::IsNullOrWhiteSpace($sr.Id)) {
+                    $prevSelectedIds.Add([string]$sr.Id)
+                }
+            }
+        }
+        if ($Grid.CurrentItem -is [Workbench.Runtime.TaskRowItem] -and -not [string]::IsNullOrWhiteSpace($Grid.CurrentItem.Id)) {
+            $prevCurrentId = [string]$Grid.CurrentItem.Id
+        } elseif ($Grid.SelectedItem -is [Workbench.Runtime.TaskRowItem] -and -not [string]::IsNullOrWhiteSpace($Grid.SelectedItem.Id)) {
+            $prevCurrentId = [string]$Grid.SelectedItem.Id
+        }
+        $sv = Get-WbVisualChildOfType $Grid ([System.Windows.Controls.ScrollViewer])
+        if ($null -ne $sv -and $col.Count -gt 0) {
+            $idx = [int][Math]::Floor([double]$sv.VerticalOffset)
+            if ($idx -lt 0) { $idx = 0 }
+            if ($idx -ge $col.Count) { $idx = $col.Count - 1 }
+            $prevAnchorIndex = $idx
+            if (-not [string]::IsNullOrWhiteSpace($col[$idx].Id)) {
+                $prevAnchorId = [string]$col[$idx].Id
+            }
+        }
+    }
+    $prevUpdating = [bool]$script:UpdatingGrid
+    $script:UpdatingGrid = $true
+    try {
+        $syncRes = [Workbench.Runtime.TaskRowSync]::Sync($col, $DesiredRows)
+        if ($syncRes.Mode -eq [Workbench.Runtime.TaskRowSyncMode]::BatchReset -and $isDataGrid) {
+            $restored = [Workbench.Runtime.TaskRowSync]::ResolveSelectionAfterSync($col, $prevSelectedIds, $prevCurrentId, $prevAnchorId, $prevAnchorIndex)
+            if ($Grid.SelectionMode -eq [System.Windows.Controls.DataGridSelectionMode]::Single) {
+                $Grid.SelectedItem = $(if ($restored.SelectedRows.Count -gt 0) { $restored.SelectedRows[0] } else { $null })
+            } else {
+                $Grid.SelectedItems.Clear()
+                foreach ($r in $restored.SelectedRows) { [void]$Grid.SelectedItems.Add($r) }
+            }
+            if ($null -ne $restored.CurrentRow) { $Grid.CurrentItem = $restored.CurrentRow }
+            if ($null -ne $restored.AnchorRow) { $Grid.ScrollIntoView($restored.AnchorRow) }
+        }
+    } finally {
+        $script:UpdatingGrid = $prevUpdating
+    }
+}
 function New-OverviewRow($Task, [datetimeoffset]$Now) {
+    Ensure-WbRuntimeLibraryLoaded
     $values = New-TaskRowValues $Task $Now
     $due = Get-TaskDueVisual $Task $Now $false
     $syncText = '手动'
@@ -1126,32 +1208,59 @@ function New-OverviewRow($Task, [datetimeoffset]$Now) {
     } elseif ($Task.kind -eq 'Bake') {
         $syncText = $(if ($Task.source) { [string]$Task.source } else { '烘烤取样' })
     }
-    $values.Sync = $syncText
-    $values.SyncToolTip = $syncText
-    $values.HasSyncWarning = $syncWarn
-    $values.Due = $due.DueState
-    $values.DueState = $due.DueState
-    $values.DueBucket = $due.DueBucket
-    return (New-Row $values)
+    $row = New-Object Workbench.Runtime.TaskRowItem
+    $row.Id = [string]$Task.id
+    $row.Done = [bool]$values.Done
+    $row.IsDone = [bool]$values.IsDone
+    $row.Kind = [string]$values.Kind
+    $row.Title = [string]$values.Title
+    $row.WorkStatusCode = [string]$values.WorkStatusCode
+    $row.WorkStatusText = [string]$values.WorkStatusText
+    $row.HasPriority = [bool]$values.HasPriority
+    $row.Stars = [string]$values.Stars
+    $row.StarToolTip = [string]$values.StarToolTip
+    $row.TagText = [string]$values.TagText
+    $row.Sync = [string]$syncText
+    $row.SyncToolTip = [string]$syncText
+    $row.HasSyncWarning = [bool]$syncWarn
+    $row.Due = [string]$due.DueState
+    $row.DueState = [string]$due.DueState
+    $row.DueBucket = [string]$due.DueBucket
+    $row.Task = $Task
+    return $row
 }
 function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
+    Ensure-WbRuntimeLibraryLoaded
     $values = New-TaskRowValues $Task $Now
     $due = Get-TaskDueVisual $Task $Now $ShowArchive
     $notes = Get-TaskNotesVisual $Task
     $syncText = ''
     if ($Task.kind -eq 'NandEta') { $syncText = $(if ($Task.autoSync) { '自动同步' } else { '手动' }) }
-    $values.SourceSync = $(if ($Task.kind -eq 'NandEta') { if ($Task.binding -and $Task.binding.die) { 'Die ' + $Task.binding.die + ' · ' + $syncText } else { $syncText } } elseif ($Task.kind -eq 'Bake') { '烘烤提醒' } else { '手动' })
-    $values.Due = Get-DueTextOrPending $Task
-    $values.DueState = $due.DueState
-    $values.DueBucket = $due.DueBucket
-    $values.NotesGlyph = $notes.Glyph
-    $values.NotesToolTip = $notes.ToolTip
-    $values.HasNotes = $notes.HasNotes
+    $row = New-Object Workbench.Runtime.TaskRowItem
+    $row.Id = [string]$Task.id
+    $row.Done = [bool]$values.Done
+    $row.IsDone = [bool]$values.IsDone
+    $row.Kind = [string]$values.Kind
+    $row.Title = [string]$values.Title
+    $row.WorkStatusCode = [string]$values.WorkStatusCode
+    $row.WorkStatusText = [string]$values.WorkStatusText
+    $row.HasPriority = [bool]$values.HasPriority
+    $row.Stars = [string]$values.Stars
+    $row.StarToolTip = [string]$values.StarToolTip
+    $row.TagText = [string]$values.TagText
+    $row.SourceSync = $(if ($Task.kind -eq 'NandEta') { if ($Task.binding -and $Task.binding.die) { 'Die ' + $Task.binding.die + ' · ' + $syncText } else { $syncText } } elseif ($Task.kind -eq 'Bake') { '烘烤提醒' } else { '手动' })
+    $row.Due = [string](Get-DueTextOrPending $Task)
+    $row.DueState = [string]$due.DueState
+    $row.DueBucket = [string]$due.DueBucket
+    $row.NotesGlyph = [string]$notes.Glyph
+    $row.NotesToolTip = [string]$notes.ToolTip
+    $row.HasNotes = [bool]$notes.HasNotes
     if ((Get-TodoCategory $Task) -eq 'Test') {
-        $values.Source = [string]$Task.source
-        $values.Sync = $syncText
+        $row.Source = [string]$Task.source
+        $row.Sync = [string]$syncText
     }
-    return (New-Row $values)
+    $row.Task = $Task
+    return $row
 }
 function Update-Overview {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Overview = $true; return }
@@ -1170,14 +1279,21 @@ function Update-Overview {
     $todayDate = $now.LocalDateTime.Date
     $doneToday = @($script:State.tasks | Where-Object { $null -ne $_ -and -not $_.archived -and $_.done -and (Test-TaskCompletedToday $_ $todayDate) } |
             Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-DueSortKey $_ } })
-    $allRows = New-Object System.Collections.Generic.List[object]
-    foreach ($t in @($activeSorted)) { if ($null -ne $t) { $allRows.Add((New-OverviewRow $t $now)) } }
-    foreach ($t in $doneToday) { if ($null -ne $t) { $allRows.Add((New-OverviewRow $t $now)) } }
-    $personalRows = New-Object System.Collections.Generic.List[object]
-    $testRows = New-Object System.Collections.Generic.List[object]
-    foreach ($row in $allRows) { if ((Get-TodoCategory $row.Task) -eq 'Test') { [void]$testRows.Add($row) } else { [void]$personalRows.Add($row) } }
-    Set-GridItems $script:Ui.OverviewGrid $personalRows
-    Set-GridItems $script:Ui.OverviewTestGrid $testRows
+    Ensure-WbRuntimeLibraryLoaded
+    $personalRows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    $testRows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    foreach ($t in @($activeSorted)) {
+        if ($null -eq $t) { continue }
+        $row = New-OverviewRow $t $now
+        if ((Get-TodoCategory $t) -eq 'Test') { $testRows.Add($row) } else { $personalRows.Add($row) }
+    }
+    foreach ($t in $doneToday) {
+        if ($null -eq $t) { continue }
+        $row = New-OverviewRow $t $now
+        if ((Get-TodoCategory $t) -eq 'Test') { $testRows.Add($row) } else { $personalRows.Add($row) }
+    }
+    Sync-TaskGridRows 'OverviewGrid' $script:Ui.OverviewGrid $personalRows
+    Sync-TaskGridRows 'OverviewTestGrid' $script:Ui.OverviewTestGrid $testRows
     $script:Ui.OverviewEmpty.Visibility = $(if ($personalRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     $script:Ui.OverviewTestEmpty.Visibility = $(if ($testRows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     Update-OverviewSectionCollapse $personalRows.Count $testRows.Count
@@ -1269,7 +1385,6 @@ function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Vie
 function Update-Todo {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Todo = $true; return }
     if (-not $script:PagesLoaded['Todo']) { return }
-    $selected = Get-SelectedTodo
     Update-TodoTagFilterOptions
     $now = [datetimeoffset]::Now
     $script:NandOverdueIds = Get-WbNandOverdueIdSignature $now
@@ -1304,16 +1419,15 @@ function Update-Todo {
     if (-not $script:ShowArchive -or $sortMode -ne 'DueAsc') {
         $list = Sort-WbTasks $list $sortMode
     }
-    $rows = New-Object System.Collections.Generic.List[object]
+    Ensure-WbRuntimeLibraryLoaded
+    $rows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
         $rows.Add((New-TodoRow $t $now $script:ShowArchive))
     }
-    $script:UpdatingGrid = $true
-    try { Set-GridItems $script:Ui.TodoGrid $rows } finally { $script:UpdatingGrid = $false }
+    Sync-TaskGridRows 'TodoGrid' $script:Ui.TodoGrid $rows
     $script:Ui.TodoEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     $script:Ui.TodoListTitle.Text = $(if ($script:ShowArchive) { "已归档待办 ($($rows.Count))" } else { "全部待办 ($($rows.Count))" })
-    if ($selected) { Select-TodoRow $selected }
     $script:Ui.TodoArchiveToggle.Content = $(if ($script:ShowArchive) { '返回待办' } else { "查看归档 ($($archived.Count))" })
     $counts = @{ All = @($script:State.tasks | Where-Object { -not $_.archived }).Count; Today = $v.Counts.Today; Week = $v.Counts.Week; Overdue = $v.Counts.Overdue }
     $buttons = @{ All = $script:Ui.TodoFilterAll; Today = $script:Ui.TodoFilterToday; Week = $script:Ui.TodoFilterWeek; Overdue = $script:Ui.TodoFilterOverdue }
@@ -3807,7 +3921,7 @@ function Copy-SettingsRdpCommand([switch]$Once) {
     }
 }
 function Ensure-WbRuntimeLibraryLoaded {
-    if ('Workbench.Runtime.PathProbeService' -as [type]) { return }
+    if (('Workbench.Runtime.PathProbeService' -as [type]) -and ('Workbench.Runtime.TaskRowItem' -as [type])) { return }
     $dll = [IO.Path]::Combine($script:AppDir, 'lib\Workbench.Runtime.dll')
     if (-not [IO.File]::Exists($dll)) {
         throw "找不到运行库：$dll，请运行 tools\build-native-dlls.ps1 -Targets Runtime。"
@@ -5093,7 +5207,7 @@ function Initialize-Todo {
     $u.TodoDelete.Add_Click({
             [void](Remove-TasksWithConfirm (Get-SelectedTodos))
         })
-    $u.TodoGrid.Add_SelectionChanged({ Update-TodoActions })
+    $u.TodoGrid.Add_SelectionChanged({ if (-not $script:UpdatingGrid) { Update-TodoActions } })
 }
 
 function Write-Marker {

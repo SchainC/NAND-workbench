@@ -50,12 +50,12 @@ if ([IO.File]::Exists($jsonPath)) {
         if (-not $zr.Passed) { $failures.Add('切主题零业务重建断言失败') }
         if ([int]$zr.TotalFunctionCalls -ne 0) { $failures.Add("切主题触发了 $($zr.TotalFunctionCalls) 次业务刷新") }
         if ([int]$zr.GetBrushCalls -ne 0) { $failures.Add("切主题调用了 $($zr.GetBrushCalls) 次 Get-Brush") }
-        foreach ($fn in @('Update-Overview', 'Update-Todo', 'Update-Settings', 'Update-NandView', 'Update-Bake')) {
+        foreach ($fn in @('Update-Overview', 'Update-Todo', 'Update-Settings', 'Update-NandView', 'Update-Bake', 'Update-WbLinksView')) {
             if ([int]$zr.FunctionCallCounts.$fn -ne 0) { $failures.Add("切主题调用了 $fn $($zr.FunctionCallCounts.$fn) 次") }
         }
         if (-not $zr.ReferencesUnchanged) { $failures.Add('切主题前后 ItemsSource 引用发生变化') }
         if ([int]$zr.TotalCollectionChanged -ne 0) { $failures.Add("切主题触发 CollectionChanged 共 $($zr.TotalCollectionChanged) 次") }
-        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid', 'LinksColumnsHost')) {
             if ([int]$zr.CollectionChangedCounts.$gk -ne 0) { $failures.Add("$gk CollectionChanged = $($zr.CollectionChangedCounts.$gk)") }
         }
     }

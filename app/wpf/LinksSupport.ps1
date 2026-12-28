@@ -44,33 +44,179 @@ function script:Initialize-WbLinksSupport($Root) {
 
     $store = New-Object Workbench.Links.LinkStore($script:StateDir)
     $items = $store.Load()
+    $debounceTimer = [Windows.Threading.DispatcherTimer]::new()
+    $debounceTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $debounceTimer.Add_Tick({
+            if (-not $script:Links) { return }
+            $script:Links.SearchDebounceTimer.Stop()
+            $script:Links.SearchDebouncePending = $false
+            Update-WbLinksView
+        })
     $script:Links = @{
-        Root             = $Root
-        Ui               = $ui
-        Store            = $store
-        Items            = $items
-        Launcher         = [Workbench.Links.LinkLauncher]::new()
-        LaunchTimer      = [Windows.Threading.DispatcherTimer]::new()
-        LastLaunchSeq    = 0L
-        LastFailureSeq   = 0L
+        Root                      = $Root
+        Ui                        = $ui
+        Store                     = $store
+        Items                     = $items
+        Launcher                  = [Workbench.Links.LinkLauncher]::new()
+        LaunchTimer               = [Windows.Threading.DispatcherTimer]::new()
+        LastLaunchSeq             = 0L
+        LastFailureSeq            = 0L
         LaunchFailureNoticeActive = $false
-        LastColumnCount  = 0
-        RowActionStyle   = $Root.FindResource('Links.RowActionButton')
+        LastAvailableColumns      = 0
+        LastColumnCount           = 0
+        LastLayoutSignature       = ''
+        LastLayout                = $null
+        ContextMenu               = $null
+        ContextMenuRow            = $null
+        ContextMenuTargetId       = ''
+        ContextMenuUpItem         = $null
+        ContextMenuDownItem       = $null
+        SearchDebounceTimer       = $debounceTimer
+        SearchDebouncePending     = $false
+        SearchDebounceEnabled     = (-not [bool]$script:IsAutomatedRun)
+        SuppressSearchDebounce    = $false
     }
+
+    # 单一共享 ContextMenu 挂载在 LinksColumnsHost，按 Opening 命中行动态启用上移/下移。
+    $sharedCm = New-Object System.Windows.Controls.ContextMenu
+    $menuStyle = $Root.TryFindResource('Menu.Base')
+    if ($menuStyle -is [System.Windows.Style]) { $sharedCm.Style = $menuStyle }
+    $miStyle = $Root.TryFindResource('MenuItem.Base')
+    foreach ($act in @(
+            @{ Header = '在默认浏览器中打开'; Kind = 'Open' },
+            @{ Header = '复制网址'; Kind = 'Copy' },
+            @{ Header = '编辑…'; Kind = 'Edit' },
+            @{ Header = '同组上移'; Kind = 'Up' },
+            @{ Header = '同组下移'; Kind = 'Down' },
+            @{ Header = '删除'; Kind = 'Delete' }
+        )) {
+        $mi = New-Object System.Windows.Controls.MenuItem
+        $mi.Header = $act.Header
+        $mi.Tag = $act.Kind
+        if ($miStyle -is [System.Windows.Style]) { $mi.Style = $miStyle }
+        $mi.Add_Click({
+                param($s, $e)
+                if (-not $script:Links) { return }
+                $id = [string]$script:Links.ContextMenuTargetId
+                if (-not $id) { return }
+                $targetItem = Find-WbLinkById $id
+                if ($null -eq $targetItem) { return }
+                switch ([string]$s.Tag) {
+                    'Open' { Open-WbLinkById $id }
+                    'Copy' { Copy-WbLinkById $id }
+                    'Edit' { Flush-WbLinksSearch; Show-WbLinkDialog $targetItem }
+                    'Up' { Move-WbLinkById $id -1 }
+                    'Down' { Move-WbLinkById $id 1 }
+                    'Delete' { Delete-WbLinkById $id }
+                }
+            })
+        if ($act.Kind -eq 'Up') { $script:Links.ContextMenuUpItem = $mi }
+        elseif ($act.Kind -eq 'Down') { $script:Links.ContextMenuDownItem = $mi }
+        [void]$sharedCm.Items.Add($mi)
+    }
+    $sharedCm.Add_Closed({ Clear-WbLinksContextMenuRow })
+    $script:Links.ContextMenu = $sharedCm
+    $ui.ColumnsHost.ContextMenu = $sharedCm
+
+    $ui.ColumnsHost.Add_ContextMenuOpening({
+            param($s, $e)
+            if (-not $script:Links) { $e.Handled = $true; return }
+            Clear-WbLinksContextMenuRow
+            $rv = Find-WbLinkRowViewFromSource $e.OriginalSource $s
+            if ($null -eq $rv) {
+                $e.Handled = $true
+                return
+            }
+            $rv.IsContextMenuActive = $true
+            $script:Links.ContextMenuRow = $rv
+            $script:Links.ContextMenuTargetId = [string]$rv.Id
+            if ($script:Links.ContextMenuUpItem) { $script:Links.ContextMenuUpItem.IsEnabled = [bool]$rv.CanMoveUp }
+            if ($script:Links.ContextMenuDownItem) { $script:Links.ContextMenuDownItem.IsEnabled = [bool]$rv.CanMoveDown }
+        })
+    $ui.ColumnsHost.Add_ContextMenuClosing({ Clear-WbLinksContextMenuRow })
+
+    $ui.ColumnsHost.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler] {
+            param($s, $e)
+            if (-not $script:Links) { return }
+            $btn = $e.OriginalSource -as [System.Windows.Controls.Primitives.ButtonBase]
+            if ($null -eq $btn) {
+                $cur = $e.OriginalSource
+                while ($null -ne $cur -and -not [object]::ReferenceEquals($cur, $s)) {
+                    if ($cur -is [System.Windows.Controls.Primitives.ButtonBase]) { $btn = $cur; break }
+                    if ($cur -is [System.Windows.Media.Visual] -or $cur -is [System.Windows.Media.Media3D.Visual3D]) {
+                        $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
+                    } else {
+                        $cur = [System.Windows.LogicalTreeHelper]::GetParent($cur)
+                    }
+                }
+            }
+            if ($null -eq $btn) { return }
+            $action = [string]$btn.Tag
+            if (-not $action) { return }
+            $e.Handled = $true
+            switch ($action) {
+                'RenameGroup' {
+                    $card = $btn.DataContext
+                    if ($card -is [Workbench.Links.LinkGroupCardView] -and $card.CanRename) {
+                        Flush-WbLinksSearch
+                        [void](Show-WbLinkGroupRenameDialog ([string]$card.GroupName))
+                    }
+                }
+                'Copy' {
+                    $rv = $btn.DataContext
+                    if ($rv -is [Workbench.Links.LinkRowView]) { Copy-WbLinkById ([string]$rv.Id) }
+                }
+                'Edit' {
+                    $rv = $btn.DataContext
+                    if ($rv -is [Workbench.Links.LinkRowView]) {
+                        Flush-WbLinksSearch
+                        $it = Find-WbLinkById ([string]$rv.Id)
+                        if ($it) { Show-WbLinkDialog $it }
+                    }
+                }
+                'Delete' {
+                    $rv = $btn.DataContext
+                    if ($rv -is [Workbench.Links.LinkRowView]) { Delete-WbLinkById ([string]$rv.Id) }
+                }
+            }
+        })
+
+    $ui.ColumnsHost.Add_MouseLeftButtonUp({
+            param($s, $e)
+            if (-not $script:Links) { return }
+            if (Test-WbClickInsideButton $e.OriginalSource $s) { return }
+            $rv = Find-WbLinkRowViewFromSource $e.OriginalSource $s
+            if ($null -ne $rv) {
+                $e.Handled = $true
+                Open-WbLinkById ([string]$rv.Id)
+            }
+        })
 
     $script:Links.LaunchTimer.Interval = [TimeSpan]::FromMilliseconds(50)
     $script:Links.LaunchTimer.Add_Tick({ Receive-WbLinkLaunchResults })
-    $ui.Add.Add_Click({ Show-WbLinkDialog $null })
-    $ui.EmptyAdd.Add_Click({ Show-WbLinkDialog $null })
+    $ui.Add.Add_Click({ Flush-WbLinksSearch; Show-WbLinkDialog $null })
+    $ui.EmptyAdd.Add_Click({ Flush-WbLinksSearch; Show-WbLinkDialog $null })
     $ui.OpenData.Add_Click({ Open-WbLinksDataFolder })
-    $ui.Search.Add_TextChanged({ Update-WbLinksSearchUi; Update-WbLinksView })
-    $ui.SearchClear.Add_Click({ $script:Links.Ui.Search.Text = ''; $script:Links.Ui.Search.Focus() })
-    $ui.ResetSearch.Add_Click({ $script:Links.Ui.Search.Text = ''; $script:Links.Ui.Search.Focus() })
+    $ui.Search.Add_TextChanged({
+            if (-not $script:Links) { return }
+            Update-WbLinksSearchUi
+            if ($script:Links.SuppressSearchDebounce) { return }
+            if ([string]::IsNullOrEmpty($script:Links.Ui.Search.Text) -or -not [bool]$script:Links.SearchDebounceEnabled) {
+                Cancel-WbLinksSearchDebounce
+                Update-WbLinksView
+            } else {
+                $script:Links.SearchDebouncePending = $true
+                $script:Links.SearchDebounceTimer.Stop()
+                $script:Links.SearchDebounceTimer.Start()
+            }
+        })
+    $ui.SearchClear.Add_Click({ Set-WbLinksSearchImmediate ''; [void]$script:Links.Ui.Search.Focus() })
+    $ui.ResetSearch.Add_Click({ Set-WbLinksSearchImmediate ''; [void]$script:Links.Ui.Search.Focus() })
     $ui.NoticeClose.Add_Click({ Hide-WbLinksNotice })
     $Root.Add_SizeChanged({
             if (-not $script:Links) { return }
-            $cols = Get-WbLinksColumnCount
-            if ($cols -ne $script:Links.LastColumnCount -and $script:Links.Items.Count -gt 0) {
+            $availableCols = Get-WbLinksColumnCount
+            if ($availableCols -ne $script:Links.LastAvailableColumns -and $script:Links.Items.Count -gt 0) {
                 Update-WbLinksView
             }
         })
@@ -88,9 +234,7 @@ function script:Get-WbLinksColumnCount {
     $w = 0.0
     if ($script:Links -and $script:Links.Root) { $w = [double]$script:Links.Root.ActualWidth }
     if ($w -le 0 -and $script:Window) { $w = [Math]::Max(600.0, [double]$script:Window.Width - 220.0) }
-    if ($w -ge 1080) { return 3 }
-    if ($w -lt 580) { return 1 }
-    return 2
+    return [Workbench.Links.LinkLayoutPlanner]::CalculateAvailableColumns($w)
 }
 
 function script:Show-WbLinksNotice([string]$Message, [string]$Tone = 'Info') {
@@ -103,7 +247,11 @@ function script:Show-WbLinksNotice([string]$Message, [string]$Tone = 'Info') {
         'Warning' { 'Brush.Orange' }
         default { 'Brush.Accent' }
     }
-    $ui.NoticeDot.Background = Get-Brush $dotKey
+    if ($ui.NoticeDot -is [System.Windows.FrameworkElement]) {
+        $ui.NoticeDot.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $dotKey)
+    } else {
+        $ui.NoticeDot.Background = $dotKey
+    }
     $ui.NoticeBar.Visibility = 'Visible'
 }
 
@@ -121,8 +269,47 @@ function script:Update-WbLinksSearchUi {
     $ui.SearchClear.Visibility = $(if ($hasText) { 'Visible' } else { 'Collapsed' })
 }
 
+function script:Cancel-WbLinksSearchDebounce {
+    if (-not $script:Links) { return }
+    if ($script:Links.SearchDebounceTimer) { $script:Links.SearchDebounceTimer.Stop() }
+    $script:Links.SearchDebouncePending = $false
+}
+
+function script:Flush-WbLinksSearch {
+    if (-not $script:Links) { return }
+    if ($script:Links.SearchDebouncePending -or ($script:Links.SearchDebounceTimer -and $script:Links.SearchDebounceTimer.IsEnabled)) {
+        if ($script:Links.SearchDebounceTimer) { $script:Links.SearchDebounceTimer.Stop() }
+        $script:Links.SearchDebouncePending = $false
+        Update-WbLinksSearchUi
+        Update-WbLinksView
+    }
+}
+
+function script:Set-WbLinksSearchImmediate([string]$Text) {
+    if (-not $script:Links) { return }
+    $prev = [bool]$script:Links.SuppressSearchDebounce
+    $script:Links.SuppressSearchDebounce = $true
+    try {
+        Cancel-WbLinksSearchDebounce
+        $script:Links.Ui.Search.Text = $Text
+        Update-WbLinksSearchUi
+        Update-WbLinksView
+    } finally {
+        $script:Links.SuppressSearchDebounce = $prev
+    }
+}
+
+function script:Clear-WbLinksContextMenuRow {
+    if (-not $script:Links) { return }
+    if ($script:Links.ContextMenuRow -is [Workbench.Links.LinkRowView]) {
+        $script:Links.ContextMenuRow.IsContextMenuActive = $false
+    }
+    $script:Links.ContextMenuRow = $null
+}
+
 function script:Reload-WbLinksFromStore {
     if (-not $script:Links) { return }
+    Cancel-WbLinksSearchDebounce
     $script:Links.Items = $script:Links.Store.Load()
     Update-WbLinksView
 }
@@ -136,6 +323,8 @@ function script:Find-WbLinkById([string]$Id) {
 }
 
 function script:Stop-WbLinksSupport {
+    Cancel-WbLinksSearchDebounce
+    Clear-WbLinksContextMenuRow
     if ($script:Links.LaunchTimer) { $script:Links.LaunchTimer.Stop() }
     if ($script:Links.Launcher) { $script:Links.Launcher.Dispose() }
 }
@@ -223,6 +412,7 @@ function script:Copy-WbLinkById([string]$Id) {
 }
 
 function script:Delete-WbLinkById([string]$Id) {
+    Flush-WbLinksSearch
     $item = Find-WbLinkById $Id
     if ($null -eq $item) { return }
     if ([System.Windows.MessageBox]::Show($script:Window, "确定删除「$($item.Name)」？`r`n$($item.Url)", '个人工作台', 'YesNo', 'Question') -ne 'Yes') { return }
@@ -238,6 +428,8 @@ function script:Delete-WbLinkById([string]$Id) {
 
 function script:Move-WbLinkById([string]$Id, [int]$Delta) {
     if (-not $script:Links) { return }
+    Flush-WbLinksSearch
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:Links.Ui.Search.Text)) { return }
     try {
         if ($script:Links.Store.MoveInGroup($Id, $Delta)) {
             Reload-WbLinksFromStore
@@ -248,6 +440,7 @@ function script:Move-WbLinkById([string]$Id, [int]$Delta) {
 }
 
 function script:Show-WbLinkGroupRenameDialog([string]$GroupName, [System.Windows.Window]$Owner = $script:Window) {
+    Flush-WbLinksSearch
     $d = New-PanelWindow 'LinkRenameDialogPanel' '重命名分组' -Borderless
     $win = $d.Window
     $win.Owner = $Owner
@@ -297,263 +490,22 @@ function script:Test-WbClickInsideButton($OriginalSource, $Boundary) {
     return $false
 }
 
-function script:New-WbLinkGroupCard($Section) {
-    $card = New-Object System.Windows.Controls.Border
-    $card.Background = Get-Brush 'Brush.Surface'
-    $card.BorderBrush = Get-Brush 'Brush.Border'
-    $card.BorderThickness = [System.Windows.Thickness]::new(1)
-    $card.CornerRadius = [System.Windows.CornerRadius]::new(14)
-    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 14)
-    $card.SnapsToDevicePixels = $true
-
-    $outer = New-Object System.Windows.Controls.StackPanel
-
-    # 分组标题栏
-    $header = New-Object System.Windows.Controls.Border
-    $header.Background = Get-Brush 'Brush.SurfaceAlt'
-    $header.BorderBrush = Get-Brush 'Brush.Line'
-    $header.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $header.CornerRadius = [System.Windows.CornerRadius]::new(13, 13, 0, 0)
-    $header.Padding = [System.Windows.Thickness]::new(14, 6, 8, 6)
-
-    $hdGrid = New-Object System.Windows.Controls.Grid
-    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-    $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
-    $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = [System.Windows.GridLength]::Auto
-    [void]$hdGrid.ColumnDefinitions.Add($c0); [void]$hdGrid.ColumnDefinitions.Add($c1)
-    [void]$hdGrid.ColumnDefinitions.Add($c2); [void]$hdGrid.ColumnDefinitions.Add($c3)
-
-    $dot = New-Object System.Windows.Controls.Border
-    $dot.Width = 6; $dot.Height = 6; $dot.CornerRadius = [System.Windows.CornerRadius]::new(3)
-    $dot.Background = Get-Brush 'Brush.Accent'; $dot.Opacity = 0.8
-    $dot.VerticalAlignment = 'Center'; $dot.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
-    [System.Windows.Controls.Grid]::SetColumn($dot, 0)
-
-    $hdTitle = New-Object System.Windows.Controls.TextBlock
-    $hdTitle.Text = [string]$Section.GroupName
-    $hdTitle.FontSize = 12.5
-    $hdTitle.FontWeight = [System.Windows.FontWeights]::SemiBold
-    $hdTitle.Foreground = Get-Brush 'Brush.Text'
-    $hdTitle.VerticalAlignment = 'Center'
-    $hdTitle.TextTrimming = 'CharacterEllipsis'
-    [System.Windows.Controls.Grid]::SetColumn($hdTitle, 1)
-
-    $cntPill = New-Object System.Windows.Controls.Border
-    $cntPill.Background = Get-Brush 'Brush.Surface'
-    $cntPill.BorderBrush = Get-Brush 'Brush.Line'
-    $cntPill.BorderThickness = [System.Windows.Thickness]::new(1)
-    $cntPill.CornerRadius = [System.Windows.CornerRadius]::new(9)
-    $cntPill.Padding = [System.Windows.Thickness]::new(8, 1.5, 8, 1.5)
-    $cntPill.VerticalAlignment = 'Center'
-    $cntText = New-Object System.Windows.Controls.TextBlock
-    $cntText.Text = "$($Section.Count) 项"
-    $cntText.FontSize = 10.5
-    $cntText.Foreground = Get-Brush 'Brush.TextMuted'
-    $cntPill.Child = $cntText
-    [System.Windows.Controls.Grid]::SetColumn($cntPill, 2)
-
-    [void]$hdGrid.Children.Add($dot); [void]$hdGrid.Children.Add($hdTitle); [void]$hdGrid.Children.Add($cntPill)
-    if ($Section.GroupName -ne [Workbench.Links.LinkItem]::DefaultGroup) {
-        $rename = New-Object System.Windows.Controls.Button
-        $rename.Content = '改名'
-        $rename.Style = $script:Links.Root.FindResource('Button.Ghost')
-        $rename.MinWidth = 0
-        $rename.Height = 24
-        $rename.Padding = [System.Windows.Thickness]::new(7, 0, 7, 0)
-        $rename.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0)
-        $rename.ToolTip = '重命名分组'
-        $rename.Tag = [string]$Section.GroupName
-        [System.Windows.Automation.AutomationProperties]::SetName($rename, "重命名分组：$($rename.Tag)")
-        [System.Windows.Controls.Grid]::SetColumn($rename, 3)
-        $rename.Add_Click({ param($s, $e) [void](Show-WbLinkGroupRenameDialog $s.Tag) })
-        [void]$hdGrid.Children.Add($rename)
-    }
-    $header.Child = $hdGrid
-    [void]$outer.Children.Add($header)
-
-    # 条目列表（圆角行 + 奇偶微差底色 + 细线描边，清楚区分每一行又不花哨）
-    $rowsHost = New-Object System.Windows.Controls.StackPanel
-    $rowsHost.Margin = [System.Windows.Thickness]::new(7, 6, 7, 7)
-
-    $items = @($Section.Items)
-    for ($i = 0; $i -lt $items.Count; $i++) {
-        $item = $items[$i]
-        $baseBgKey = $(if ($i % 2 -eq 0) { 'Brush.Surface' } else { 'Brush.SurfaceAlt' })
-
-        $row = New-Object System.Windows.Controls.Border
-        $row.Background = Get-Brush $baseBgKey
-        $row.BorderBrush = Get-Brush 'Brush.Line'
-        $row.BorderThickness = [System.Windows.Thickness]::new(1)
-        $row.CornerRadius = [System.Windows.CornerRadius]::new(10)
-        $row.Margin = [System.Windows.Thickness]::new(0, 2.5, 0, 2.5)
-        $row.Padding = [System.Windows.Thickness]::new(10, 7, 10, 7)
-        $row.MinHeight = 42
-        $row.Cursor = [System.Windows.Input.Cursors]::Hand
-        $row.SnapsToDevicePixels = $true
-        $tip = "$($item.Name)`r`n$($item.Url)"
-        if ($item.Note) { $tip += "`r`n$($item.Note)" }
-        $row.ToolTip = $tip
-        [System.Windows.Automation.AutomationProperties]::SetName($row, [string]$item.Name)
-
-        $rg = New-Object System.Windows.Controls.Grid
-        $rc0 = New-Object System.Windows.Controls.ColumnDefinition; $rc0.Width = [System.Windows.GridLength]::Auto
-        $rc1 = New-Object System.Windows.Controls.ColumnDefinition; $rc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        $rc2 = New-Object System.Windows.Controls.ColumnDefinition; $rc2.Width = [System.Windows.GridLength]::Auto
-        [void]$rg.ColumnDefinitions.Add($rc0); [void]$rg.ColumnDefinitions.Add($rc1); [void]$rg.ColumnDefinitions.Add($rc2)
-
-        # 首字圆角徽章
-        $badge = New-Object System.Windows.Controls.Border
-        $badge.Width = 28; $badge.Height = 28
-        $badge.CornerRadius = [System.Windows.CornerRadius]::new(9)
-        $badge.Background = Get-Brush 'Brush.TagBg'
-        $badge.BorderBrush = Get-Brush 'Brush.Line'
-        $badge.BorderThickness = [System.Windows.Thickness]::new(1)
-        $badge.VerticalAlignment = 'Center'
-        $badgeText = New-Object System.Windows.Controls.TextBlock
-        $badgeText.Text = [string]$item.Monogram
-        $badgeText.FontSize = 11.5
-        $badgeText.FontWeight = [System.Windows.FontWeights]::SemiBold
-        $badgeText.Foreground = Get-Brush 'Brush.TagFg'
-        $badgeText.HorizontalAlignment = 'Center'
-        $badgeText.VerticalAlignment = 'Center'
-        $badge.Child = $badgeText
-        [System.Windows.Controls.Grid]::SetColumn($badge, 0)
-
-        # 名称 + 备注
-        $meta = New-Object System.Windows.Controls.StackPanel
-        $meta.Margin = [System.Windows.Thickness]::new(10, 0, 8, 0)
-        $meta.VerticalAlignment = 'Center'
-        $nameText = New-Object System.Windows.Controls.TextBlock
-        $nameText.Text = [string]$item.Name
-        $nameText.FontSize = 13
-        $nameText.FontWeight = [System.Windows.FontWeights]::Medium
-        $nameText.Foreground = Get-Brush 'Brush.Text'
-        $nameText.TextTrimming = 'CharacterEllipsis'
-        [void]$meta.Children.Add($nameText)
-        if (-not [string]::IsNullOrWhiteSpace($item.Note)) {
-            $noteText = New-Object System.Windows.Controls.TextBlock
-            $noteText.Text = [string]$item.Note
-            $noteText.FontSize = 11
-            $noteText.Foreground = Get-Brush 'Brush.TextMuted'
-            $noteText.TextTrimming = 'CharacterEllipsis'
-            $noteText.Margin = [System.Windows.Thickness]::new(0, 1, 0, 0)
-            [void]$meta.Children.Add($noteText)
+function script:Find-WbLinkRowViewFromSource($OriginalSource, $Boundary) {
+    $cur = $OriginalSource
+    while ($null -ne $cur -and -not [object]::ReferenceEquals($cur, $Boundary)) {
+        if ($cur -is [System.Windows.FrameworkElement] -and $cur.DataContext -is [Workbench.Links.LinkRowView]) {
+            return [Workbench.Links.LinkRowView]$cur.DataContext
         }
-        [System.Windows.Controls.Grid]::SetColumn($meta, 1)
-
-        # 右侧：常态显示域名胶囊，悬停切换为操作按钮组
-        $rightSlot = New-Object System.Windows.Controls.Grid
-        $rightSlot.VerticalAlignment = 'Center'
-        [System.Windows.Controls.Grid]::SetColumn($rightSlot, 2)
-
-        $hostPill = New-Object System.Windows.Controls.Border
-        $hostPill.Background = Get-Brush 'Brush.Canvas'
-        $hostPill.BorderBrush = Get-Brush 'Brush.Line'
-        $hostPill.BorderThickness = [System.Windows.Thickness]::new(1)
-        $hostPill.CornerRadius = [System.Windows.CornerRadius]::new(8)
-        $hostPill.Padding = [System.Windows.Thickness]::new(8, 2.5, 8, 2.5)
-        $hostPill.VerticalAlignment = 'Center'
-        $hostText = New-Object System.Windows.Controls.TextBlock
-        $hostText.Text = [string]$item.DisplayHost
-        $hostText.FontFamily = $script:Links.Root.FindResource('Font.Mono')
-        $hostText.FontSize = 10.5
-        $hostText.Foreground = Get-Brush 'Brush.TextMuted'
-        $hostText.MaxWidth = 175
-        $hostText.TextTrimming = 'CharacterEllipsis'
-        $hostPill.Child = $hostText
-
-        $opsPanel = New-Object System.Windows.Controls.StackPanel
-        $opsPanel.Orientation = 'Horizontal'
-        $opsPanel.Visibility = 'Collapsed'
-
-        $btnCopy = New-Object System.Windows.Controls.Button
-        $btnCopy.Content = '复制'
-        $btnCopy.Style = $script:Links.RowActionStyle
-        $btnCopy.Margin = [System.Windows.Thickness]::new(0, 0, 4, 0)
-        $btnCopy.Tag = $item.Id
-        $btnCopy.Add_Click({ param($s, $e) $e.Handled = $true; Copy-WbLinkById ([string]$s.Tag) })
-
-        $btnEdit = New-Object System.Windows.Controls.Button
-        $btnEdit.Content = '编辑'
-        $btnEdit.Style = $script:Links.RowActionStyle
-        $btnEdit.Margin = [System.Windows.Thickness]::new(0, 0, 4, 0)
-        $btnEdit.Tag = $item.Id
-        $btnEdit.Add_Click({ param($s, $e) $e.Handled = $true; $it = Find-WbLinkById ([string]$s.Tag); if ($it) { Show-WbLinkDialog $it } })
-
-        $btnDel = New-Object System.Windows.Controls.Button
-        $btnDel.Content = '删除'
-        $btnDel.Style = $script:Links.RowActionStyle
-        $btnDel.Tag = $item.Id
-        $btnDel.Add_Click({ param($s, $e) $e.Handled = $true; Delete-WbLinkById ([string]$s.Tag) })
-
-        [void]$opsPanel.Children.Add($btnCopy)
-        [void]$opsPanel.Children.Add($btnEdit)
-        [void]$opsPanel.Children.Add($btnDel)
-        [void]$rightSlot.Children.Add($hostPill)
-        [void]$rightSlot.Children.Add($opsPanel)
-
-        [void]$rg.Children.Add($badge); [void]$rg.Children.Add($meta); [void]$rg.Children.Add($rightSlot)
-        $row.Child = $rg
-
-        $row.Tag = @{ Id = $item.Id; BaseBgKey = $baseBgKey; HostPill = $hostPill; OpsPanel = $opsPanel }
-        $row.Add_MouseEnter({
-                param($s, $e)
-                $s.Background = Get-Brush 'Brush.AccentSoft'
-                $s.BorderBrush = Get-Brush 'Brush.Accent'
-                if ($s.Tag.HostPill) { $s.Tag.HostPill.Visibility = 'Collapsed' }
-                if ($s.Tag.OpsPanel) { $s.Tag.OpsPanel.Visibility = 'Visible' }
-            })
-        $row.Add_MouseLeave({
-                param($s, $e)
-                $s.Background = Get-Brush $s.Tag.BaseBgKey
-                $s.BorderBrush = Get-Brush 'Brush.Line'
-                if ($s.Tag.HostPill) { $s.Tag.HostPill.Visibility = 'Visible' }
-                if ($s.Tag.OpsPanel) { $s.Tag.OpsPanel.Visibility = 'Collapsed' }
-            })
-        $row.Add_MouseLeftButtonUp({
-                param($s, $e)
-                if (Test-WbClickInsideButton $e.OriginalSource $s) { return }
-                $e.Handled = $true
-                Open-WbLinkById ([string]$s.Tag.Id)
-            })
-
-        # 右键菜单支持打开、复制、编辑、同组上下移、删除
-        $cm = New-Object System.Windows.Controls.ContextMenu
-        foreach ($act in @(
-                @{ Header = '在默认浏览器中打开'; Kind = 'Open'; Enabled = $true },
-                @{ Header = '复制网址'; Kind = 'Copy'; Enabled = $true },
-                @{ Header = '编辑…'; Kind = 'Edit'; Enabled = $true },
-                @{ Header = '同组上移'; Kind = 'Up'; Enabled = ($i -gt 0) },
-                @{ Header = '同组下移'; Kind = 'Down'; Enabled = ($i -lt ($items.Count - 1)) },
-                @{ Header = '删除'; Kind = 'Delete'; Enabled = $true }
-            )) {
-            $mi = New-Object System.Windows.Controls.MenuItem
-            $mi.Header = $act.Header
-            $mi.IsEnabled = [bool]$act.Enabled
-            $mi.Tag = @{ Id = $item.Id; Kind = $act.Kind }
-            $mi.Add_Click({
-                    param($s, $e)
-                    $id = [string]$s.Tag.Id
-                    switch ([string]$s.Tag.Kind) {
-                        'Open' { Open-WbLinkById $id }
-                        'Copy' { Copy-WbLinkById $id }
-                        'Edit' { $it = Find-WbLinkById $id; if ($it) { Show-WbLinkDialog $it } }
-                        'Up' { Move-WbLinkById $id -1 }
-                        'Down' { Move-WbLinkById $id 1 }
-                        'Delete' { Delete-WbLinkById $id }
-                    }
-                })
-            [void]$cm.Items.Add($mi)
+        if ($cur -is [System.Windows.FrameworkContentElement] -and $cur.DataContext -is [Workbench.Links.LinkRowView]) {
+            return [Workbench.Links.LinkRowView]$cur.DataContext
         }
-        $row.ContextMenu = $cm
-
-        [void]$rowsHost.Children.Add($row)
+        if ($cur -is [System.Windows.Media.Visual] -or $cur -is [System.Windows.Media.Media3D.Visual3D]) {
+            $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
+        } else {
+            $cur = [System.Windows.LogicalTreeHelper]::GetParent($cur)
+        }
     }
-
-    [void]$outer.Children.Add($rowsHost)
-    $card.Child = $outer
-    return $card
+    return $null
 }
 
 function script:Update-WbLinksView {
@@ -561,73 +513,60 @@ function script:Update-WbLinksView {
     $ui = $script:Links.Ui
     $items = $script:Links.Items
     $query = [string]$ui.Search.Text
-    $sections = @($script:Links.Store.BuildGroups($items, $query))
-    $shownCount = 0
-    foreach ($sec in $sections) { $shownCount += [int]$sec.Count }
+    $isFiltered = -not [string]::IsNullOrWhiteSpace($query)
+    $availableCols = Get-WbLinksColumnCount
+    $script:Links.LastAvailableColumns = $availableCols
 
+    $sections = $script:Links.Store.BuildGroups($items, $query)
+    $layout = [Workbench.Links.LinkLayoutPlanner]::Build($sections, $availableCols, $isFiltered)
+
+    # 先更新总数文案、空态/无匹配卡片可见性与 LastAvailableColumns，再按 Signature 短路。
     if ($items.Count -eq 0) {
         $ui.CountText.Text = '0 项'
         $ui.EmptyCard.Visibility = 'Visible'
         $ui.NoMatchCard.Visibility = 'Collapsed'
         $ui.ColumnsHost.Visibility = 'Collapsed'
-        $ui.ColumnsHost.Children.Clear()
-        $ui.ColumnsHost.ColumnDefinitions.Clear()
+        Clear-WbLinksContextMenuRow
+        $script:Links.LastLayoutSignature = $layout.Signature
+        $script:Links.LastLayout = $layout
+        $script:Links.LastColumnCount = 0
+        $ui.ColumnsHost.ItemsSource = $null
+        $ui.ColumnsHost.DataContext = $null
         return
     }
 
     $ui.EmptyCard.Visibility = 'Collapsed'
-    if ([string]::IsNullOrWhiteSpace($query)) {
-        $ui.CountText.Text = "$($items.Count) 项"
+    if ($isFiltered) {
+        $ui.CountText.Text = "$($layout.ShownCount) / $($items.Count) 项"
     } else {
-        $ui.CountText.Text = "$shownCount / $($items.Count) 项"
+        $ui.CountText.Text = "$($items.Count) 项"
     }
 
-    if ($sections.Count -eq 0) {
+    if ($layout.ShownCount -eq 0) {
         $ui.NoMatchCard.Visibility = 'Visible'
         $ui.ColumnsHost.Visibility = 'Collapsed'
-        $ui.ColumnsHost.Children.Clear()
-        $ui.ColumnsHost.ColumnDefinitions.Clear()
+        Clear-WbLinksContextMenuRow
+        $script:Links.LastLayoutSignature = $layout.Signature
+        $script:Links.LastLayout = $layout
+        $script:Links.LastColumnCount = 0
+        $ui.ColumnsHost.ItemsSource = $null
+        $ui.ColumnsHost.DataContext = $null
         return
     }
 
     $ui.NoMatchCard.Visibility = 'Collapsed'
     $ui.ColumnsHost.Visibility = 'Visible'
 
-    $colCount = [Math]::Min((Get-WbLinksColumnCount), $sections.Count)
-    $script:Links.LastColumnCount = $colCount
-    $ui.ColumnsHost.Children.Clear()
-    $ui.ColumnsHost.ColumnDefinitions.Clear()
-
-    $colPanels = @()
-    $colWeights = @()
-    for ($c = 0; $c -lt $colCount; $c++) {
-        $cd = New-Object System.Windows.Controls.ColumnDefinition
-        $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        [void]$ui.ColumnsHost.ColumnDefinitions.Add($cd)
-
-        $sp = New-Object System.Windows.Controls.StackPanel
-        if ($c -lt ($colCount - 1)) { $sp.Margin = [System.Windows.Thickness]::new(0, 0, 14, 0) }
-        [System.Windows.Controls.Grid]::SetColumn($sp, $c)
-        [void]$ui.ColumnsHost.Children.Add($sp)
-        $colPanels += $sp
-        $colWeights += 0
+    if ($layout.Signature -ceq $script:Links.LastLayoutSignature -and $null -ne $ui.ColumnsHost.ItemsSource) {
+        return
     }
 
-    # 将分组卡片按当前列高估算分配到最矮的一列，避免单列拉长留白。
-    foreach ($sec in $sections) {
-        $bestCol = 0
-        for ($c = 1; $c -lt $colCount; $c++) {
-            if ($colWeights[$c] -lt $colWeights[$bestCol]) { $bestCol = $c }
-        }
-        [void]$colPanels[$bestCol].Children.Add((New-WbLinkGroupCard $sec))
-        $colWeights[$bestCol] += (2 + [int]$sec.Count)
-    }
-}
-
-function script:Update-WbLinksTheme {
-    if ($script:PagesLoaded['Links'] -and $script:Links) {
-        Update-WbLinksView
-    }
+    Clear-WbLinksContextMenuRow
+    $script:Links.LastLayoutSignature = $layout.Signature
+    $script:Links.LastLayout = $layout
+    $script:Links.LastColumnCount = $layout.ActualColumns
+    $ui.ColumnsHost.DataContext = $layout
+    $ui.ColumnsHost.ItemsSource = $layout.Columns
 }
 
 function script:Get-WbLinkGroupMatches([string[]]$Names, [string]$Query) {

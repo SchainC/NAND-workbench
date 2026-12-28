@@ -243,6 +243,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
 
         $t0 = $sw.Elapsed.TotalMilliseconds
         Initialize-WbLinksSupport -Root $pageRoot
+        $script:Links.SearchDebounceEnabled = $false
         $script:PagesLoaded['Links'] = $true
         $tInitLinksSupport = $sw.Elapsed.TotalMilliseconds - $t0
 
@@ -302,42 +303,43 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         $script:Links.Ui.Search.Text = ''
         $null = Invoke-WaitRenderFrame 2000
 
-        # 7. 悬停移入 / 移出（预热 5 次 + HotN 次，循环覆盖各行）
-        $rows = New-Object 'System.Collections.Generic.List[object]'
-        foreach ($col in $script:Links.Ui.ColumnsHost.Children) {
-            foreach ($card in $col.Children) {
-                if ($card.Child -and $card.Child.Children.Count -ge 2) {
-                    $rowsHost = $card.Child.Children[1]
-                    foreach ($r in $rowsHost.Children) {
-                        if ($r.Tag -and $r.Tag.OpsPanel) { $rows.Add($r) }
-                    }
+        # 7. 悬停移入 / 移出（预热 5 次 + HotN 次，通过 DataTemplate 的 LinkRowView.IsContextMenuActive 触发真实样式与操作区切换）
+        function Get-LinkRowViewsFromVisual($RootEl) {
+            $found = New-Object 'System.Collections.Generic.List[Workbench.Links.LinkRowView]'
+            $q = New-Object System.Collections.Generic.Queue[object]
+            $q.Enqueue($RootEl)
+            while ($q.Count -gt 0) {
+                $cur = $q.Dequeue()
+                if ($cur -isnot [System.Windows.Media.Visual] -and $cur -isnot [System.Windows.Media.Media3D.Visual3D]) { continue }
+                if ($cur -is [System.Windows.Controls.Border] -and $cur.Name -eq 'LinkRowCard' -and $cur.DataContext -is [Workbench.Links.LinkRowView]) {
+                    $found.Add([Workbench.Links.LinkRowView]$cur.DataContext)
                 }
+                $cnt = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($cur)
+                for ($ci = 0; $ci -lt $cnt; $ci++) { $q.Enqueue([System.Windows.Media.VisualTreeHelper]::GetChild($cur, $ci)) }
             }
+            return ,$found
         }
-        if ($rows.Count -eq 0) { throw '未找到书签行元素，无法执行悬停测量。' }
+        $rows = Get-LinkRowViewsFromVisual $script:Links.Ui.ColumnsHost
+        if ($rows.Count -eq 0) { throw '未找到书签行 LinkRowCard 元素，无法执行悬停测量。' }
 
         for ($w = 0; $w -lt 5; $w++) {
-            $r = $rows[$w % $rows.Count]
-            $r.Background = Get-Brush 'Brush.AccentSoft'; $r.BorderBrush = Get-Brush 'Brush.Accent'
-            $r.Tag.HostPill.Visibility = 'Collapsed'; $r.Tag.OpsPanel.Visibility = 'Visible'
+            $rv = $rows[$w % $rows.Count]
+            $rv.IsContextMenuActive = $true
             $null = Invoke-WaitRenderFrame 2000
-            $r.Background = Get-Brush $r.Tag.BaseBgKey; $r.BorderBrush = Get-Brush 'Brush.Line'
-            $r.Tag.HostPill.Visibility = 'Visible'; $r.Tag.OpsPanel.Visibility = 'Collapsed'
+            $rv.IsContextMenuActive = $false
             $null = Invoke-WaitRenderFrame 2000
         }
         $hoverEnterSamples = New-Object 'System.Collections.Generic.List[double]'
         $hoverLeaveSamples = New-Object 'System.Collections.Generic.List[double]'
         for ($i = 0; $i -lt $HotN; $i++) {
-            $r = $rows[$i % $rows.Count]
+            $rv = $rows[$i % $rows.Count]
             $t0 = $sw.Elapsed.TotalMilliseconds
-            $r.Background = Get-Brush 'Brush.AccentSoft'; $r.BorderBrush = Get-Brush 'Brush.Accent'
-            $r.Tag.HostPill.Visibility = 'Collapsed'; $r.Tag.OpsPanel.Visibility = 'Visible'
+            $rv.IsContextMenuActive = $true
             $null = Invoke-WaitRenderFrame 2000
             $hoverEnterSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
 
             $t0 = $sw.Elapsed.TotalMilliseconds
-            $r.Background = Get-Brush $r.Tag.BaseBgKey; $r.BorderBrush = Get-Brush 'Brush.Line'
-            $r.Tag.HostPill.Visibility = 'Visible'; $r.Tag.OpsPanel.Visibility = 'Collapsed'
+            $rv.IsContextMenuActive = $false
             $null = Invoke-WaitRenderFrame 2000
             $hoverLeaveSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
         }
@@ -345,11 +347,11 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         # 8. 检测 SizeChanged 在少数组（2 组）微调窗口宽度时是否误触发整页重建
         $script:Links.Ui.Search.Text = '核心系统'
         $null = Invoke-WaitRenderFrame 2000
-        $firstColBefore = if ($script:Links.Ui.ColumnsHost.Children.Count -gt 0) { $script:Links.Ui.ColumnsHost.Children[0] } else { $null }
+        $srcBefore = $script:Links.Ui.ColumnsHost.ItemsSource
         $win.Width = 1324
         $null = Invoke-WaitRenderFrame 2000
-        $firstColAfter = if ($script:Links.Ui.ColumnsHost.Children.Count -gt 0) { $script:Links.Ui.ColumnsHost.Children[0] } else { $null }
-        $sizeChangedSpuriousRebuild = ($null -ne $firstColBefore -and -not [object]::ReferenceEquals($firstColBefore, $firstColAfter))
+        $srcAfter = $script:Links.Ui.ColumnsHost.ItemsSource
+        $sizeChangedSpuriousRebuild = ($null -ne $srcBefore -and -not [object]::ReferenceEquals($srcBefore, $srcAfter))
         $win.Width = 1320
         $script:Links.Ui.Search.Text = ''
         $null = Invoke-WaitRenderFrame 2000

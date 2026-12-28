@@ -95,6 +95,164 @@
           </Setter.Value>
         </Setter>
       </Style>
+      <Style x:Key="Links.ColumnItems" TargetType="{x:Type ItemsControl}">
+        <Setter Property="VerticalAlignment" Value="Top"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Margin" Value="0,0,14,0"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding IsLastColumn}" Value="True">
+            <Setter Property="Margin" Value="0"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Links.GroupRenameButton" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Ghost}">
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Padding" Value="7,0"/>
+        <Setter Property="Margin" Value="4,0,0,0"/>
+        <Setter Property="Visibility" Value="Collapsed"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding CanRename}" Value="True">
+            <Setter Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Links.RowBorder" TargetType="{x:Type Border}">
+        <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="10"/>
+        <Setter Property="Margin" Value="0,2.5"/>
+        <Setter Property="Padding" Value="10,7"/>
+        <Setter Property="MinHeight" Value="42"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding IsAlternateRow}" Value="True">
+            <Setter Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+          </DataTrigger>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+          </Trigger>
+          <DataTrigger Binding="{Binding IsContextMenuActive}" Value="True">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Links.RowNoteText" TargetType="{x:Type TextBlock}">
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="Margin" Value="0,1,0,0"/>
+        <Setter Property="Visibility" Value="Collapsed"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding HasNote}" Value="True">
+            <Setter Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <Style x:Key="Links.RowHostPill" TargetType="{x:Type Border}">
+        <Setter Property="Background" Value="{DynamicResource Brush.Canvas}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Padding" Value="8,2.5"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Visibility" Value="Visible"/>
+      </Style>
+      <Style x:Key="Links.RowOpsPanel" TargetType="{x:Type StackPanel}">
+        <Setter Property="Orientation" Value="Horizontal"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Visibility" Value="Collapsed"/>
+      </Style>
+      <DataTemplate x:Key="Links.RowTemplate">
+        <Border x:Name="LinkRowCard" Style="{StaticResource Links.RowBorder}"
+                ToolTip="{Binding ToolTipText}" AutomationProperties.Name="{Binding Name}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Width="28" Height="28" CornerRadius="9"
+                    Background="{DynamicResource Brush.TagBg}" BorderBrush="{DynamicResource Brush.Line}"
+                    BorderThickness="1" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Monogram}" FontSize="11.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource Brush.TagFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                         Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding Note}" Style="{StaticResource Links.RowNoteText}"/>
+            </StackPanel>
+            <Grid Grid.Column="2" VerticalAlignment="Center">
+              <Border x:Name="HostPill" Style="{StaticResource Links.RowHostPill}">
+                <TextBlock Text="{Binding DisplayHost}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5"
+                           Foreground="{DynamicResource Brush.TextMuted}" MaxWidth="175" TextTrimming="CharacterEllipsis"/>
+              </Border>
+              <StackPanel x:Name="OpsPanel" Style="{StaticResource Links.RowOpsPanel}">
+                <Button Content="复制" Style="{StaticResource Links.RowActionButton}" Margin="0,0,4,0" Tag="Copy" ToolTip="复制网址"/>
+                <Button Content="编辑" Style="{StaticResource Links.RowActionButton}" Margin="0,0,4,0" Tag="Edit" ToolTip="编辑网址"/>
+                <Button Content="删除" Style="{StaticResource Links.RowActionButton}" Tag="Delete" ToolTip="删除网址"/>
+              </StackPanel>
+            </Grid>
+          </Grid>
+        </Border>
+        <DataTemplate.Triggers>
+          <Trigger SourceName="LinkRowCard" Property="IsMouseOver" Value="True">
+            <Setter TargetName="HostPill" Property="Visibility" Value="Collapsed"/>
+            <Setter TargetName="OpsPanel" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger SourceName="LinkRowCard" Property="IsKeyboardFocusWithin" Value="True">
+            <Setter TargetName="HostPill" Property="Visibility" Value="Collapsed"/>
+            <Setter TargetName="OpsPanel" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <DataTrigger Binding="{Binding IsContextMenuActive}" Value="True">
+            <Setter TargetName="HostPill" Property="Visibility" Value="Collapsed"/>
+            <Setter TargetName="OpsPanel" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+        </DataTemplate.Triggers>
+      </DataTemplate>
+      <DataTemplate x:Key="Links.GroupCardTemplate">
+        <Border Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1" CornerRadius="14" Margin="0,0,0,14" SnapsToDevicePixels="True">
+          <StackPanel>
+            <Border Background="{DynamicResource Brush.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Line}"
+                    BorderThickness="0,0,0,1" CornerRadius="13,13,0,0" Padding="14,6,8,6">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Width="6" Height="6" CornerRadius="3"
+                        Background="{DynamicResource Brush.Accent}" Opacity="0.8" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Grid.Column="1" Text="{Binding GroupName}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <Border Grid.Column="2" Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Line}"
+                        BorderThickness="1" CornerRadius="9" Padding="8,1.5" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding CountText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
+                </Border>
+                <Button Grid.Column="3" Content="改名" Style="{StaticResource Links.GroupRenameButton}"
+                        ToolTip="重命名分组" Tag="RenameGroup" AutomationProperties.Name="{Binding RenameAutomationName}"/>
+              </Grid>
+            </Border>
+            <ItemsControl ItemsSource="{Binding Rows}" Margin="7,6,7,7" Focusable="False"
+                          ItemTemplate="{StaticResource Links.RowTemplate}"/>
+          </StackPanel>
+        </Border>
+      </DataTemplate>
+      <DataTemplate x:Key="Links.ColumnTemplate">
+        <ItemsControl ItemsSource="{Binding Cards}" Style="{StaticResource Links.ColumnItems}"
+                      ItemTemplate="{StaticResource Links.GroupCardTemplate}"/>
+      </DataTemplate>
     </ResourceDictionary>
   </Grid.Resources>
 
@@ -223,8 +381,15 @@
         </StackPanel>
       </Border>
 
-      <!-- Homepage 多列分组卡片宿主 -->
-      <Grid x:Name="LinksColumnsHost" Visibility="Collapsed" VerticalAlignment="Top" Margin="0,2,2,8"/>
+      <!-- Homepage 多列分组卡片宿主（DataTemplate + UniformGrid，按 ActualColumns 自动排列） -->
+      <ItemsControl x:Name="LinksColumnsHost" Visibility="Collapsed" VerticalAlignment="Top" Margin="0,2,2,8"
+                    Focusable="False" ItemTemplate="{StaticResource Links.ColumnTemplate}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <UniformGrid Rows="1" Columns="{Binding DataContext.ActualColumns, RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"/>
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+      </ItemsControl>
     </Grid>
   </ScrollViewer>
 </Grid>
