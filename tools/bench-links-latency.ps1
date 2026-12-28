@@ -346,6 +346,8 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         if ($rows.Count -eq 0) { throw '未找到书签行 LinkRowCard 元素，无法执行悬停测量。' }
 
         for ($w = 0; $w -lt 6; $w++) {
+            $rv = $rows[$w % $rows.Count]
+            $rv.IsContextMenuActive = $true
             $null = Invoke-WaitRenderFrame 2000
             $rv.IsContextMenuActive = $false
             $null = Invoke-WaitRenderFrame 2000
