@@ -233,6 +233,7 @@ try {
     }
     function Get-WeekdayCn($Date) { '周六' }
     function Set-DynamicForeground($Control, [string]$Key) { }
+    function Set-DynamicBackground($Element, [string]$Key) { if ($null -ne $Element) { $Element.Background = $Key } }
     function Get-Brush([string]$Key) { return $Key }
     function Get-ComboSelectedTag($Combo, [string]$Default = '') { return $Default }
     function Set-GridItems($Grid, $Rows) {

@@ -449,6 +449,15 @@ function Set-DynamicForeground($Element, [string]$Key) {
     if ($null -eq $prop) { return }
     $Element.SetResourceReference($prop, $Key)
 }
+function Set-DynamicBackground($Element, [string]$Key) {
+    if ($null -eq $Element -or -not $Key) { return }
+    $prop = $null
+    if ($Element -is [System.Windows.Controls.Border]) { $prop = [System.Windows.Controls.Border]::BackgroundProperty }
+    elseif ($Element -is [System.Windows.Controls.Panel]) { $prop = [System.Windows.Controls.Panel]::BackgroundProperty }
+    elseif ($Element -is [System.Windows.Controls.Control]) { $prop = [System.Windows.Controls.Control]::BackgroundProperty }
+    if ($null -eq $prop) { return }
+    $Element.SetResourceReference($prop, $Key)
+}
 function Set-NandDetailState([string]$State = 'Normal') {
     switch ($State) {
         'Loading' { $key = 'Brush.TextMuted' }
@@ -596,11 +605,6 @@ function Set-ThemeAndRefresh([string]$Name) {
     if ($Name -notin @('Light', 'Dark')) { return }
     Apply-Theme $Name
     Save-ThemePreference
-    Update-Overview
-    if ($script:PagesLoaded['Todo']) { Update-Todo }
-    if ($script:PagesLoaded['Settings']) { Update-Settings }
-    if ($script:PagesLoaded['Nand'] -and $script:Nand.Timing) { Update-NandView }
-    if ($script:PagesLoaded['Bake']) { Update-Bake }
     if ($script:PagesLoaded['Links']) { Update-WbLinksTheme }
 }
 
@@ -748,7 +752,7 @@ function Update-NavBadge($Views = $null) {
     if ($count -gt 0) {
         $script:Ui.NavTodoBadge.Visibility = 'Visible'
         $script:Ui.NavTodoBadgeText.Text = [string]$count
-        $script:Ui.NavTodoBadge.Background = $(if ($v.Counts.Overdue -gt 0) { Get-Brush 'Brush.Red' } else { Get-Brush 'Brush.Accent' })
+        Set-DynamicBackground $script:Ui.NavTodoBadge $(if ($v.Counts.Overdue -gt 0) { 'Brush.Red' } else { 'Brush.Accent' })
     } else { $script:Ui.NavTodoBadge.Visibility = 'Collapsed' }
     $script:UiDirty.NavBadge = $false
 }
@@ -762,14 +766,14 @@ function Get-ComboSelectedTag($Combo, [string]$Default = '') {
 }
 function Get-TaskStatusVisual($Task, [datetimeoffset]$Now) {
     if ($Task.kind -eq 'NandEta' -and -not $Task.done -and -not $Task.archived -and (Get-DueSortKey $Task) -le $Now) {
-        return @{ Text = '逾期'; Bg = (Get-Brush 'Brush.RedSoft'); Fg = (Get-Brush 'Brush.Red') }
+        return @{ Code = 'Overdue'; Text = '逾期' }
     }
     $s = [string]$Task.status
     if (-not $s) { $s = $(if ($Task.done) { 'Done' } else { 'NotStarted' }) }
     switch ($s) {
-        'InProgress' { return @{ Text = '进行中'; Bg = (Get-Brush 'Brush.AccentSoft'); Fg = (Get-Brush 'Brush.Accent') } }
-        'Done' { return @{ Text = '已完成'; Bg = (Get-Brush 'Brush.GreenSoft'); Fg = (Get-Brush 'Brush.Green') } }
-        default { return @{ Text = '未开始'; Bg = (Get-Brush 'Brush.SurfaceSubtle'); Fg = (Get-Brush 'Brush.TextMuted') } }
+        'InProgress' { return @{ Code = 'InProgress'; Text = '进行中' } }
+        'Done' { return @{ Code = 'Done'; Text = '已完成' } }
+        default { return @{ Code = 'NotStarted'; Text = '未开始' } }
     }
 }
 function Get-TaskStarVisual($Task) {
@@ -777,9 +781,8 @@ function Get-TaskStarVisual($Task) {
     try { $p = [int]$Task.priority } catch { $p = 0 }
     if ($p -lt 0) { $p = 0 } elseif ($p -gt 5) { $p = 5 }
     $stars = Format-WbStars $p
-    $brush = $(if ($p -gt 0) { Get-Brush 'Brush.Star' } else { Get-Brush 'Brush.TextMuted' })
     $tip = $(if ($p -gt 0) { "重要及紧急性：$p / 5 星" } else { '未评分' })
-    return @{ Stars = $stars; Brush = $brush; ToolTip = $tip }
+    return @{ Stars = $stars; HasPriority = ($p -gt 0); ToolTip = $tip }
 }
 function Get-TaskTagText($Task) {
     $tags = ConvertTo-WbTagList $Task.tags
@@ -802,15 +805,15 @@ function Get-TaskDueVisual($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     $due = Get-WbTaskDueOrNull $Task
     $dueStr = $(if ($null -eq $due) { '待数据补齐' } else { $due.LocalDateTime.ToString('MM-dd HH:mm') })
     if ($ShowArchive) {
-        return @{ DueState = $(if ($null -eq $due) { '已归档' } else { '已归档 · ' + $dueStr }); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' }
+        return @{ DueState = $(if ($null -eq $due) { '已归档' } else { '已归档 · ' + $dueStr }); DueBucket = 'Archived' }
     }
     $b = Get-WbBucket $Task $Now
     switch ($b) {
-        'Done' { return @{ DueState = $(if ($null -eq $due) { '已完成' } else { '已完成 · ' + $dueStr }); StateBrush = (Get-Brush 'Brush.Done'); DueWeight = 'Normal' } }
-        'Overdue' { return @{ DueState = ('逾期 · ' + $dueStr); StateBrush = (Get-Brush 'Brush.Red'); DueWeight = 'Medium' } }
-        'Today' { return @{ DueState = ('今日 ' + $due.LocalDateTime.ToString('HH:mm')); StateBrush = (Get-Brush 'Brush.Accent'); DueWeight = 'Normal' } }
-        'Provisional' { return @{ DueState = '待数据补齐'; StateBrush = (Get-Brush 'Brush.Orange'); DueWeight = 'Normal' } }
-        default { return @{ DueState = $dueStr; StateBrush = (Get-Brush 'Brush.Text'); DueWeight = 'Normal' } }
+        'Done' { return @{ DueState = $(if ($null -eq $due) { '已完成' } else { '已完成 · ' + $dueStr }); DueBucket = 'Done' } }
+        'Overdue' { return @{ DueState = ('逾期 · ' + $dueStr); DueBucket = 'Overdue' } }
+        'Today' { return @{ DueState = ('今日 ' + $due.LocalDateTime.ToString('HH:mm')); DueBucket = 'Today' } }
+        'Provisional' { return @{ DueState = '待数据补齐'; DueBucket = 'Provisional' } }
+        default { return @{ DueState = $dueStr; DueBucket = 'Normal' } }
     }
 }
 function Update-OverviewSectionCollapse([int]$PersonalCount, [int]$TestCount) {
@@ -927,11 +930,7 @@ function Test-TaskCompletedToday($Task, [datetime]$TodayDate) {
 }
 function Get-TaskRowStyle($Task) {
     $isDone = ($null -ne $Task -and [bool]$Task.done)
-    return @{
-        IsDone           = $isDone
-        RowBrush         = $(if ($isDone) { Get-Brush 'Brush.Done' } else { Get-Brush 'Brush.Text' })
-        TitleDecorations = $(if ($isDone) { [System.Windows.TextDecorations]::Strikethrough } else { $null })
-    }
+    return @{ IsDone = $isDone }
 }
 function New-TaskRowValues($Task, [datetimeoffset]$Now) {
     $rowStyle = Get-TaskRowStyle $Task
@@ -939,18 +938,17 @@ function New-TaskRowValues($Task, [datetimeoffset]$Now) {
     $star = Get-TaskStarVisual $Task
     return @{
         Done = $rowStyle.IsDone
+        IsDone = $rowStyle.IsDone
         Kind = $(if ($Task.kind -eq 'Bake') { 'Bake' } elseif ($Task.kind -eq 'NandEta') { 'NAND' } else { '个人' })
         Title = [string]$Task.title
-        TitleDecorations = $rowStyle.TitleDecorations
-        TitleBrush = $rowStyle.RowBrush
-        RowTextBrush = $rowStyle.RowBrush
+        WorkStatusCode = $status.Code
         WorkStatusText = $status.Text
-        WorkStatusBg = $status.Bg
-        WorkStatusFg = $status.Fg
+        HasPriority = $star.HasPriority
         Stars = $star.Stars
-        StarBrush = $star.Brush
         StarToolTip = $star.ToolTip
         TagText = Get-TaskTagText $Task
+        DueBucket = 'Normal'
+        HasSyncWarning = $false
         Task = $Task
     }
 }
@@ -1130,10 +1128,10 @@ function New-OverviewRow($Task, [datetimeoffset]$Now) {
     }
     $values.Sync = $syncText
     $values.SyncToolTip = $syncText
-    $values.SyncBrush = $(if ($syncWarn) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
+    $values.HasSyncWarning = $syncWarn
     $values.Due = $due.DueState
-    $values.DueBrush = $due.StateBrush
-    $values.DueWeight = $due.DueWeight
+    $values.DueState = $due.DueState
+    $values.DueBucket = $due.DueBucket
     return (New-Row $values)
 }
 function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
@@ -1145,8 +1143,7 @@ function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     $values.SourceSync = $(if ($Task.kind -eq 'NandEta') { if ($Task.binding -and $Task.binding.die) { 'Die ' + $Task.binding.die + ' · ' + $syncText } else { $syncText } } elseif ($Task.kind -eq 'Bake') { '烘烤提醒' } else { '手动' })
     $values.Due = Get-DueTextOrPending $Task
     $values.DueState = $due.DueState
-    $values.StateBrush = $due.StateBrush
-    $values.DueWeight = $due.DueWeight
+    $values.DueBucket = $due.DueBucket
     $values.NotesGlyph = $notes.Glyph
     $values.NotesToolTip = $notes.ToolTip
     $values.HasNotes = $notes.HasNotes
@@ -1166,7 +1163,7 @@ function Update-Overview {
     $script:Ui.KpiWeek.Text = [string]$v.Counts.Week
     $script:Ui.KpiOverdue.Text = [string]$v.Counts.Overdue
     Set-DynamicForeground $script:Ui.KpiOverdue $(if ($v.Counts.Overdue -gt 0) { 'Brush.Red' } else { 'Brush.Text' })
-    $script:Ui.KpiOverdueBar.Background = $(if ($v.Counts.Overdue -gt 0) { Get-Brush 'Brush.Red' } else { Get-Brush 'Brush.TextMuted' })
+    Set-DynamicBackground $script:Ui.KpiOverdueBar $(if ($v.Counts.Overdue -gt 0) { 'Brush.Red' } else { 'Brush.TextMuted' })
 
     $sortMode = Get-ComboSelectedTag $script:Ui.OverviewSort 'DueAsc'
     $activeSorted = Sort-WbTasks $v.Active $sortMode
@@ -1325,7 +1322,7 @@ function Update-Todo {
         $label = @{ All = '全部'; Today = '本日'; Week = '本周'; Overdue = '逾期' }[$key]
         $button.Content = "$label ($($counts[$key]))"
         $active = ($key -eq $script:Filter -and -not $script:ShowArchive)
-        $button.Background = $(if ($active) { Get-Brush 'Brush.AccentSoft' } else { Get-Brush 'Brush.Surface' })
+        Set-DynamicBackground $button $(if ($active) { 'Brush.AccentSoft' } else { 'Brush.Surface' })
         Set-DynamicForeground $button $(if ($active) { 'Brush.Accent' } else { 'Brush.Text' })
         $button.FontWeight = $(if ($active) { 'Medium' } else { 'Normal' })
     }
@@ -2911,11 +2908,10 @@ function Update-NandView {
         $estText = $(if ($script:Nand.Estimates.ContainsKey($st.Key)) { [string]$script:Nand.Estimates[$st.Key] } else { '' })
         $canEstimate = ($st.Kind -eq 'Once' -and ($st.Status -eq 'Unknown' -or $st.Status -eq 'UserEstimate'))
         $statusText = Get-StageStatusText $st.Status
-        $statusBrush = $(if ($st.Status -eq 'Done') { Get-Brush 'Brush.Green' } elseif ($st.Status -in @('Estimated', 'UserEstimate')) { Get-Brush 'Brush.Accent' } elseif ($st.Status -in @('NeedsConfirm', 'Unknown')) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
         $rows += (New-Row @{
                 Index = $st.Index; Stage = ($st.Key + '  (' + $st.Folder + ')'); Kind = $kindText; Progress = $doneText
                 ObservedRange = $obsText; Observed = (& $formatStageDuration $st.ObservedSeconds); Remaining = (& $formatStageDuration $st.RemainingSeconds)
-                StatusText = $statusText; StatusBrush = $statusBrush; EstimateText = $estText; EstimateReadOnly = (-not $canEstimate); StageKey = $st.Key; StageInfo = $st
+                StatusCode = [string]$st.Status; StatusText = $statusText; EstimateText = $estText; EstimateReadOnly = (-not $canEstimate); StageKey = $st.Key; StageInfo = $st
             })
     }
     $script:Nand.UpdatingList = $true

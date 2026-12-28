@@ -1394,4 +1394,130 @@
     </Setter>
   </Style>
 
+  <!-- ============================ 任务与阶段语义样式 ============================ -->
+  <Style x:Key="Task.RowMutedText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource DataGrid.Text}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding IsDone}" Value="True">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.TitleText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource DataGrid.Text}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+    <Setter Property="TextDecorations" Value="{x:Null}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding IsDone}" Value="True">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+        <Setter Property="TextDecorations" Value="Strikethrough"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.StatusPill" TargetType="{x:Type Border}" BasedOn="{StaticResource Badge.Pill}">
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="Overdue">
+        <Setter Property="Background" Value="{DynamicResource Brush.RedSoft}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="InProgress">
+        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="Done">
+        <Setter Property="Background" Value="{DynamicResource Brush.GreenSoft}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="NotStarted">
+        <Setter Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.StatusPillText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="FontWeight" Value="Medium"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="Overdue">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="InProgress">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="Done">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding WorkStatusCode}" Value="NotStarted">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.StarText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Margin" Value="6,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding HasPriority}" Value="True">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Star}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.DueText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Margin" Value="6,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+    <Setter Property="FontWeight" Value="Normal"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding DueBucket}" Value="Overdue">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding DueBucket}" Value="Archived">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding DueBucket}" Value="Done">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding DueBucket}" Value="Today">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding DueBucket}" Value="Provisional">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Task.SyncText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Margin" Value="6,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding HasSyncWarning}" Value="True">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Nand.StageStatusText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Margin" Value="8,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Done">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Estimated">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="UserEstimate">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="NeedsConfirm">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Unknown">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
 </ResourceDictionary>

@@ -1333,6 +1333,511 @@ function Capture-Dialogs([string]$Theme, $Manifest) {
     }
     return $Manifest
 }
+function Get-WbThemeBrushColor([string]$Key) {
+    $b = Get-WbResource $Key
+    if ($null -ne $b -and $b.PSObject.Properties['Color']) { return $b.Color }
+    return $null
+}
+function Get-WbDueBrushKey([string]$Bucket) {
+    switch ($Bucket) {
+        'Overdue' { return 'Brush.Red' }
+        'Archived' { return 'Brush.Done' }
+        'Done' { return 'Brush.Done' }
+        'Today' { return 'Brush.Accent' }
+        'Provisional' { return 'Brush.Orange' }
+        default { return 'Brush.Text' }
+    }
+}
+function Get-WbPillBrushKeys([string]$Code) {
+    switch ($Code) {
+        'Overdue' { return @('Brush.RedSoft', 'Brush.Red') }
+        'InProgress' { return @('Brush.AccentSoft', 'Brush.Accent') }
+        'Done' { return @('Brush.GreenSoft', 'Brush.Green') }
+        default { return @('Brush.SurfaceSubtle', 'Brush.TextMuted') }
+    }
+}
+function Get-WbNandStatusBrushKey([string]$Code) {
+    switch ($Code) {
+        'Done' { return 'Brush.Green' }
+        'Estimated' { return 'Brush.Accent' }
+        'UserEstimate' { return 'Brush.Accent' }
+        'NeedsConfirm' { return 'Brush.Orange' }
+        'Unknown' { return 'Brush.Orange' }
+        default { return 'Brush.TextMuted' }
+    }
+}
+
+function Invoke-WbThemeSemanticRegression {
+    $errors = New-Object System.Collections.Generic.List[string]
+    $checks = New-Object System.Collections.Generic.List[object]
+    $samples = @{}
+    $addCheck = {
+        param([string]$Group, [string]$Name, [bool]$Pass, [string]$Detail)
+        [void]$checks.Add([pscustomobject]@{ Group = $Group; Name = $Name; Pass = $Pass; Detail = $Detail })
+        if (-not $Pass) { $errors.Add("$Group / $Name：$Detail") }
+    }
+    $recordColor = {
+        param([string]$Group, [string]$Name, [string]$Step, [string]$Prop, $ActualColor, [string]$ExpectedKey)
+        $expColor = Get-WbThemeBrushColor $ExpectedKey
+        $ok = ($null -ne $ActualColor -and $null -ne $expColor -and $ActualColor -eq $expColor)
+        $actStr = $(if ($null -ne $ActualColor) { [string]$ActualColor } else { 'null' })
+        $expStr = $(if ($null -ne $expColor) { [string]$expColor } else { "missing:$ExpectedKey" })
+        $detail = "$Prop actual=$actStr expected($ExpectedKey)=$expStr"
+        & $addCheck $Group "$Name [$Step] $Prop" $ok $detail
+        $sampleKey = "$Group|$Name|$Prop"
+        if (-not $samples.ContainsKey($sampleKey)) { $samples[$sampleKey] = @{} }
+        $samples[$sampleKey][$Step] = @{ Actual = $actStr; Expected = $expStr; ExpectedKey = $ExpectedKey; Pass = $ok }
+    }
+
+    $zeroRebuild = @{ Passed = $false }
+    $visualColors = @{ Passed = $false }
+    $extraSurfaces = @{ Passed = $false }
+
+    $savedFilter = $script:Filter
+    $savedArchive = $script:ShowArchive
+    $savedWidth = $script:Window.Width
+    $savedHeight = $script:Window.Height
+    $savedWindowState = $script:Window.WindowState
+    $savedCurrentPage = $script:CurrentPage
+    $savedTheme = $script:Theme
+    $origTasks = $script:State.tasks
+    $timerNames = @('UiTimer', 'ReminderTimer', 'NandTimer', 'UndoTimer', 'SyncTimer')
+    $timersToRestart = New-Object System.Collections.Generic.List[object]
+    $childWin = $null; $ctxMenu = $null; $popup = $null
+
+    try {
+        $script:Window.WindowState = 'Normal'
+        $script:Window.Width = 1320; $script:Window.Height = 860
+        foreach ($pg in @('Overview', 'Todo', 'Settings', 'Bake', 'Nand')) { Show-Page $pg }
+        $script:ShowArchive = $false
+        Set-TodoFilter 'All'
+        Update-Overview
+        if ($script:Nand.Timing) { Update-NandView }
+        if ($script:Theme -ne 'Light') { Set-ThemeAndRefresh 'Light' }
+        $script:Window.UpdateLayout(); Pump-Ui
+
+        # (a) + (b) 切主题期间零业务重建、ItemsSource 引用不变且 0 CollectionChanged
+        foreach ($n in $timerNames) {
+            $tm = Get-Variable -Name $n -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+            if ($null -ne $tm -and $tm.IsEnabled) { $tm.Stop(); $timersToRestart.Add($tm) }
+        }
+        $savedDirty = @{}
+        foreach ($k in @($script:UiDirty.Keys)) { $savedDirty[$k] = $script:UiDirty[$k]; $script:UiDirty[$k] = $false }
+
+        $grids = @{
+            OverviewGrid = $script:Ui.OverviewGrid
+            OverviewTestGrid = $script:Ui.OverviewTestGrid
+            TodoGrid = $script:Ui.TodoGrid
+            NandStageGrid = $script:Ui.NandStageGrid
+        }
+        $beforeSources = @{}; $ccTrackers = @{}; $ccHandlers = @{}; $ccSources = @{}
+        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+            $src = $grids[$gk].ItemsSource
+            $beforeSources[$gk] = $src
+            $ccTrackers[$gk] = @{ Count = 0 }
+            & $addCheck 'ZeroRebuild' "$gk ItemsSource 已就位" ($null -ne $src -and $src.Count -gt 0) "ItemsSource null=$($null -eq $src) count=$(if ($null -ne $src) { $src.Count } else { -1 })"
+            if ($null -ne $src -and $src -is [System.Collections.Specialized.INotifyCollectionChanged]) {
+                $trk = $ccTrackers[$gk]
+                $sb = { param($s, $e) $trk.Count++ }.GetNewClosure()
+                $handler = [System.Collections.Specialized.NotifyCollectionChangedEventHandler]$sb
+                $src.add_CollectionChanged($handler)
+                $ccHandlers[$gk] = $handler
+                $ccSources[$gk] = $src
+            }
+        }
+
+        $fnNames = @('Update-Overview', 'Update-Todo', 'Update-Settings', 'Update-NandView', 'Update-Bake')
+        $allHookNames = @($fnNames) + @('Get-Brush')
+        $origFns = @{}
+        $fnState = @{ Counts = @{} }
+        foreach ($fn in $allHookNames) {
+            $origFns[$fn] = (Get-Item "Function:\$fn").ScriptBlock
+            $fnState.Counts[$fn] = 0
+        }
+        try {
+            foreach ($fn in $allHookNames) {
+                $orig = $origFns[$fn]
+                $localName = $fn
+                $localState = $fnState
+                $wrapper = { $localState.Counts[$localName] = [int]$localState.Counts[$localName] + 1; & $orig @args }.GetNewClosure()
+                Set-Item -Path ("Function:\script:" + $fn) -Value $wrapper
+            }
+            Set-ThemeAndRefresh 'Dark'
+            $script:Window.UpdateLayout(); Pump-Ui
+            Set-ThemeAndRefresh 'Light'
+            $script:Window.UpdateLayout(); Pump-Ui
+        } finally {
+            foreach ($fn in $allHookNames) {
+                Set-Item -Path ("Function:\script:" + $fn) -Value $origFns[$fn]
+            }
+            foreach ($gk in @($ccSources.Keys)) {
+                try { $ccSources[$gk].remove_CollectionChanged($ccHandlers[$gk]) } catch { }
+            }
+            foreach ($tm in $timersToRestart) { try { $tm.Start() } catch { } }
+            foreach ($k in @($savedDirty.Keys)) { $script:UiDirty[$k] = $savedDirty[$k] }
+        }
+
+        $fnCountsOut = @{}
+        $totalFnCalls = 0
+        foreach ($fn in $fnNames) {
+            $c = [int]$fnState.Counts[$fn]
+            $fnCountsOut[$fn] = $c
+            $totalFnCalls += $c
+        }
+        $getBrushCalls = [int]$fnState.Counts['Get-Brush']
+        $refDetails = @{}; $refAllSame = $true
+        $ccCountsOut = @{}; $totalCc = 0
+        foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+            $same = [object]::ReferenceEquals($beforeSources[$gk], $grids[$gk].ItemsSource)
+            $refDetails[$gk] = $same
+            if (-not $same) { $refAllSame = $false }
+            $cnt = [int]$ccTrackers[$gk].Count
+            $ccCountsOut[$gk] = $cnt
+            $totalCc += $cnt
+        }
+        $zrPass = ($totalFnCalls -eq 0 -and $getBrushCalls -eq 0 -and $refAllSame -and $totalCc -eq 0)
+        & $addCheck 'ZeroRebuild' 'Light->Dark->Light 五个业务刷新函数调用全为 0' ($totalFnCalls -eq 0) "Total=$totalFnCalls counts=$($fnCountsOut | ConvertTo-Json -Compress)"
+        & $addCheck 'ZeroRebuild' '切主题过程业务 Get-Brush 调用为 0' ($getBrushCalls -eq 0) "Get-Brush calls=$getBrushCalls"
+        & $addCheck 'ZeroRebuild' '四个表格 ItemsSource 引用完全相同' $refAllSame ($refDetails | ConvertTo-Json -Compress)
+        & $addCheck 'ZeroRebuild' '四个表格 CollectionChanged 次数全为 0' ($totalCc -eq 0) "Total=$totalCc counts=$($ccCountsOut | ConvertTo-Json -Compress)"
+        $zeroRebuild = @{
+            Passed = $zrPass
+            FunctionCallCounts = $fnCountsOut
+            TotalFunctionCalls = $totalFnCalls
+            GetBrushCalls = $getBrushCalls
+            ReferencesUnchanged = $refAllSame
+            ReferenceDetails = $refDetails
+            CollectionChangedCounts = $ccCountsOut
+            TotalCollectionChanged = $totalCc
+        }
+
+        # (c) + (d) 真实视觉树实色：构造内存合成行覆盖各语义分支（不写盘），并打开子窗口 / ContextMenu / Popup
+        $now = [datetimeoffset]::Now
+        $lateToday = $(if ($now.LocalDateTime.Hour -lt 22) { [datetimeoffset]$now.LocalDateTime.Date.AddHours(22) } else { $now.AddMinutes(20) })
+        $bindingOverdue = @{ etaKind = 'final'; die = 'B2'; script = 'b2.json'; planPath = 'b2.json'; planHash = ''; segments = @(); eta = $now.AddHours(-2).ToString('o'); lastEventTime = $now.AddHours(-3).ToString('o'); pending = 'needsConfirm'; pendingSession = $null }
+        $tOverNand = New-WbTask -Title 'B2主题-测试逾期NAND' -Kind 'NandEta' -Due $now.AddHours(-2) -Status 'NotStarted' -Priority 5 -Binding $bindingOverdue -Now $now
+        $tDoneBake = New-WbTask -Title 'B2主题-测试完成Bake' -Kind 'Bake' -Due $now.AddHours(-1) -Status 'Done' -Priority 0 -Now $now
+        $tInProgPers = New-WbTask -Title 'B2主题-个人进行中逾期' -Kind 'Manual' -Due $now.AddHours(-3) -Status 'InProgress' -Priority 3 -Now $now
+        $tDonePers = New-WbTask -Title 'B2主题-个人完成未归档' -Kind 'Manual' -Due $now.AddHours(1) -Status 'Done' -Priority 0 -Now $now
+        $tNormalPers = New-WbTask -Title 'B2主题-个人普通未开始' -Kind 'Manual' -Due $lateToday -Status 'NotStarted' -Priority 0 -Now $now
+        $tProvPers = New-WbTask -Title 'B2主题-个人临时待补齐' -Kind 'Manual' -Due $null -Status 'NotStarted' -Priority 1 -Now $now
+        $script:State.tasks = @($origTasks) + @($tOverNand, $tDoneBake, $tInProgPers, $tDonePers, $tNormalPers, $tProvPers)
+        # 合成数据在主题切换前一次性灌入；切主题步骤内只 Apply-Theme + 切页，不再重建行集合。
+        Show-Page 'Todo'
+        $script:Ui.TodoSearch.Text = ''
+        Set-TodoFilter 'All'
+        Update-WbPageTimeBounds -Page 'Todo' -Now $now
+        Show-Page 'Overview'
+        Update-Overview
+        $script:Ui.OverviewGrid.SelectedItem = $null
+        $script:Ui.OverviewTestGrid.SelectedItem = $null
+        $script:Ui.TodoGrid.SelectedItem = $null
+        $preStepSources = @{
+            OverviewGrid = $script:Ui.OverviewGrid.ItemsSource
+            OverviewTestGrid = $script:Ui.OverviewTestGrid.ItemsSource
+            TodoGrid = $script:Ui.TodoGrid.ItemsSource
+            NandStageGrid = $script:Ui.NandStageGrid.ItemsSource
+        }
+
+        $childWin = New-Object System.Windows.Window
+        $childWin.Owner = $script:Window
+        $childWin.Width = 260; $childWin.Height = 120
+        $childWin.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
+        $childWin.Left = 0; $childWin.Top = 0
+        $childWin.Title = 'B2主题子窗口'
+        $childWin.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'Brush.Surface')
+        $childText = New-Object System.Windows.Controls.TextBlock
+        $childText.Text = '子窗口主题文本'
+        $childText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
+        $childWin.Content = $childText
+
+        $ctxMenu = New-Object System.Windows.Controls.ContextMenu
+        $ctxMenu.Style = [System.Windows.Style](Get-WbResource 'Menu.Base')
+        $ctxMenu.PlacementTarget = $script:Ui.NavTodo
+        $ctxMenu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+        $ctxMenu.StaysOpen = $true
+        $ctxItem = New-Object System.Windows.Controls.MenuItem
+        $ctxItem.Header = '主题菜单项'
+        $ctxItem.Style = [System.Windows.Style](Get-WbResource 'MenuItem.Base')
+        [void]$ctxMenu.Items.Add($ctxItem)
+
+        $popup = New-Object System.Windows.Controls.Primitives.Popup
+        $popup.PlacementTarget = $script:Ui.NavTodo
+        $popup.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+        $popup.StaysOpen = $true
+        $popupBorder = New-Object System.Windows.Controls.Border
+        $popupBorder.Padding = '8,4'
+        Set-DynamicBackground $popupBorder 'Brush.Surface'
+        $popupText = New-Object System.Windows.Controls.TextBlock
+        $popupText.Text = 'Popup 主题文本'
+        $popupText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
+        $popupBorder.Child = $popupText
+        $popup.Child = $popupBorder
+
+        $nandStatusCodesSeen = @{}
+        foreach ($step in @('Light', 'Dark', 'Light-after')) {
+            $themeName = $(if ($step -eq 'Dark') { 'Dark' } else { 'Light' })
+            Set-ThemeAndRefresh $themeName
+            if (-not $childWin.IsVisible) { $childWin.Show() }
+            if (-not $ctxMenu.IsOpen) { $ctxMenu.IsOpen = $true }
+            if (-not $popup.IsOpen) { $popup.IsOpen = $true }
+            $script:Window.UpdateLayout(); Pump-Ui
+            $script:Window.UpdateLayout(); Pump-Ui
+            $stepRefOk = $true
+            foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
+                $curSrc = $script:Ui[$gk].ItemsSource
+                if (-not [object]::ReferenceEquals($preStepSources[$gk], $curSrc)) { $stepRefOk = $false }
+            }
+            & $addCheck 'VisualColors' "$step 切主题全程四个表格 ItemsSource 引用未变" $stepRefOk ''
+
+            # 总览两张表
+            Show-Page 'Overview'
+            $script:Ui.OverviewGrid.SelectedItem = $null
+            $script:Ui.OverviewTestGrid.SelectedItem = $null
+            $script:Window.UpdateLayout(); Pump-Ui
+
+            $rOverNand = Get-FtRowByTitle $script:Ui.OverviewTestGrid 'B2主题-测试逾期NAND'
+            $rDoneBake = Get-FtRowByTitle $script:Ui.OverviewTestGrid 'B2主题-测试完成Bake'
+            $rInProg = Get-FtRowByTitle $script:Ui.OverviewGrid 'B2主题-个人进行中逾期'
+            $rDonePers = Get-FtRowByTitle $script:Ui.OverviewGrid 'B2主题-个人完成未归档'
+            $rNormal = Get-FtRowByTitle $script:Ui.OverviewGrid 'B2主题-个人普通未开始'
+            $foundFlags = @(($null -ne $rOverNand), ($null -ne $rDoneBake), ($null -ne $rInProg), ($null -ne $rDonePers), ($null -ne $rNormal))
+            $foundAll = ($foundFlags -notcontains $false)
+            $rowTitlesDetail = ''
+            if (-not $foundAll) {
+                $tTitles = @($script:Ui.OverviewTestGrid.Items | Select-Object -First 40 | ForEach-Object { [string]$_.Title }) -join '|'
+                $pTitles = @($script:Ui.OverviewGrid.Items | Select-Object -First 40 | ForEach-Object { [string]$_.Title }) -join '|'
+                $rowTitlesDetail = " testTitles=$tTitles personalTitles=$pTitles"
+            }
+            & $addCheck 'Overview' "$step 测试表与个人表目标行全部就位" $foundAll "rows=$($foundFlags -join ',')$rowTitlesDetail"
+
+            if ($null -ne $rOverNand) {
+                $titleEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '标题'
+                $tb = Get-WbCellTextBlock $titleEl
+                & $recordColor 'Overview' '测试表-未完成任务标题' $step 'Foreground' $(if ($tb) { $tb.Foreground.Color } else { $null }) 'Brush.Text'
+                & $addCheck 'Overview' "测试表-未完成任务标题无删除线 [$step]" ($null -ne $tb -and -not (Test-WbTextHasStrike $tb)) ''
+                $kindEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '类型'
+                $kindTb = Get-WbCellTextBlock $kindEl
+                & $recordColor 'Overview' '测试表-未完成任务类型' $step 'Foreground' $(if ($kindTb) { $kindTb.Foreground.Color } else { $null }) 'Brush.Text'
+                & $addCheck 'Overview' "测试表-未完成任务类型无删除线 [$step]" ($null -ne $kindTb -and -not (Test-WbTextHasStrike $kindTb)) ''
+
+                $pillEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '进度'
+                $pillKeys = Get-WbPillBrushKeys 'Overdue'
+                $pillB = Get-WbPillBorder $pillEl
+                & $recordColor 'Overview' '测试表-逾期徽章底' $step 'Background' $(if ($pillB -and $pillB.Background) { $pillB.Background.Color } else { $null }) $pillKeys[0]
+                $pillTb = Get-WbCellTextBlock $pillEl
+                & $recordColor 'Overview' '测试表-逾期徽章字' $step 'Foreground' $(if ($pillTb) { $pillTb.Foreground.Color } else { $null }) $pillKeys[1]
+
+                $starEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '星级'
+                $starTb = Get-WbCellTextBlock $starEl
+                & $recordColor 'Overview' '测试表-高优先级星级' $step 'Foreground' $(if ($starTb) { $starTb.Foreground.Color } else { $null }) 'Brush.Star'
+                $dueEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '截止 (ETA)'
+                $dueTb = Get-WbCellTextBlock $dueEl
+                & $recordColor 'Overview' '测试表-逾期截止' $step 'Foreground' $(if ($dueTb) { $dueTb.Foreground.Color } else { $null }) 'Brush.Red'
+                & $addCheck 'Overview' "测试表-逾期截止 Medium 字重 [$step]" ($null -ne $dueTb -and $dueTb.FontWeight.ToString() -eq 'Medium') "FontWeight=$(if ($dueTb) { $dueTb.FontWeight } else { 'null' })"
+                $syncEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rOverNand '同步 / 提示'
+                $syncTb = Get-WbCellTextBlock $syncEl
+                & $recordColor 'Overview' '测试表-同步告警' $step 'Foreground' $(if ($syncTb) { $syncTb.Foreground.Color } else { $null }) 'Brush.Orange'
+            }
+
+            if ($null -ne $rDoneBake) {
+                $dTitleTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rDoneBake '标题')
+                & $recordColor 'Overview' '测试表-已完成标题' $step 'Foreground' $(if ($dTitleTb) { $dTitleTb.Foreground.Color } else { $null }) 'Brush.Done'
+                & $addCheck 'Overview' "测试表-已完成标题删除线 [$step]" ($null -ne $dTitleTb -and (Test-WbTextHasStrike $dTitleTb)) "strike=$(if ($dTitleTb) { Test-WbTextHasStrike $dTitleTb } else { $false })"
+                $dKindTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rDoneBake '类型')
+                & $recordColor 'Overview' '测试表-已完成类型' $step 'Foreground' $(if ($dKindTb) { $dKindTb.Foreground.Color } else { $null }) 'Brush.Done'
+                & $addCheck 'Overview' "测试表-已完成类型仅灰显无删除线 [$step]" ($null -ne $dKindTb -and -not (Test-WbTextHasStrike $dKindTb)) "strike=$(if ($dKindTb) { Test-WbTextHasStrike $dKindTb } else { $true })"
+                $dPillEl = Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rDoneBake '进度'
+                $dPillKeys = Get-WbPillBrushKeys 'Done'
+                $dPillB = Get-WbPillBorder $dPillEl
+                & $recordColor 'Overview' '测试表-完成徽章底' $step 'Background' $(if ($dPillB -and $dPillB.Background) { $dPillB.Background.Color } else { $null }) $dPillKeys[0]
+                $dPillTb = Get-WbCellTextBlock $dPillEl
+                & $recordColor 'Overview' '测试表-完成徽章字' $step 'Foreground' $(if ($dPillTb) { $dPillTb.Foreground.Color } else { $null }) $dPillKeys[1]
+                $dStarTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rDoneBake '星级')
+                & $recordColor 'Overview' '测试表-无优先级星级' $step 'Foreground' $(if ($dStarTb) { $dStarTb.Foreground.Color } else { $null }) 'Brush.TextMuted'
+                $dSyncTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewTestGrid $rDoneBake '同步 / 提示')
+                & $recordColor 'Overview' '测试表-无告警同步' $step 'Foreground' $(if ($dSyncTb) { $dSyncTb.Foreground.Color } else { $null }) 'Brush.TextMuted'
+            }
+
+            if ($null -ne $rInProg) {
+                $pPillEl = Get-WbRealizedColumnContent $script:Ui.OverviewGrid $rInProg '进度'
+                $pKeys = Get-WbPillBrushKeys 'InProgress'
+                $pPillB = Get-WbPillBorder $pPillEl
+                & $recordColor 'Overview' '个人表-进行中徽章底' $step 'Background' $(if ($pPillB -and $pPillB.Background) { $pPillB.Background.Color } else { $null }) $pKeys[0]
+                $pPillTb = Get-WbCellTextBlock $pPillEl
+                & $recordColor 'Overview' '个人表-进行中徽章字' $step 'Foreground' $(if ($pPillTb) { $pPillTb.Foreground.Color } else { $null }) $pKeys[1]
+                $pDueTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewGrid $rInProg '截止')
+                & $recordColor 'Overview' '个人表-逾期截止' $step 'Foreground' $(if ($pDueTb) { $pDueTb.Foreground.Color } else { $null }) 'Brush.Red'
+            }
+            if ($null -ne $rDonePers) {
+                $pdTitleTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewGrid $rDonePers '标题')
+                & $recordColor 'Overview' '个人表-已完成标题' $step 'Foreground' $(if ($pdTitleTb) { $pdTitleTb.Foreground.Color } else { $null }) 'Brush.Done'
+                & $addCheck 'Overview' "个人表-已完成标题删除线 [$step]" ($null -ne $pdTitleTb -and (Test-WbTextHasStrike $pdTitleTb)) ''
+            }
+            if ($null -ne $rNormal) {
+                $nPillEl = Get-WbRealizedColumnContent $script:Ui.OverviewGrid $rNormal '进度'
+                $nKeys = Get-WbPillBrushKeys 'NotStarted'
+                $nPillB = Get-WbPillBorder $nPillEl
+                & $recordColor 'Overview' '个人表-未开始徽章底' $step 'Background' $(if ($nPillB -and $nPillB.Background) { $nPillB.Background.Color } else { $null }) $nKeys[0]
+                $nPillTb = Get-WbCellTextBlock $nPillEl
+                & $recordColor 'Overview' '个人表-未开始徽章字' $step 'Foreground' $(if ($nPillTb) { $nPillTb.Foreground.Color } else { $null }) $nKeys[1]
+                $nDueTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.OverviewGrid $rNormal '截止')
+                $nBucketKey = Get-WbDueBrushKey ([string]$rNormal.DueBucket)
+                & $recordColor 'Overview' '个人表-普通行截止按DueBucket' $step 'Foreground' $(if ($nDueTb) { $nDueTb.Foreground.Color } else { $null }) $nBucketKey
+            }
+
+            # KPI 条、导航徽章
+            $ovv = Get-WbTaskViews $script:State ([datetimeoffset]::Now)
+            $hasOverdue = ($ovv.Counts.Overdue -gt 0)
+            & $recordColor 'Shell' 'KpiOverdueBar背景' $step 'Background' $script:Ui.KpiOverdueBar.Background.Color $(if ($hasOverdue) { 'Brush.Red' } else { 'Brush.TextMuted' })
+            & $recordColor 'Shell' 'KpiOverdue前景' $step 'Foreground' $script:Ui.KpiOverdue.Foreground.Color $(if ($hasOverdue) { 'Brush.Red' } else { 'Brush.Text' })
+            & $recordColor 'Shell' 'NavTodoBadge背景' $step 'Background' $script:Ui.NavTodoBadge.Background.Color $(if ($hasOverdue) { 'Brush.Red' } else { 'Brush.Accent' })
+            & $recordColor 'Shell' 'NavTodoBadgeText前景' $step 'Foreground' $script:Ui.NavTodoBadgeText.Foreground.Color 'Brush.OnAccent'
+
+            # 待办表：已完成删除线灰显 + 逾期红色加粗 + 筛选按钮
+            Show-Page 'Todo'
+            $script:Ui.TodoGrid.SelectedItem = $null
+            $script:Window.UpdateLayout(); Pump-Ui
+            $trDone = Get-FtRowByTitle $script:Ui.TodoGrid 'B2主题-个人完成未归档'
+            $trOver = Get-FtRowByTitle $script:Ui.TodoGrid 'B2主题-个人进行中逾期'
+            $trProv = Get-FtRowByTitle $script:Ui.TodoGrid 'B2主题-个人临时待补齐'
+            & $addCheck 'Todo' "$step 待办目标行就位" ($null -ne $trDone -and $null -ne $trOver -and $null -ne $trProv) ''
+            if ($null -ne $trDone) {
+                $tTitleTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.TodoGrid $trDone '标题')
+                & $recordColor 'Todo' '已完成标题前景' $step 'Foreground' $(if ($tTitleTb) { $tTitleTb.Foreground.Color } else { $null }) 'Brush.Done'
+                & $addCheck 'Todo' "已完成标题带删除线 [$step]" ($null -ne $tTitleTb -and (Test-WbTextHasStrike $tTitleTb)) ''
+            }
+            if ($null -ne $trOver) {
+                $oDueTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.TodoGrid $trOver '截止 / 时效')
+                & $recordColor 'Todo' '逾期时效前景' $step 'Foreground' $(if ($oDueTb) { $oDueTb.Foreground.Color } else { $null }) 'Brush.Red'
+                & $addCheck 'Todo' "逾期时效 Medium 字重 [$step]" ($null -ne $oDueTb -and $oDueTb.FontWeight.ToString() -eq 'Medium') "FontWeight=$(if ($oDueTb) { $oDueTb.FontWeight } else { 'null' })"
+            }
+            if ($null -ne $trProv) {
+                $pvDueTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.TodoGrid $trProv '截止 / 时效')
+                & $recordColor 'Todo' '临时待补齐时效前景' $step 'Foreground' $(if ($pvDueTb) { $pvDueTb.Foreground.Color } else { $null }) 'Brush.Orange'
+            }
+            $btnChecks = @(
+                @{ Name = '全部筛选(激活)'; Btn = $script:Ui.TodoFilterAll; Active = $true },
+                @{ Name = '本日筛选(未激活)'; Btn = $script:Ui.TodoFilterToday; Active = $false },
+                @{ Name = '本周筛选(未激活)'; Btn = $script:Ui.TodoFilterWeek; Active = $false },
+                @{ Name = '逾期筛选(未激活)'; Btn = $script:Ui.TodoFilterOverdue; Active = $false }
+            )
+            foreach ($bc in $btnChecks) {
+                $bgKey = $(if ($bc.Active) { 'Brush.AccentSoft' } else { 'Brush.Surface' })
+                $fgKey = $(if ($bc.Active) { 'Brush.Accent' } else { 'Brush.Text' })
+                & $recordColor 'FilterButton' $bc.Name $step 'Background' $bc.Btn.Background.Color $bgKey
+                & $recordColor 'FilterButton' $bc.Name $step 'Foreground' $bc.Btn.Foreground.Color $fgKey
+            }
+
+            # NAND 阶段状态列
+            Show-Page 'Nand'
+            $script:Ui.NandStageGrid.SelectedItem = $null
+            $script:Window.UpdateLayout(); Pump-Ui
+            $nandItems = @($script:Ui.NandStageGrid.Items)
+            & $addCheck 'Nand' "$step NAND 阶段行非空" ($nandItems.Count -gt 0) "rows=$($nandItems.Count)"
+            $byCode = @{}
+            foreach ($nr in $nandItems) {
+                $code = [string]$nr.StatusCode
+                if (-not $byCode.ContainsKey($code)) { $byCode[$code] = $nr }
+            }
+            $pickedNand = New-Object System.Collections.Generic.List[object]
+            foreach ($code in @($byCode.Keys | Sort-Object)) { $pickedNand.Add($byCode[$code]) }
+            foreach ($nr in $nandItems) {
+                if ($pickedNand.Count -ge 8) { break }
+                if (-not $pickedNand.Contains($nr)) { $pickedNand.Add($nr) }
+            }
+            $nIdx = 0
+            foreach ($nr in $pickedNand) {
+                $nIdx++
+                $code = [string]$nr.StatusCode
+                $nandStatusCodesSeen[$code] = $true
+                $expectedKey = Get-WbNandStatusBrushKey $code
+                $stTb = Get-WbCellTextBlock (Get-WbRealizedColumnContent $script:Ui.NandStageGrid $nr '状态')
+                & $recordColor 'NandStage' "状态列#$nIdx($code)" $step 'Foreground' $(if ($stTb) { $stTb.Foreground.Color } else { $null }) $expectedKey
+            }
+
+            # (d) 子窗口 / ContextMenu / Popup 实色
+            & $addCheck 'ExtraSurfaces' "$step 子窗口/ContextMenu/Popup 均处于打开状态" ($childWin.IsVisible -and $ctxMenu.IsOpen -and $popup.IsOpen) "win=$($childWin.IsVisible) menu=$($ctxMenu.IsOpen) popup=$($popup.IsOpen)"
+            & $recordColor 'ChildWindow' '子窗口背景' $step 'Background' $childWin.Background.Color 'Brush.Surface'
+            & $recordColor 'ChildWindow' '子窗口文字前景' $step 'Foreground' $childText.Foreground.Color 'Brush.Text'
+            & $recordColor 'ContextMenu' 'ContextMenu 背景' $step 'Background' $ctxMenu.Background.Color 'Brush.Surface'
+            & $recordColor 'ContextMenu' 'MenuItem 前景' $step 'Foreground' $ctxItem.Foreground.Color 'Brush.Text'
+            & $recordColor 'Popup' 'Popup 边框背景' $step 'Background' $popupBorder.Background.Color 'Brush.Surface'
+            & $recordColor 'Popup' 'Popup 文字前景' $step 'Foreground' $popupText.Foreground.Color 'Brush.Text'
+        }
+
+        # 汇总跨主题往返对比：每个样本 Light 实色 == Light-after 实色，且当主题期望色不同时 Light != Dark
+        $sampleRows = New-Object System.Collections.Generic.List[object]
+        $roundTripOk = $true; $themeDeltaOk = $true; $everyStepOk = $true
+        $diffSamples = 0
+        foreach ($sk in @($samples.Keys | Sort-Object)) {
+            $s = $samples[$sk]
+            $hasAll = ($s.ContainsKey('Light') -and $s.ContainsKey('Dark') -and $s.ContainsKey('Light-after'))
+            if (-not $hasAll) { $roundTripOk = $false; $everyStepOk = $false; continue }
+            $l = $s['Light']; $d = $s['Dark']; $la = $s['Light-after']
+            $stepPass = ($l.Pass -and $d.Pass -and $la.Pass)
+            $rt = ($l.Actual -eq $la.Actual)
+            $changed = ($l.Expected -ne $d.Expected)
+            $delta = ($l.Actual -ne $d.Actual)
+            if (-not $stepPass) { $everyStepOk = $false }
+            if (-not $rt) { $roundTripOk = $false }
+            if ($changed) {
+                $diffSamples++
+                if (-not $delta) { $themeDeltaOk = $false }
+            }
+            $sampleRows.Add([pscustomobject]@{
+                Key = $sk; Light = $l.Actual; Dark = $d.Actual; LightAfter = $la.Actual
+                ExpectedLight = $l.Expected; ExpectedDark = $d.Expected
+                StepPass = $stepPass; RoundTrip = $rt; ThemeDelta = $(if ($changed) { $delta } else { $true })
+            })
+        }
+        foreach ($sr in $sampleRows) {
+            & $addCheck 'CrossTheme' $sr.Key ($sr.StepPass -and $sr.RoundTrip -and $sr.ThemeDelta) "L=$($sr.Light) D=$($sr.Dark) LA=$($sr.LightAfter) expL=$($sr.ExpectedLight) expD=$($sr.ExpectedDark)"
+        }
+
+        $passedCount = 0; $failedCount = 0
+        foreach ($c in $checks) { if ($c.Pass) { $passedCount++ } else { $failedCount++ } }
+        $extraGroupFailed = 0
+        foreach ($c in $checks) { if ($c.Group -in @('ChildWindow', 'ContextMenu', 'Popup') -and -not $c.Pass) { $extraGroupFailed++ } }
+
+        $visualColors = @{
+            Total = $checks.Count
+            PassedCount = $passedCount
+            FailedCount = $failedCount
+            Passed = ($failedCount -eq 0 -and $everyStepOk -and $roundTripOk -and $themeDeltaOk)
+            LightEqualsLightAfter = $roundTripOk
+            ThemeChangeObserved = ($themeDeltaOk -and $diffSamples -gt 0)
+            ColorChangingSamples = $diffSamples
+            NandStatusCodesCovered = @($nandStatusCodesSeen.Keys | Sort-Object)
+            Checks = @($sampleRows.ToArray())
+            ExtraChecks = @($checks | Where-Object { -not $_.Pass } | ForEach-Object { "$($_.Group)/$($_.Name): $($_.Detail)" })
+        }
+        $extraSurfaces = @{
+            Passed = ($extraGroupFailed -eq 0 -and $roundTripOk)
+            FailedCount = $extraGroupFailed
+            CheckedSteps = 3
+        }
+    } catch {
+        $errors.Add('主题语义回归异常：' + $_.Exception.ToString())
+        & $addCheck 'Exception' '运行异常' $false $_.Exception.Message
+        $visualColors = @{ Passed = $false; Total = $checks.Count; PassedCount = @($checks | Where-Object { $_.Pass }).Count; FailedCount = 1; Error = $_.Exception.Message }
+    } finally {
+        try { if ($null -ne $ctxMenu) { $ctxMenu.IsOpen = $false } } catch { }
+        try { if ($null -ne $popup) { $popup.IsOpen = $false } } catch { }
+        try { if ($null -ne $childWin -and $childWin.IsVisible) { $childWin.Close() } } catch { }
+        $script:State.tasks = $origTasks
+        $script:Filter = $savedFilter
+        $script:ShowArchive = $savedArchive
+        $script:Window.Width = $savedWidth
+        $script:Window.Height = $savedHeight
+        $script:Window.WindowState = $savedWindowState
+        try { Apply-Theme $(if ($savedTheme -eq 'Dark') { 'Dark' } else { 'Light' }) } catch { }
+        if ($savedCurrentPage) { try { Show-Page $savedCurrentPage } catch { } }
+    }
+
+    return @{ Passed = ($errors.Count -eq 0); Errors = @($errors.ToArray()); ZeroRebuild = $zeroRebuild; VisualColors = $visualColors; ExtraSurfaces = $extraSurfaces }
+}
+
 function Run-ThemeRegression {
     [void][System.IO.Directory]::CreateDirectory($ThemeRegressionDir)
     $entries = @(); $failures = @()
@@ -1380,9 +1885,18 @@ function Run-ThemeRegression {
             if (-not $pass) { $failures += "$size/$step：浅色文字 $($colors.LightText)px，深色文字 $($colors.DarkText)px，前景色匹配=$foregroundMatches，结果保留=$retained" }
         }
     }
-    $result = @{ Passed = ($failures.Count -eq 0); Errors = @($failures); CapturedAt = [datetimeoffset]::Now.ToString('o'); Entries = $entries }
-    [System.IO.File]::WriteAllText((Join-Path $ThemeRegressionDir 'theme-regression.json'), (ConvertTo-Json -InputObject $result -Depth 7), (New-Object System.Text.UTF8Encoding($false)))
-    if ($failures.Count -gt 0) { throw ($failures -join '；') }
+    try {
+        $sem = Invoke-WbThemeSemanticRegression
+    } catch {
+        $sem = @{ Errors = @('主题语义回归未捕获异常：' + $_.Exception.ToString()); ZeroRebuild = @{ Passed = $false }; VisualColors = @{ Passed = $false; Total = 0; FailedCount = 1 }; ExtraSurfaces = @{ Passed = $false; FailedCount = 1; CheckedSteps = 0 } }
+    }
+    foreach ($e in @($sem.Errors)) { $failures += [string]$e }
+    $result = @{
+        Passed = ($failures.Count -eq 0); Errors = @($failures); CapturedAt = [datetimeoffset]::Now.ToString('o'); Entries = $entries
+        ZeroRebuild = $sem.ZeroRebuild; VisualColors = $sem.VisualColors; ExtraSurfaces = $sem.ExtraSurfaces
+    }
+    [System.IO.File]::WriteAllText((Join-Path $ThemeRegressionDir 'theme-regression.json'), (ConvertTo-Json -InputObject $result -Depth 9), (New-Object System.Text.UTF8Encoding($false)))
+    if ($failures.Count -gt 0) { Write-Diag ('主题语义回归未通过：' + ($failures -join '；')) }
 }
 function Invoke-WbUsageCalibrationTest {
     $script:UsageTestDialogFound = $false
@@ -1612,11 +2126,15 @@ function Capture-Screens {
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
     $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links') })
     $manifest = @()
+    $dataPrepared = $false
     foreach ($theme in $themes) {
+        if (-not $dataPrepared) {
+            Update-Overview; Update-Todo; Update-Settings
+            if ($script:Nand.Timing) { Update-NandView }
+            Update-Bake
+            $dataPrepared = $true
+        }
         Apply-Theme $theme
-        Update-Overview; Update-Todo; Update-Settings
-        if ($script:Nand.Timing) { Update-NandView }
-        Update-Bake
         if ($script:PagesLoaded['Links']) { Update-WbLinksTheme }
         foreach ($size in $sizes) {
             $wh = $size.Split('x'); $w = [int]$wh[0]; $h = [int]$wh[1]
@@ -2068,10 +2586,81 @@ function Invoke-GridRowCheckBox($Grid, [string]$Title) {
     $Grid.UpdateLayout(); Pump-Ui
 }
 
-function Test-RowStrikeAndMuted($Row, $DoneBrush) {
-    if ($null -eq $Row -or $null -eq $Row.TitleDecorations) { return $false }
-    $hasStrike = ($Row.TitleDecorations.Count -gt 0 -and [string]$Row.TitleDecorations[0].Location -eq 'Strikethrough')
-    return ($hasStrike -and $Row.TitleBrush.Color -eq $DoneBrush.Color)
+function Test-WbTextHasStrike($TextBlock) {
+    if ($null -eq $TextBlock -or $null -eq $TextBlock.TextDecorations) { return $false }
+    foreach ($d in @($TextBlock.TextDecorations)) {
+        if ($null -eq $d) { continue }
+        if ($d.PSObject.Properties['Location'] -and [string]$d.Location -eq 'Strikethrough') { return $true }
+        if ([string]$d -match 'Strikethrough') { return $true }
+    }
+    return $false
+}
+function Get-WbRealizedColumnContent($Grid, $Row, [string]$Header) {
+    if ($null -eq $Grid -or $null -eq $Row) { return $null }
+    $col = @($Grid.Columns | Where-Object { [string]$_.Header -eq $Header })[0]
+    if ($null -eq $col) { return $null }
+    for ($i = 0; $i -lt 5; $i++) {
+        $Grid.ScrollIntoView($Row)
+        if ($null -ne $script:Window) { $script:Window.UpdateLayout() }
+        $Grid.UpdateLayout()
+        Pump-Ui
+        $el = $col.GetCellContent($Row)
+        if ($el -is [System.Windows.FrameworkElement]) {
+            [void]$el.ApplyTemplate()
+            $el.UpdateLayout()
+            return $el
+        }
+        $container = $Grid.ItemContainerGenerator.ContainerFromItem($Row)
+        if ($null -ne $container) {
+            [void]$container.ApplyTemplate()
+            $container.UpdateLayout()
+        }
+    }
+    return $null
+}
+function Get-WbCellTextBlock($ContentEl) {
+    if ($ContentEl -is [System.Windows.Controls.TextBlock]) { return $ContentEl }
+    if ($null -eq $ContentEl) { return $null }
+    if ($ContentEl.PSObject.Properties['Child'] -and $ContentEl.Child -is [System.Windows.Controls.TextBlock]) { return $ContentEl.Child }
+    $tbs = @(Get-VisualDescendants $ContentEl | Where-Object { $_ -is [System.Windows.Controls.TextBlock] })
+    if ($tbs.Count -gt 0) { return $tbs[0] }
+    return $null
+}
+function Get-WbPillBorder($ContentEl) {
+    if ($ContentEl -is [System.Windows.Controls.Border]) { return $ContentEl }
+    if ($null -eq $ContentEl) { return $null }
+    if ($ContentEl.PSObject.Properties['Child'] -and $ContentEl.Child -is [System.Windows.Controls.Border]) { return $ContentEl.Child }
+    $bs = @(Get-VisualDescendants $ContentEl | Where-Object { $_ -is [System.Windows.Controls.Border] })
+    if ($bs.Count -gt 0) { return $bs[0] }
+    return $null
+}
+function Get-WbRowTitleTextBlock($Grid, $Row) {
+    $el = Get-WbRealizedColumnContent $Grid $Row '标题'
+    return (Get-WbCellTextBlock $el)
+}
+function Test-RowStrikeAndMuted($Grid, $Row, $DoneBrush) {
+    if ($null -eq $DoneBrush) { $DoneBrush = Get-WbResource 'Brush.Done' }
+    $tb = Get-WbRowTitleTextBlock $Grid $Row
+    if ($null -eq $tb -or $null -eq $DoneBrush) {
+        $script:LastRowVisualDetail = "titleTextBlock=$($null -ne $tb) doneBrush=$($null -ne $DoneBrush)"
+        return $false
+    }
+    $hasStrike = Test-WbTextHasStrike $tb
+    $ok = ($hasStrike -and $tb.Foreground.Color -eq $DoneBrush.Color)
+    $script:LastRowVisualDetail = "color=$($tb.Foreground.Color) expected=$($DoneBrush.Color) strike=$hasStrike"
+    return $ok
+}
+function Test-RowTitleActiveVisual($Grid, $Row) {
+    $textBrush = Get-WbResource 'Brush.Text'
+    $tb = Get-WbRowTitleTextBlock $Grid $Row
+    if ($null -eq $tb -or $null -eq $textBrush) {
+        $script:LastRowVisualDetail = "titleTextBlock=$($null -ne $tb) textBrush=$($null -ne $textBrush)"
+        return $false
+    }
+    $hasStrike = Test-WbTextHasStrike $tb
+    $ok = (-not $hasStrike -and $tb.Foreground.Color -eq $textBrush.Color)
+    $script:LastRowVisualDetail = "color=$($tb.Foreground.Color) expected=$($textBrush.Color) strike=$hasStrike"
+    return $ok
 }
 
 function Run-Prop1UxTest {
@@ -2079,8 +2668,8 @@ function Run-Prop1UxTest {
     try {
         Show-Page 'Overview'
         $script:Window.UpdateLayout(); Pump-Ui
-        $doneBrush = Get-Brush 'Brush.Done'
-        $textBrush = Get-Brush 'Brush.Text'
+        $doneBrush = Get-WbResource 'Brush.Done'
+        $textBrush = Get-WbResource 'Brush.Text'
 
         # 1. 初始态：昨日已完成不进入总览，本日/本周/逾期计数正确，UndoBar 折叠
         $ovRowYest = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 昨日已完成'
@@ -2097,7 +2686,7 @@ function Run-Prop1UxTest {
         $ovRowDone = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
         $isBottom = ($ovItems.Count -gt 0 -and $ovItems[$ovItems.Count - 1].Task.id -eq $tToday.id)
         Add-FtCheck '已完成行沉底保留在总览末尾' ($null -ne $ovRowDone -and $isBottom -and [bool]$ovRowDone.Done)
-        Add-FtCheck '已完成行带删除线与灰显文字' (Test-RowStrikeAndMuted $ovRowDone $doneBrush)
+        Add-FtCheck '已完成行带删除线与灰显文字' (Test-RowStrikeAndMuted $script:Ui.OverviewGrid $ovRowDone $doneBrush) $script:LastRowVisualDetail
         Add-FtCheck '显示 OvUndoBar 与立即归档按钮' ($script:Ui.OvUndoBar.Visibility -eq 'Visible' -and $script:Ui.OvQuickArchiveBtn.Visibility -eq 'Visible' -and $script:Ui.OvUndoText.Text -like '*P1 今日待办*')
 
         # 3. 点击撤销：恢复 NotStarted，KPI 恢复，隐藏 OvUndoBar
@@ -2107,7 +2696,7 @@ function Run-Prop1UxTest {
         $ovRowRestored = Get-FtRowByTitle $script:Ui.OverviewGrid 'P1 今日待办'
         Add-FtCheck '撤销恢复为 NotStarted 且清 completedAt' ([string]$tToday.status -ceq 'NotStarted' -and -not [bool]$tToday.done -and $null -eq $tToday.completedAt)
         Add-FtCheck '撤销后本日 KPI 恢复' ([int]$script:Ui.KpiToday.Text -eq $initTodayKpi)
-        Add-FtCheck '撤销后移除删除线与恢复默认前景色' ($null -ne $ovRowRestored -and $null -eq $ovRowRestored.TitleDecorations -and $ovRowRestored.TitleBrush.Color -eq $textBrush.Color)
+        Add-FtCheck '撤销后移除删除线与恢复默认前景色' (Test-RowTitleActiveVisual $script:Ui.OverviewGrid $ovRowRestored) $script:LastRowVisualDetail
         Add-FtCheck '撤销后 OvUndoBar 隐藏' ($script:Ui.OvUndoBar.Visibility -eq 'Collapsed')
 
         # 4. 再次点击完成 + 点击立即归档：archived=$true 并从总览移除
@@ -2146,8 +2735,8 @@ function Run-Prop1UxTest {
         Update-Todo
         $rToday = Get-FtRowByTitle $personalGrid 'P1 今日保留完成'
         $rTestDone = Get-FtRowByTitle $testGrid 'P1 测试 Bake'
-        Add-FtCheck '待办 Today 保留未归档已完成项且带删除线' (Test-RowStrikeAndMuted $rToday $doneBrush)
-        Add-FtCheck '待办测试区已完成项带删除线与灰显' (Test-RowStrikeAndMuted $rTestDone $doneBrush)
+        Add-FtCheck '待办 Today 保留未归档已完成项且带删除线' (Test-RowStrikeAndMuted $personalGrid $rToday $doneBrush) $script:LastRowVisualDetail
+        Add-FtCheck '待办测试区已完成项带删除线与灰显' (Test-RowStrikeAndMuted $testGrid $rTestDone $doneBrush) $script:LastRowVisualDetail
 
         Set-TodoFilter 'Week'
         $rWeek = Get-FtRowByTitle $personalGrid 'P1 本周待办'

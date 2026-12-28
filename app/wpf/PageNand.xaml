@@ -179,8 +179,7 @@
                           <DataGridTemplateColumn Header="状态" Width="80">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
-                                <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" Margin="8,0"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusText}"/>
+                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Nand.StageStatusText}" ToolTip="{Binding StatusText}"/>
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
