@@ -345,9 +345,18 @@ try {
     $renameDialog = Wait-Window '重命名分组'
     Set-Text $renameDialog 'LinkRenameInput' '取消改名'
     Invoke-ById $renameDialog 'LinkRenameCancel'
+    $focusDeadline = [datetime]::Now.AddSeconds(3)
+    while ([datetime]::Now -lt $focusDeadline) {
+        try {
+            if ($linksSearch -and $linksSearch.Current.IsEnabled -and -not $linksSearch.Current.IsOffscreen) {
+                $linksSearch.SetFocus()
+                break
+            }
+        } catch { }
+        Start-Sleep -Milliseconds 60
+    }
     $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     Add-Result '分组卡片可打开改名弹窗，取消时不写入' ($links.items[0].group -ceq '研发项目')
-    if ($linksSearch) { $linksSearch.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait('^8')
     $settings = Wait-ById $win 'SettingsRootGrid'
     Add-Result 'Ctrl+8 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)

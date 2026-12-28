@@ -1539,49 +1539,10 @@ function Invoke-WbThemeSemanticRegression {
             NandStageGrid = $script:Ui.NandStageGrid.ItemsSource
         }
 
-        $childWin = New-Object System.Windows.Window
-        $childWin.Owner = $script:Window
-        $childWin.Width = 260; $childWin.Height = 120
-        $childWin.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
-        $childWin.Left = 0; $childWin.Top = 0
-        $childWin.Title = 'B2主题子窗口'
-        $childWin.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'Brush.Surface')
-        $childText = New-Object System.Windows.Controls.TextBlock
-        $childText.Text = '子窗口主题文本'
-        $childText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
-        $childWin.Content = $childText
-
-        $ctxMenu = New-Object System.Windows.Controls.ContextMenu
-        $ctxMenu.Style = [System.Windows.Style](Get-WbResource 'Menu.Base')
-        $ctxMenu.PlacementTarget = $script:Ui.NavTodo
-        $ctxMenu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
-        $ctxMenu.StaysOpen = $true
-        $ctxItem = New-Object System.Windows.Controls.MenuItem
-        $ctxItem.Header = '主题菜单项'
-        $ctxItem.Style = [System.Windows.Style](Get-WbResource 'MenuItem.Base')
-        [void]$ctxMenu.Items.Add($ctxItem)
-
-        $popup = New-Object System.Windows.Controls.Primitives.Popup
-        $popup.PlacementTarget = $script:Ui.NavTodo
-        $popup.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
-        $popup.StaysOpen = $true
-        $popupBorder = New-Object System.Windows.Controls.Border
-        $popupBorder.Padding = '8,4'
-        Set-DynamicBackground $popupBorder 'Brush.Surface'
-        $popupText = New-Object System.Windows.Controls.TextBlock
-        $popupText.Text = 'Popup 主题文本'
-        $popupText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
-        $popupBorder.Child = $popupText
-        $popup.Child = $popupBorder
-
         $nandStatusCodesSeen = @{}
         foreach ($step in @('Light', 'Dark', 'Light-after')) {
             $themeName = $(if ($step -eq 'Dark') { 'Dark' } else { 'Light' })
             Set-ThemeAndRefresh $themeName
-            if (-not $childWin.IsVisible) { $childWin.Show() }
-            if (-not $ctxMenu.IsOpen) { $ctxMenu.IsOpen = $true }
-            if (-not $popup.IsOpen) { $popup.IsOpen = $true }
-            $script:Window.UpdateLayout(); Pump-Ui
             $script:Window.UpdateLayout(); Pump-Ui
             $stepRefOk = $true
             foreach ($gk in @('OverviewGrid', 'OverviewTestGrid', 'TodoGrid', 'NandStageGrid')) {
@@ -1756,7 +1717,54 @@ function Invoke-WbThemeSemanticRegression {
                 & $recordColor 'NandStage' "状态列#$nIdx($code)" $step 'Foreground' $(if ($stTb) { $stTb.Foreground.Color } else { $null }) $expectedKey
             }
 
-            # (d) 子窗口 / ContextMenu / Popup 实色
+        }
+
+        # (d) 已打开子窗口 / ContextMenu / Popup 独立往返 Light -> Dark -> Light-after 实色校验（期间不切页、不重开）
+        $childWin = New-Object System.Windows.Window
+        $childWin.Owner = $script:Window
+        $childWin.ShowActivated = $false
+        $childWin.Width = 260; $childWin.Height = 120
+        $childWin.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
+        $childWin.Left = 0; $childWin.Top = 0
+        $childWin.Title = 'B2主题子窗口'
+        $childWin.SetResourceReference([System.Windows.Window]::BackgroundProperty, 'Brush.Surface')
+        $childText = New-Object System.Windows.Controls.TextBlock
+        $childText.Text = '子窗口主题文本'
+        $childText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
+        $childWin.Content = $childText
+
+        $ctxMenu = New-Object System.Windows.Controls.ContextMenu
+        $ctxMenu.Style = [System.Windows.Style](Get-WbResource 'Menu.Base')
+        $ctxMenu.PlacementTarget = $script:Ui.NavTodo
+        $ctxMenu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+        $ctxMenu.StaysOpen = $true
+        $ctxItem = New-Object System.Windows.Controls.MenuItem
+        $ctxItem.Header = '主题菜单项'
+        $ctxItem.Style = [System.Windows.Style](Get-WbResource 'MenuItem.Base')
+        [void]$ctxMenu.Items.Add($ctxItem)
+
+        $popup = New-Object System.Windows.Controls.Primitives.Popup
+        $popup.PlacementTarget = $script:Ui.NavTodo
+        $popup.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+        $popup.StaysOpen = $true
+        $popupBorder = New-Object System.Windows.Controls.Border
+        $popupBorder.Padding = '8,4'
+        Set-DynamicBackground $popupBorder 'Brush.Surface'
+        $popupText = New-Object System.Windows.Controls.TextBlock
+        $popupText.Text = 'Popup 主题文本'
+        $popupText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Brush.Text')
+        $popupBorder.Child = $popupText
+        $popup.Child = $popupBorder
+
+        Set-ThemeAndRefresh 'Light'
+        $childWin.Show()
+        $ctxMenu.IsOpen = $true
+        $popup.IsOpen = $true
+        $script:Window.UpdateLayout(); Pump-Ui
+        foreach ($step in @('Light', 'Dark', 'Light-after')) {
+            if ($step -eq 'Dark') { Set-ThemeAndRefresh 'Dark' }
+            elseif ($step -eq 'Light-after') { Set-ThemeAndRefresh 'Light' }
+            $script:Window.UpdateLayout(); Pump-Ui
             & $addCheck 'ExtraSurfaces' "$step 子窗口/ContextMenu/Popup 均处于打开状态" ($childWin.IsVisible -and $ctxMenu.IsOpen -and $popup.IsOpen) "win=$($childWin.IsVisible) menu=$($ctxMenu.IsOpen) popup=$($popup.IsOpen)"
             & $recordColor 'ChildWindow' '子窗口背景' $step 'Background' $childWin.Background.Color 'Brush.Surface'
             & $recordColor 'ChildWindow' '子窗口文字前景' $step 'Foreground' $childText.Foreground.Color 'Brush.Text'
