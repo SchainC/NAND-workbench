@@ -52,11 +52,9 @@ try {
     Assert-DrawnFont $heading 'Medium' 500
     Assert-DrawnFont $body 'Regular' 400
 
-    $dialogRoot = Import-WpfXaml 'Dialogs.xaml'
-    $panel = $dialogRoot.FindName('TaskDialogPanel')
-    $dialogHeading = $dialogRoot.FindName('TaskDialogHeading')
+    $panel = Import-WpfXaml 'dialogs\DialogTask.xaml'
+    $dialogHeading = $panel.FindName('TaskDialogHeading')
     $dialog = New-Object System.Windows.Window
-    [void]$dialogRoot.Children.Remove($panel)
     $dialog.Content = $panel
     $dialog.Owner = $main
     $dialog.ShowInTaskbar = $false

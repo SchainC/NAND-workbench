@@ -376,15 +376,15 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             $saveReloadSamples.Add($tEnd - $tStart)
         }
 
-        # 10. 弹窗三组对照：单独拆出 Dialogs.xaml 解析、AllowsTransparency、DropShadowEffect
+        # 10. 弹窗三组对照：单独拆出 DialogLink.xaml 解析、AllowsTransparency、DropShadowEffect
         $dlgXamlSamples = New-Object 'System.Collections.Generic.List[double]'
         for ($w = 0; $w -lt 2; $w++) {
-            $fsTmp = [System.IO.File]::OpenRead((Join-Path $wpfDir 'Dialogs.xaml'))
+            $fsTmp = [System.IO.File]::OpenRead((Join-Path $wpfDir 'dialogs\DialogLink.xaml'))
             try { $null = [System.Windows.Markup.XamlReader]::Load($fsTmp, $pc) } finally { $fsTmp.Dispose() }
         }
         for ($i = 0; $i -lt $DlgOpenN; $i++) {
             $t0 = $sw.Elapsed.TotalMilliseconds
-            $fsTmp = [System.IO.File]::OpenRead((Join-Path $wpfDir 'Dialogs.xaml'))
+            $fsTmp = [System.IO.File]::OpenRead((Join-Path $wpfDir 'dialogs\DialogLink.xaml'))
             try { $null = [System.Windows.Markup.XamlReader]::Load($fsTmp, $pc) } finally { $fsTmp.Dispose() }
             $dlgXamlSamples.Add($sw.Elapsed.TotalMilliseconds - $t0)
         }
@@ -395,11 +395,17 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             $paintSamples = New-Object 'System.Collections.Generic.List[double]'
             $totalRuns = 2 + $DlgOpenN
             for ($k = 0; $k -lt $totalRuns; $k++) {
-                $fsDlg = [System.IO.File]::OpenRead((Join-Path $wpfDir 'Dialogs.xaml'))
-                try { $dlgRoot = [System.Windows.Markup.XamlReader]::Load($fsDlg, $pc) } finally { $fsDlg.Dispose() }
-                $panel = $dlgRoot.FindName('LinkDialogPanel')
-                [void]$dlgRoot.Children.Remove($panel)
-                if (-not $KeepShadow) { $panel.Effect = $null }
+                $fsDlg = [System.IO.File]::OpenRead((Join-Path $wpfDir 'dialogs\DialogLink.xaml'))
+                try { $panel = [System.Windows.Markup.XamlReader]::Load($fsDlg, $pc) } finally { $fsDlg.Dispose() }
+                if ($null -eq $panel -or $panel.Name -ne 'LinkDialogPanel') { throw '未加载 LinkDialogPanel' }
+                if ($KeepShadow) {
+                    $shadow = New-Object System.Windows.Media.Effects.DropShadowEffect
+                    $shadow.Color = [System.Windows.Media.Colors]::Black
+                    $shadow.BlurRadius = 18
+                    $shadow.ShadowDepth = 5
+                    $shadow.Opacity = 0.22
+                    $panel.Effect = $shadow
+                } else { $panel.Effect = $null }
 
                 # 只测建窗 + Show + 首帧（XAML 解析已单列，便于精确拆分）
                 $t0 = $sw.Elapsed.TotalMilliseconds
@@ -422,8 +428,8 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
 
                 # 在最后一次打开的弹窗中做预热 5 次 + HotN 次交互重绘
                 if ($k -eq ($totalRuns - 1)) {
-                    $nameBox = $dlgRoot.FindName('LinkNameInput')
-                    $errText = $dlgRoot.FindName('LinkError')
+                    $nameBox = $panel.FindName('LinkNameInput')
+                    $errText = $panel.FindName('LinkError')
                     for ($pw = 0; $pw -lt 5; $pw++) {
                         $nameBox.Text = "预热输入_$pw"
                         $errText.Text = $(if ($pw % 2 -eq 0) { '校验提示文本测试' } else { '' })
@@ -641,7 +647,7 @@ $hotSpec = @(
     @('16. 悬停移出 + 帧回调', 'HoverLeave'),
     @('17. 保存: 仅 C# Upsert 落盘', 'UpsertOnly'),
     @('18. 保存: Upsert+整页重载+帧回调', 'SaveAndReload'),
-    @('19. 弹窗: 仅 Dialogs.xaml 解析', 'DialogsXamlParse'),
+    @('19. 弹窗: 仅 DialogLink.xaml 解析', 'DialogsXamlParse'),
     @('20. 弹窗A(透明+阴影) 开窗出帧', 'DlgShadowTransOpen'),
     @('21. 弹窗A(透明+阴影) 交互重绘', 'DlgShadowTransPaint'),
     @('22. 弹窗B(仅透明无阴影) 开窗出帧', 'DlgTransOnlyOpen'),

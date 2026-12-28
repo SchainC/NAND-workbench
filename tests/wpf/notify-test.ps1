@@ -122,9 +122,9 @@ try {
     $context.BaseUri = [Uri]::new((Join-Path $Repo 'app\wpf') + '\', [UriKind]::Absolute)
     $stream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\MainWindow.xaml'))
     try { $main = [System.Windows.Markup.XamlReader]::Load($stream, $context) } finally { $stream.Dispose() }
-    $dialogStream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\Dialogs.xaml'))
-    try { $dialogs = [System.Windows.Markup.XamlReader]::Load($dialogStream, $context) } finally { $dialogStream.Dispose() }
-    Assert-True ($null -ne $dialogs.FindName('CloseConfirmDialogPanel') -and $null -ne $dialogs.FindName('CloseConfirmDontAsk') -and $null -ne $dialogs.FindName('CloseConfirmExit') -and $null -ne $dialogs.FindName('CloseConfirmTray')) '关闭确认弹窗 XAML 包含复选框和两种关闭动作'
+    $dialogStream = [System.IO.File]::OpenRead((Join-Path $Repo 'app\wpf\dialogs\DialogCloseConfirm.xaml'))
+    try { $closePanel = [System.Windows.Markup.XamlReader]::Load($dialogStream, $context) } finally { $dialogStream.Dispose() }
+    Assert-True ($null -ne $closePanel.FindName('CloseConfirmDialogPanel') -and $null -ne $closePanel.FindName('CloseConfirmDontAsk') -and $null -ne $closePanel.FindName('CloseConfirmExit') -and $null -ne $closePanel.FindName('CloseConfirmTray')) '关闭确认弹窗 XAML 包含复选框和两种关闭动作'
     $main.Width = 420; $main.Height = 300; $main.Left = -10000; $main.Top = 0
     $main.Show()
     Pump-Wpf 200

@@ -1539,12 +1539,23 @@ function Select-ComboText($Combo, [string]$Text) {
     }
     return $false
 }
-function Load-DialogRoot {
-    $path = Join-Path $script:WpfDir 'Dialogs.xaml'
+$script:DialogPanelPaths = @{
+    CloseConfirmDialogPanel = 'dialogs\DialogCloseConfirm.xaml'
+    TaskDialogPanel         = 'dialogs\DialogTask.xaml'
+    ResumeDialogPanel       = 'dialogs\DialogResume.xaml'
+    EtaDialogPanel          = 'dialogs\DialogEta.xaml'
+    LinkDialogPanel         = 'dialogs\DialogLink.xaml'
+    LinkRenameDialogPanel   = 'dialogs\DialogLinkRename.xaml'
+}
+function Load-DialogPanel([string]$PanelName) {
+    if (-not $script:DialogPanelPaths.ContainsKey($PanelName)) { throw "未知对话框面板：$PanelName" }
+    $path = Join-Path $script:WpfDir $script:DialogPanelPaths[$PanelName]
     $pc = New-Object System.Windows.Markup.ParserContext
     $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
     $fs = [System.IO.File]::OpenRead($path)
-    try { return [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+    try { $panel = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+    if ($null -eq $panel -or $panel.Name -cne $PanelName) { throw "对话框面板缺失或名称不匹配：$PanelName（$path）" }
+    return $panel
 }
 function Show-CloseConfirmDialog {
     $d = New-PanelWindow 'CloseConfirmDialogPanel' '关闭个人工作台' -Borderless
@@ -1580,10 +1591,7 @@ function Set-CloseDialogPreference([string]$Choice, [bool]$DontAsk) {
 }
 function New-PanelWindow([string]$PanelName, [string]$Title, [switch]$Borderless) {
     Write-Diag "New-PanelWindow $PanelName"
-    $root = Load-DialogRoot
-    $panel = $root.FindName($PanelName)
-    if ($null -eq $panel) { throw "对话框面板缺失：$PanelName" }
-    [void]$root.Children.Remove($panel)
+    $panel = Load-DialogPanel $PanelName
     $win = New-Object System.Windows.Window
     $win.Title = $Title
     $win.SizeToContent = 'WidthAndHeight'
@@ -1604,7 +1612,7 @@ function New-PanelWindow([string]$PanelName, [string]$Title, [switch]$Borderless
     $win.FontSize = 12
     $win.Content = $panel
     Write-Diag "New-PanelWindow ready $Title"
-    return @{ Window = $win; Root = $root; Panel = $panel }
+    return @{ Window = $win; Root = $panel; Panel = $panel }
 }
 
 function Show-TaskDialog($Task) {

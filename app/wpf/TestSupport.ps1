@@ -1311,22 +1311,25 @@ function Capture-Dialogs([string]$Theme, $Manifest) {
     $specs = @(
         @{ Panel = 'TaskDialogPanel'; Title = '新建待办'; File = 'Dialog-Task'; Setup = { param($root) $root.FindName('TaskTitleInput').Text = 'WPF-弹窗-新建待办'; $root.FindName('TaskDueDate').SelectedDate = [datetime]::Today; $root.FindName('TaskDueTime').Text = '18:00'; $root.FindName('TaskAutoSync').Visibility = 'Collapsed'; $root.FindName('TaskSyncHint').Visibility = 'Collapsed' } },
         @{ Panel = 'ResumeDialogPanel'; Title = '追加续跑段'; File = 'Dialog-Resume'; Setup = { param($root) $root.FindName('ResumeSessionText').Text = (Join-Path (Split-Path -Parent $script:AppDir) 'tests\wpf\fixtures\session100000.dat'); $root.FindName('ResumeRelation').SelectedIndex = 1; $root.FindName('ResumeJsonText').Text = (Join-Path (Split-Path -Parent $script:AppDir) 'tests\wpf\fixtures\QA PE Single.json') } },
-        @{ Panel = 'EtaDialogPanel'; Title = '确认并转待办'; File = 'Dialog-Eta'; Setup = { param($root) $root.FindName('EtaTitleInput').Text = 'Die85 PE Cycle（QA PE Single.json）'; $root.FindName('EtaInfo').Text = '截止：12-04 06:30:00    最近检查点：12-04 06:12:00' } }
+        @{ Panel = 'EtaDialogPanel'; Title = '确认并转待办'; File = 'Dialog-Eta'; Setup = { param($root) $root.FindName('EtaTitleInput').Text = 'Die85 PE Cycle（QA PE Single.json）'; $root.FindName('EtaInfo').Text = '截止：12-04 06:30:00    最近检查点：12-04 06:12:00' } },
+        @{ Panel = 'CloseConfirmDialogPanel'; Title = '关闭个人工作台'; File = 'Dialog-CloseConfirm'; Borderless = $true },
+        @{ Panel = 'LinkDialogPanel'; Title = '新增网址'; File = 'Dialog-Link'; Borderless = $true; Setup = { param($root) $root.FindName('LinkNameInput').Text = '示例网站'; $root.FindName('LinkUrlInput').Text = 'https://example.com/' } },
+        @{ Panel = 'LinkRenameDialogPanel'; Title = '重命名分组'; File = 'Dialog-LinkRename'; Borderless = $true; Setup = { param($root) $root.FindName('LinkRenameInput').Text = '常用网址' } }
     )
     foreach ($spec in $specs) {
-        $d = New-PanelWindow $spec.Panel $spec.Title
-        try { & $spec.Setup $d.Root } catch { }
-        $d.Window.Show()
-        $d.Window.UpdateLayout(); Pump-Ui
-        $element = $d.Panel
-        $w = [int][Math]::Ceiling($element.ActualWidth); $h = [int][Math]::Ceiling($element.ActualHeight)
-        if ($w -gt 0 -and $h -gt 0) {
+        $d = New-PanelWindow $spec.Panel $spec.Title -Borderless:([bool]$spec.Borderless)
+        try {
+            if ($spec.Setup) { & $spec.Setup $d.Root }
+            $d.Window.Show()
+            $d.Window.UpdateLayout(); Pump-Ui
+            $element = $d.Panel
+            $w = [int][Math]::Ceiling($element.ActualWidth); $h = [int][Math]::Ceiling($element.ActualHeight)
+            if ($w -le 0 -or $h -le 0) { throw "弹窗尺寸无效：$Theme $($spec.Panel) $($w)x$h" }
             $name = "$Theme-$($spec.File).png"
             $dialogDpi = Get-WindowDpi $d.Window
             $render = Save-Render $element (Join-Path $ScreenshotDir $name) $w $h $dialogDpi.X $dialogDpi.Y
             $Manifest += @{ Theme = $Theme; Requested = 'Auto'; Logical = "$($w)x$($h)"; Pixels = $render.Pixels; Page = $spec.File; File = $name; Dpi = $dialogDpi.X; DpiX = $dialogDpi.X; DpiY = $dialogDpi.Y }
-        }
-        $d.Window.Close()
+        } finally { $d.Window.Close() }
     }
     return $Manifest
 }
