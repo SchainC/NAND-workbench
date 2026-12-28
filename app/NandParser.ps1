@@ -460,6 +460,7 @@ public static class WbFastSessionParser
         public string FirstText, LastText, How, Name;
         public double FirstProgress, LastProgress;
         public readonly Dictionary<string, bool> Blocks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> BlockFirstTimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
     private sealed class Block
     {
@@ -669,7 +670,12 @@ public static class WbFastSessionParser
                         if (cycleNumber < progress.SegMin) progress.SegMin = cycleNumber;
                         if (cycleNumber > progress.SegMax) progress.SegMax = cycleNumber;
                     }
-                    else if (hasBlock) record.Blocks[blockNumber.ToString(CultureInfo.InvariantCulture)] = true;
+                    else if (hasBlock)
+                    {
+                        string blockName = blockNumber.ToString(CultureInfo.InvariantCulture);
+                        record.Blocks[blockName] = true;
+                        if (!record.BlockFirstTimes.ContainsKey(blockName)) record.BlockFirstTimes[blockName] = timeText;
+                    }
                 }
             }
             match = match.NextMatch();
@@ -679,11 +685,13 @@ public static class WbFastSessionParser
         foreach (var pair in records)
         {
             Record value = pair.Value;
+            var blockFirstTimes = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            foreach (var blockPair in value.BlockFirstTimes) blockFirstTimes[blockPair.Key] = blockPair.Value;
             recordOutput[pair.Key] = new Hashtable
             {
                 { "Count", value.Count }, { "FirstText", value.FirstText }, { "LastText", value.LastText },
                 { "First", LogTime(value.FirstText) }, { "Last", LogTime(value.LastText) },
-                { "Blocks", Keys(value.Blocks) }, { "How", value.How }, { "Name", value.Name },
+                { "Blocks", Keys(value.Blocks) }, { "BlockFirstTimes", blockFirstTimes }, { "How", value.How }, { "Name", value.Name },
                 { "FirstProgress", value.FirstProgress }, { "LastProgress", value.LastProgress }
             };
         }

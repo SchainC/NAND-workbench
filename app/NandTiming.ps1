@@ -232,10 +232,33 @@ function Get-WbTiming {
             $obs = @{}
             foreach ($b in @($record.Blocks)) { $obs[$b] = $true }
             $info['BlockMismatch'] = $false
-            $info['RawGroupsCovered'] = $false
-            if ($step.Kind -eq 'Once' -and $step.Prefix -eq 'readrawdata' -and $step.Groups.Count -gt 0) {
-                $covered = @($step.Groups | Where-Object { $obs.ContainsKey([string]$_.First) }).Count
-                $info['RawGroupsCovered'] = ($covered -eq $step.Groups.Count)
+            # 单次读取步骤按 Block 读记录覆盖的 JSON 计划组统计进度：一条 <block> 记录可能代表整组
+            # （如 240-243），要按计划组范围归并，不能把记录条数直接当成 Block 数。
+            $info['ReadTotal'] = $null; $info['ReadGroups'] = @(); $info['ReadRateSeconds'] = $null
+            if ($step.Kind -eq 'Once' -and $step.Prefix -like 'read*' -and $step.Groups.Count -gt 0) {
+                $info['ReadTotal'] = $step.Groups.Count
+                $groupTimes = @{}
+                $firstTimes = $record['BlockFirstTimes']
+                foreach ($b in @($obs.Keys)) {
+                    $bn = 0L
+                    if (-not [long]::TryParse([string]$b, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$bn)) { continue }
+                    for ($gi = 0; $gi -lt $step.Groups.Count; $gi++) {
+                        $g = $step.Groups[$gi]
+                        if ($bn -lt $g.First -or $bn -gt $g.Last) { continue }
+                        $t = $null
+                        if ($null -ne $firstTimes -and $firstTimes.ContainsKey([string]$b)) { $t = [string]$firstTimes[[string]$b] }
+                        if (-not $groupTimes.ContainsKey($gi)) { $groupTimes[$gi] = $t }
+                        elseif ($t -and ($null -eq $groupTimes[$gi] -or [string]::CompareOrdinal($t, $groupTimes[$gi]) -lt 0)) { $groupTimes[$gi] = $t }
+                        break
+                    }
+                }
+                $info['ReadGroups'] = @($groupTimes.Keys)
+                $times = @($groupTimes.Values | Where-Object { $_ } | Sort-Object)
+                if ($times.Count -ge 2) {
+                    $t0 = ConvertTo-WbLogTime $times[0]; $t1 = ConvertTo-WbLogTime $times[$times.Count - 1]
+                    $span = ($t1 - $t0).TotalSeconds
+                    if ($span -gt 0) { $info['ReadRateSeconds'] = $span / ($times.Count - 1) }
+                }
             }
             if ($obs.Count -gt 0 -and $step.Groups.Count -gt 0) {
                 $planBlocks = @{}
@@ -391,9 +414,30 @@ function Get-WbTiming {
                 $st.RemainingSeconds = [math]::Max(0, [double]$st.FixedSeconds - $st.ObservedSeconds)
                 $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
             }
-            elseif ($infos[$infos.Count - 1].RawGroupsCovered) {
-                $st.Status = 'Done'; $st.RemainingSeconds = 0.0
-                $st.Note = "单次 RAW 读：本段日志已覆盖 JSON 中全部 $($st.GroupCount) 个计划组（按组首 Block 去重核对）"
+            elseif (@($infos | Where-Object { $null -ne $_['ReadTotal'] }).Count -gt 0) {
+                $readTotal = 0; $readGroups = @{}; $readRate = $null; $readRateSeg = $null
+                foreach ($inf in $infos) {
+                    if ($null -eq $inf['ReadTotal']) { continue }
+                    $readTotal = [int]$inf['ReadTotal']
+                    foreach ($gi in @($inf['ReadGroups'])) { $readGroups[[string]$gi] = $true }
+                    if ($null -ne $inf['ReadRateSeconds'] -and $inf['ReadRateSeconds'] -gt 0) { $readRate = [double]$inf['ReadRateSeconds']; $readRateSeg = $inf.Segment }
+                }
+                $covered = $readGroups.Count
+                $st.Progress = $covered; $st.ProgressMax = $readTotal
+                if ($readTotal -gt 0 -and $covered -ge $readTotal) {
+                    $st.Status = 'Done'; $st.RemainingSeconds = 0.0
+                    $st.Note = "单次读：本段日志已覆盖 JSON 中全部 $readTotal 个计划组（按 Block 读记录去重核对）"
+                }
+                elseif ($null -ne $readRate) {
+                    $st.RateSeconds = $readRate; $st.RateSource = "本阶段 Block 读进度实测（$($readRateSeg.Session.Name)）"
+                    $st.RemainingSeconds = ($readTotal - $covered) * $readRate
+                    $st.Status = 'Estimated'
+                    $st.Note = "读步骤进行中：已观测 $covered/$readTotal 个计划组，按 Block 读平均每组 $([math]::Round($readRate, 1)) 秒推算剩余"
+                }
+                else {
+                    $st.Status = 'Unknown'
+                    $st.Note = "读步骤进行中：已观测 $covered/$readTotal 个计划组，暂无可用于测速的检查点"
+                }
             }
             else {
                 $fb = Find-WbFallbackStage $stageList $i $st 'Once' 'Observed'
