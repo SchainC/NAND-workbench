@@ -2547,6 +2547,134 @@ try {
         $evUqEvPath -ne '' -and $evUqStore.LastLoadError.Contains($evUqEvPath) -and $evUqOtherTmp.Count -eq 0) '中转旧主文件核验时暂时不可读不可移动、内存重建回滚与另存均失败、清理阶段解锁后：EvictedOldPrimary 原件仍保留不被 finally 误删（唯一幸存副本完整保留 P_old 字节）' ("LoadOk=$evUqLoadOk Threw=$evUqThrew InvalidOp=$evUqIsInvalidOp Hit=$($evUqRes.Hit) Stage=$($evUqRes.Stage) StillExists=$evUqStillExists BytesMatch=$($evUqStillB64 -ceq $evPOldB64Exact) RecoveryJsons=$($evUqRecoveryJsons.Count) RecReq=$($evUqStore.RecoveryRequired) OtherTmp=$($evUqOtherTmp.Count) Err=$evUqErr StoreErr=$($evUqStore.LastLoadError) Probe=$($evUqRes.Detail)")
     if ($evUqStillExists) { Remove-Item -LiteralPath $evUqEvPath -Force -ErrorAction SilentlyContinue }
 
+    # A3 用纯 C# 启动桩模拟阻塞、失败与空进程句柄。
+    Add-Type -AssemblyName PresentationFramework
+    Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+public sealed class LinkStartStub {
+    public readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
+    public readonly ManualResetEventSlim Gate = new ManualResetEventSlim();
+    public volatile bool Sta, Background;
+    public volatile ProcessStartInfo Last;
+    public int Calls;
+    public Func<ProcessStartInfo,Process> Create() { return Start; }
+    Process Start(ProcessStartInfo psi) {
+        Sta = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+        Background = Thread.CurrentThread.IsBackground;
+        Last = psi;
+        Interlocked.Increment(ref Calls);
+        Entered.Set();
+        Gate.Wait(10000);
+        if (psi.FileName.Contains("fail.example")) throw new Exception(psi.FileName);
+        return null;
+    }
+}
+'@
+    . (Join-Path $Repo 'app\wpf\LinksSupport.ps1')
+    function Get-Brush($Key) { $Key }
+    function Write-AppLog($Message) { $script:launchLogs += $Message }
+    function Wait-LinkResults {
+        $deadline = [datetime]::UtcNow.AddSeconds(3)
+        do {
+            Receive-WbLinkLaunchResults
+            if (!$script:Links.Launcher.HasPendingWork) { return }
+            Start-Sleep -Milliseconds 5
+        } while ([datetime]::UtcNow -lt $deadline)
+        throw '启动器未排空'
+    }
+    $script:launchLogs = @()
+    $script:Window = [Windows.Window]::new()
+    $script:Ui = @{ StatusText=[Windows.Controls.TextBlock]::new() }
+    $script:StateDir = Join-Path $run 'launch-folder'
+    $secret = 'https://user:password@fail.example:8443/private-token?query-secret#fragment-secret'
+    $redacted = [Workbench.Links.LinkLauncher]::SanitizeUrlForLog($secret)
+    Assert-True ([Workbench.Links.LinkLauncher]::SanitizeUrlForLog('ok.example') -eq 'https://ok.example/') '裸域名拒排日志包含规范化目标'
+    Assert-True ($redacted -like 'https://fail.example:8443/*' -and $redacted -notmatch 'user|password|token|secret') 'URL 日志去除凭据、查询、锚点与路径令牌'
+    $stub = [LinkStartStub]::new()
+    $launcher = [Workbench.Links.LinkLauncher]::new(1,$stub.Create())
+    $script:Links = @{
+        Launcher=$launcher; LaunchTimer=[Windows.Threading.DispatcherTimer]::new()
+        LastLaunchSeq=0L; LastFailureSeq=0L; Store=@{ FilePath=(Join-Path $script:StateDir 'links.json') }
+        Items=@(@{ Id='1'; Name='旧'; Url=$secret },@{ Id='2'; Name='新'; Url='ok.example' },@{ Id='3'; Name='非法'; Url='file:///test' })
+        Ui=@{ NoticeText=@{}; NoticeDot=@{}; NoticeBar=@{ Visibility='Collapsed' } }
+    }
+    try {
+        $seq = 0L
+        $reason = ''
+        $invalid = $false
+        try { [void]$launcher.EnqueueOpenUrl('file:///test','bad',[ref]$seq,[ref]$reason) }
+        catch { $invalid = $_.Exception.GetBaseException() -is [ArgumentException] }
+        Assert-True ($invalid -and $stub.Calls -eq 0) '非法 URL 同步抛 ArgumentException'
+        Open-WbLinkById '1'
+        Assert-True ($stub.Entered.Wait(1000) -and $stub.Sta -and $stub.Background -and $stub.Last.UseShellExecute) '在专用后台 STA 上打开'
+        Assert-True ($script:Ui.StatusText.Text -eq '正在打开：旧…' -and $script:Links.LaunchTimer.IsEnabled) '入队仅提示正在打开并启表'
+        Open-WbLinkById '2'
+        $latest = $script:Links.LastLaunchSeq
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $accepted = $launcher.EnqueueOpenUrl('third.example','third',[ref]$seq,[ref]$reason)
+        Assert-True (!$accepted -and $seq -gt $latest -and $reason -like '*繁忙*' -and $sw.ElapsedMilliseconds -lt 250) '有界队列满时即时拒绝并递增序号'
+        $stub.Gate.Set()
+        Wait-LinkResults
+        Assert-True ($script:Ui.StatusText.Text -eq '已在默认浏览器打开：新' -and $script:Links.LastFailureSeq -eq 0 -and !$script:Links.LaunchTimer.IsEnabled -and $stub.Last.FileName -eq 'https://ok.example/') '旧失败不覆盖新成功，规范 URL、空进程句柄与停表'
+        Open-WbLinkById '1'
+        Wait-LinkResults
+        Assert-True ($script:Links.LastFailureSeq -eq $script:Links.LastLaunchSeq -and $script:Links.Ui.NoticeText.Text -like '*无法打开*' -and $script:launchLogs.Count -eq 1 -and $script:launchLogs[0].Contains($redacted) -and $script:launchLogs[0] -notmatch 'password|secret|token') '最新异常只记录脱敏目标'
+        Open-WbLinkById '2'
+        Open-WbLinkById '3'
+        Wait-LinkResults
+        Assert-True ($script:Ui.StatusText.Text -like '*格式*' -and $script:Links.LastFailureSeq -eq $script:Links.LastLaunchSeq) '同步校验失败不被旧成功覆盖'
+        Assert-True ($script:Links.LaunchFailureNoticeActive) '同步启动失败标记当前横幅'
+        Show-WbLinksNotice 'RecoveryRequired 数据保护警告' 'Error'
+        Open-WbLinkById '2'
+        Wait-LinkResults
+        Assert-True (!$script:Links.LaunchFailureNoticeActive -and $script:Links.Ui.NoticeBar.Visibility -eq 'Visible' -and $script:Links.Ui.NoticeText.Text -eq 'RecoveryRequired 数据保护警告') '新启动不清除数据保护警告'
+        Open-WbLinkById '3'
+        Open-WbLinkById '2'
+        Wait-LinkResults
+        Assert-True (!$script:Links.LaunchFailureNoticeActive -and $script:Links.Ui.NoticeBar.Visibility -eq 'Collapsed') '成功入队清除先前启动失败横幅'
+        $calls = $stub.Calls
+        Open-WbLinksDataFolder
+        Wait-LinkResults
+        Assert-True ($stub.Calls -eq $calls -and $script:Links.Ui.NoticeText.Text -like '尚未生成数据目录*') '不可访问或缺失目录不拉起 explorer'
+        # 选择本机未挂载的盘符，避免测试依赖真实 SMB 或触发网络连接。
+        $mounted = [IO.Directory]::GetLogicalDrives()
+        $offline = 90..68 | ForEach-Object { [string][char]$_ + ':\' } | Where-Object { $_ -notin $mounted } | Select-Object -First 1
+        if (!$offline) { $offline = [IO.Path]::Combine($run,'missing-volume') }
+        $savedDir = $script:StateDir
+        $savedFile = $script:Links.Store.FilePath
+        $script:StateDir = [IO.Path]::Combine($offline,'wb-unavailable')
+        $script:Links.Store.FilePath = [IO.Path]::Combine($script:StateDir,'links.json')
+        $script:Links.Ui.NoticeText.Text = ''
+        Open-WbLinksDataFolder
+        Wait-LinkResults
+        Assert-True ($stub.Calls -eq $calls -and $script:Links.Ui.NoticeText.Text -like '尚未生成数据目录*' -and !$script:Links.LaunchTimer.IsEnabled) '离线盘符返回目录缺失提示并停表'
+        $script:StateDir = $savedDir
+        $script:Links.Store.FilePath = $savedFile
+        [void][IO.Directory]::CreateDirectory($script:StateDir)
+        Open-WbLinksDataFolder
+        Wait-LinkResults
+        Assert-True ($script:Links.Ui.NoticeText.Text -like '尚未创建 links.json*' -and $stub.Last.Arguments -eq ('"' + $script:StateDir + '"')) '缺失文件打开所在目录并提示'
+        Write-Utf8NoBom $script:Links.Store.FilePath '[]'
+        Open-WbLinksDataFolder
+        Wait-LinkResults
+        Assert-True ($stub.Last.FileName -eq 'explorer.exe' -and $stub.Last.Arguments -eq ('/select,"' + $script:Links.Store.FilePath + '"')) '已有文件使用 explorer 选中'
+        $stub.Gate.Reset()
+        $stub.Entered.Reset()
+        Open-WbLinkById '2'
+        Assert-True ($stub.Entered.Wait(1000)) '关闭前启动线程已阻塞'
+        Open-WbLinksDataFolder
+        Open-WbLinkById '1'
+        Assert-True ($script:Links.Ui.NoticeText.Text -like '*繁忙*' -and $script:Links.LastFailureSeq -eq $script:Links.LastLaunchSeq) '队列拒绝立即显示警告'
+        $sw.Restart()
+        Stop-WbLinksSupport
+        Assert-True ($sw.ElapsedMilliseconds -lt 250 -and !$script:Links.LaunchTimer.IsEnabled) 'Dispose 不等待阻塞中的启动'
+    } finally { $stub.Gate.Set(); Stop-WbLinksSupport }
+    $deadline = [datetime]::UtcNow.AddSeconds(2)
+    while ($launcher.IsWorkerAlive -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 5 }
+    Assert-True (!$launcher.IsWorkerAlive -and !$launcher.HasPendingWork) '解除阻塞后后台线程退出'
+
     # 42. 正常路径写操作及全部测试结束后的本库临时文件与锁文件残留总检查
     $normTmpDir = Join-Path $run 'normal-paths-no-tmp-check'
     $ntStore = New-Object Workbench.Links.LinkStore($normTmpDir)

@@ -81,10 +81,22 @@
                                   <Ellipse Width="6" Height="6" VerticalAlignment="Center">
                                     <Ellipse.Style>
                                       <Style TargetType="Ellipse">
-                                        <Setter Property="Fill" Value="{DynamicResource Brush.Green}"/>
+                                        <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}"/>
                                         <Style.Triggers>
+                                          <DataTrigger Binding="{Binding StatusText}" Value="可访问">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Green}"/>
+                                          </DataTrigger>
                                           <DataTrigger Binding="{Binding StatusText}" Value="无法访问">
                                             <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                          </DataTrigger>
+                                          <DataTrigger Binding="{Binding StatusText}" Value="超时">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                          </DataTrigger>
+                                          <DataTrigger Binding="{Binding StatusText}" Value="探测队列繁忙">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                          </DataTrigger>
+                                          <DataTrigger Binding="{Binding StatusText}" Value="检查中…">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}"/>
                                           </DataTrigger>
                                         </Style.Triggers>
                                       </Style>

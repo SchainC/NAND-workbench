@@ -402,4 +402,59 @@ Assert-True ([object]::ReferenceEquals($origTaskRef.binding, $origBindingRef) -a
 Assert-True ($script:UiDirty.Overview -and $script:UiDirty.Todo -and $script:redraws -eq $redrawsBeforeRb) 'rollback queues Overview/Todo task refresh when hidden without redrawing'
 $script:Window.IsVisible=$true; Invoke-WbFlushUiDirty
 Assert-True (-not $script:UiDirty.Overview -and [object]::ReferenceEquals($rowObj.Task, $state.tasks[0])) 'visible flush refreshes active page and row.Task still aliases State.tasks after rollback'
+
+# 将主窗口的实际 Closing / Closed 处理程序接到不可见的 WPF 测试窗。
+Add-Type -AssemblyName PresentationFramework
+Add-Type -Path (Join-Path $app 'lib\Workbench.Runtime.dll')
+Add-Type -Path (Join-Path $app 'lib\Workbench.Links.dll')
+. (Join-Path $app 'wpf\LinksSupport.ps1')
+$stopNode = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-WbLaunchAndProbeServices' }, $false)
+. ([scriptblock]::Create($stopNode.Extent.Text))
+function Show-CloseConfirmDialog { return @{ Choice='Cancel' } }
+function Write-Diag($Text) {}
+function Write-Marker {}
+function Stop-NandFolderScan {}
+function Stop-NandJobs {}
+$script:Window = [Windows.Window]::new()
+$script:Window.ShowActivated = $false
+$script:Window.ShowInTaskbar = $false
+$script:Window.Opacity = 0
+$script:Window.Width = $script:Window.Height = 1
+$script:ForceExit = $script:IsAutomatedRun = $script:Closed = $false
+$script:PathProbeService = [Workbench.Runtime.PathProbeService]::new()
+$script:PathProbeTimer = [Windows.Threading.DispatcherTimer]::new()
+$script:Links = @{ Launcher=[Workbench.Links.LinkLauncher]::new(); LaunchTimer=[Windows.Threading.DispatcherTimer]::new() }
+$oldNotify = $global:WbNotify
+try {
+    foreach ($method in 'Add_Closing','Add_Closed') {
+        $handler = $ast.Find({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$script:Window' -and $n.Member.Value -eq $method }, $true)
+        . ([scriptblock]::Create($handler.Extent.Text))
+    }
+    $script:State.settings.confirmClose = $true
+    $script:Window.Show()
+    $script:Window.Close()
+    $script:Window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    Assert-True ($script:Window.IsVisible -and !$script:ClosePromptActive -and !$script:PathProbeService.IsDisposed -and $script:Links.Launcher.IsWorkerAlive) 'Cancel keeps probe and STA launcher alive'
+    $script:State.settings.confirmClose = $false
+    $script:State.settings.closeToTray = $true
+    $global:WbNotify = @{ TrayIcon=$true }
+    $script:Window.Close()
+    Assert-True (!$script:Window.IsVisible -and !$script:Closed) 'Close to tray hides without Closed'
+    $script:Window.Show()
+    $svc = $script:PathProbeService
+    [void]$svc.Submit($run,$svc.NextGeneration(),$true,'LogRoot')
+    $deadline = [datetime]::UtcNow.AddSeconds(3)
+    do { $completed = $svc.DrainResults(); Start-Sleep -Milliseconds 10 } until ($completed.Count -or [datetime]::UtcNow -gt $deadline)
+    Assert-True ($completed[0].State -eq 'Accessible' -and $script:Links.Launcher.IsWorkerAlive) 'Probe succeeds after tray restore'
+    $script:ForceExit = $true
+    $script:PathProbeTimer.Start()
+    $script:Links.LaunchTimer.Start()
+    $script:Window.Close()
+    $deadline = [datetime]::UtcNow.AddSeconds(2)
+    while ($script:Links.Launcher.IsWorkerAlive -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 5 }
+    Assert-True ($script:Closed -and $svc.IsDisposed -and !$script:PathProbeTimer.IsEnabled -and !$script:Links.LaunchTimer.IsEnabled -and !$script:Links.Launcher.IsWorkerAlive) 'Closed stops both timers and disposes both services'
+} finally {
+    $global:WbNotify = $oldNotify
+    Stop-WbLaunchAndProbeServices
+}
 Write-Output "PASS: $script:checks isolated checks ($run)"

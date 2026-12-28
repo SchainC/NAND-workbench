@@ -823,6 +823,175 @@ Write-Output ("DISPOSE_MS=" + [Math]::Round(`$swD.Elapsed.TotalMilliseconds, 1))
     Assert-True ($events[0].StartsWith('Path|')) '首个事件为 Path'
     Assert-True ($events[1].StartsWith('ProbeState|Pending|')) '次事件为 ProbeState=Pending'
     Assert-True ($events[2].StartsWith('StatusText|Pending|')) '末事件为 StatusText=检查中…'
+
+    # 真实设置页模板与 DispatcherTimer，网络探测全部由 C# 桩承接。
+    $appDir = Join-Path $Repo 'app'
+    . (Join-Path $appDir 'TaskStore.ps1')
+    . (Join-Path $appDir 'wpf\WpfResources.ps1')
+    Initialize-WbAppResources (Join-Path $appDir 'wpf')
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $appDir 'WorkbenchWpf.ps1'), [ref]$null, [ref]$null)
+    $names = @('Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices')
+    $names += 'Open-SettingsRoot','Start-SettingsFolder'
+    foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names }, $false)) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+    function Set-DynamicForeground($Control,$Key) { $Control.Foreground = Get-WbResource $Key }
+    function Write-AppLog($Text) { $failures.Add($Text) }
+    $page = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $appDir 'wpf\PageSettings.xaml'), [Text.Encoding]::UTF8))
+    $script:Ui = @{}
+    foreach ($key in 'SettingsRootGrid','SettingsPlanHint','SettingsTest') { $script:Ui[$key] = $page.FindName($key) }
+    $grid = $script:Ui.SettingsRootGrid
+    $cell = $grid.Columns[1].CellTemplate.LoadContent()
+    $cell.DataContext = [Workbench.Runtime.SettingsRootRow]::new('D:\test')
+    $colors = @{ Pending='TextMuted'; Accessible='Green'; Inaccessible='Orange'; Timeout='Orange'; Busy='Orange' }
+    foreach ($key in $colors.Keys) {
+        $cell.DataContext.ProbeState = $key
+        $cell.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        Assert-Equal $cell.Children[0].Fill.Color (Get-WbResource ('Brush.' + $colors[$key])).Color "设置页 $key 圆点实色"
+    }
+    $script:Window = [Windows.Window]::new()
+    $script:PagesLoaded = @{ Settings=$true }
+    $script:State = New-WbState
+    $local = 'D:\test'
+    $unc = '\\server\test'
+    $script:State.settings.logRoots = @($local,$unc)
+    $script:State.settings.planRoot = $unc
+    $fake = [PathProbeTestStubV2]::new()
+    $fake.SetResult($local,$true)
+    $fake.SetResult($unc,$true)
+    $fake.Block($unc)
+    $script:PathProbeService = [Workbench.Runtime.PathProbeService]::new(3000,15000,1,1,4,4,$fake.CreateProbeFunc(),$fake.CreateClassifierFunc())
+    try {
+        Receive-SettingsProbes
+        Start-SettingsProbes -OnlyIfExpired
+        $source = $grid.ItemsSource
+        $grid.SelectedIndex = 1
+        $picked = $grid.SelectedItem
+        Assert-True ($picked.StatusText -eq '检查中…' -and $script:PathProbeTimer.IsEnabled -and $fake.WaitEntered($unc,1000)) '挂起的网络目录保留待检查状态'
+        $script:State.settings.planRoot = '  //server/test/  '
+        $fake.Release($unc)
+        $deadline = [datetime]::UtcNow.AddSeconds(3)
+        while ($script:PathProbeTimer.IsEnabled -and [datetime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 10
+            $grid.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        }
+        Assert-True (!$script:PathProbeTimer.IsEnabled -and $picked.StatusText -eq '可访问' -and $script:Ui.SettingsTest.Text -like '*均可访问' -and $script:Ui.SettingsPlanHint.Text -like '目录可以访问*') '计时器回填日志与计划目录后停表'
+        Assert-True ([object]::ReferenceEquals($source,$grid.ItemsSource) -and [object]::ReferenceEquals($picked,$grid.SelectedItem)) '探测回填保持集合与选中项引用'
+        $dialog = @{ SelectedPath='' }
+        Set-SettingsFolderInitialPath $dialog $unc
+        Set-SettingsFolderInitialPath $dialog 'D:\unknown'
+        Assert-Equal $dialog.SelectedPath '' '网络路径与未命中缓存不预填'
+        Set-SettingsFolderInitialPath $dialog $local
+        Assert-Equal $dialog.SelectedPath $local '已缓存本地路径预填'
+        $script:State.settings.planRoot = $unc
+        $script:PathProbeTimer.Start()
+        Start-SettingsProbes
+        Assert-True (!$script:PathProbeTimer.IsEnabled) '全命中缓存时立即停表'
+        function Wait-SettingsProbeDrain {
+            $deadline = [datetime]::UtcNow.AddSeconds(3)
+            while ($script:PathProbeTimer.IsEnabled -and [datetime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 5
+                Receive-SettingsProbes
+            }
+        }
+        $fake.SetResult($local,$false)
+        $fake.SetResult($unc,$false)
+        [void]$script:PathProbeService.Submit('  D:/test/  ',$script:SettingsProbeGen,$true,'LogRoot')
+        $script:PathProbeTimer.Start()
+        Wait-SettingsProbeDrain
+        Assert-Equal $source[0].StatusText '无法访问' '带空白和不同分隔符的回传按规范化键找到原行'
+        Start-SettingsProbes -ForceRefresh
+        Wait-SettingsProbeDrain
+        $fake.SetResult($local,$true)
+        $fake.SetResult($unc,$true)
+        Start-SettingsProbes
+        Assert-True ($source[0].StatusText -eq '无法访问' -and $script:Ui.SettingsPlanHint.Text -like '无法访问*') '15 秒内普通刷新保留不可访问缓存'
+        Start-SettingsProbes -ForceRefresh
+        Wait-SettingsProbeDrain
+        Assert-True ($source[0].StatusText -eq '可访问' -and $script:Ui.SettingsPlanHint.Text -like '目录可以访问*') '手动刷新绕过日志和计划目录的负缓存'
+        $fake.Block($unc)
+        $script:PathProbeService.ClearCache()
+        Start-SettingsProbes
+        Assert-True ($fake.WaitEntered($unc,1000)) '关闭前挂起网络线程'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Stop-WbLaunchAndProbeServices
+        Assert-True ($watch.ElapsedMilliseconds -lt 500 -and $script:PathProbeService.IsDisposed -and !$script:PathProbeTimer.IsEnabled) '关闭服务不等待挂起 SMB'
+    } finally { $fake.ReleaseAll(); Stop-WbLaunchAndProbeServices; $fake.Dispose() }
+
+    Add-Type -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Diagnostics;
+public sealed class FolderStartStub {
+    public readonly ManualResetEventSlim Gate = new ManualResetEventSlim(true);
+    public readonly ManualResetEventSlim Entered = new ManualResetEventSlim(false);
+    public volatile ProcessStartInfo Last;
+    public volatile bool StaBackground;
+    public volatile bool Fail;
+    public Func<ProcessStartInfo, Process> Create() { return Start; }
+    private Process Start(ProcessStartInfo psi) {
+        Last = psi;
+        StaBackground = Thread.CurrentThread.IsBackground && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+        Entered.Set();
+        Gate.Wait(10000);
+        if (Fail) throw new InvalidOperationException("stub failure");
+        return null;
+    }
+}
+'@
+    $shellStub = [FolderStartStub]::new()
+    $script:SettingsFolderLauncher = [Workbench.Runtime.ShellFolderLauncher]::new($shellStub.Create())
+    $shell = $script:SettingsFolderLauncher
+    $script:StateDir = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'wb folder ' + [guid]::NewGuid().ToString('N'))
+    function Wait-FolderTimer {
+        $deadline = [datetime]::UtcNow.AddSeconds(3)
+        while ($script:SettingsFolderTimer.IsEnabled -and [datetime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 10
+            $grid.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        }
+        Assert-True (!$script:SettingsFolderTimer.IsEnabled) '目录启动回传后停表'
+    }
+    try {
+        [void]$shell.TryOpen($script:StateDir,$false)
+        $deadline = [datetime]::UtcNow.AddSeconds(3)
+        do { $messages = $shell.DrainErrors(); Start-Sleep -Milliseconds 5 } until (!$shell.HasPendingWork -or [datetime]::UtcNow -gt $deadline)
+        Assert-True ($messages.Count -eq 1 -and $messages[0] -like '*无法访问*' -and !$shellStub.Last) '缺失目录回报错误且不启动'
+        $u = @{ SettingsOpenData = [Windows.Controls.Button]::new() }
+        $click = $ast.Find({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -eq '$u.SettingsOpenData' -and $n.Member.Value -eq 'Add_Click' }, $true)
+        . ([scriptblock]::Create($click.Extent.Text))
+        $u.SettingsOpenData.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Wait-FolderTimer
+        Assert-True ([IO.Directory]::Exists($script:StateDir) -and $shellStub.StaBackground -and $shellStub.Last.UseShellExecute -and $shellStub.Last.FileName -eq 'explorer.exe') 'SettingsOpenData 后台 STA 建目录并启动'
+        $picked.Path = $script:StateDir + '\'
+        $shellStub.Last = $null
+        Open-SettingsRoot
+        Wait-FolderTimer
+        Assert-Equal $shellStub.Last.Arguments ('"' + $script:StateDir + '"') '含空格目录去尾斜杠并加引号'
+        $picked.Path = [IO.Path]::GetPathRoot($env:SystemRoot)
+        Open-SettingsRoot
+        Wait-FolderTimer
+        Assert-Equal $shellStub.Last.Arguments $picked.Path '盘根保留反斜杠且无需引号'
+        $shellStub.Fail = $true
+        [void]$shell.TryOpen($picked.Path,$false)
+        $deadline = [datetime]::UtcNow.AddSeconds(3)
+        do { $messages = $shell.DrainErrors(); Start-Sleep -Milliseconds 5 } until (!$shell.HasPendingWork -or [datetime]::UtcNow -gt $deadline)
+        Assert-True ($messages.Count -eq 1 -and $messages[0] -like '*stub failure*') '启动异常进入结果队列，线程可继续处理请求'
+        $shellStub.Fail = $false
+        $shellStub.Entered.Reset()
+        $shellStub.Gate.Reset()
+        [void]$shell.TryOpen($picked.Path,$false)
+        Assert-True ($shellStub.Entered.Wait(1000)) '启动桩已阻塞'
+        $queued = 0
+        for ($i=0; $i -lt 16; $i++) { if ($shell.TryOpen($picked.Path,$false)) { $queued++ } }
+        Assert-True ($queued -eq 16 -and !$shell.TryOpen($picked.Path,$false)) '目录队列满后立即拒绝'
+        $watch.Restart()
+        $shell.Dispose()
+        Assert-True ($watch.ElapsedMilliseconds -lt 500 -and !$shell.HasPendingWork) 'Dispose 不等待阻塞的 explorer'
+    } finally {
+        $shellStub.Gate.Set()
+        Stop-WbLaunchAndProbeServices
+        if ([IO.Directory]::Exists($script:StateDir)) { [IO.Directory]::Delete($script:StateDir) }
+    }
 } catch {
     $failures.Add("EXCEPTION: $($_.Exception.Message) | $($_.ScriptStackTrace)")
 }

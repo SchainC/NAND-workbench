@@ -219,7 +219,8 @@ try {
     $hasSettingsRefresh = ($null -ne $initSettingsAst -and $null -ne $initSettingsAst.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Update-Settings' }, $true))
     Assert-True ($null -ne $initSettingsAst -and -not $hasSettingsRefresh) 'Initialize-Settings does not double-refresh before Show-Page'
 
-    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings')) {
+    $script:AppDir = Join-Path $Repo 'app'
+    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings','Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices')) {
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "Missing WPF function $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -244,7 +245,7 @@ try {
     function Get-SelectedTodo { return $null }
     function Update-TodoTagFilterOptions { }
     function Update-TodoActions { }
-    function Get-SettingsRootRows { return @() }
+    $script:Ui.SettingsRootGrid = [Windows.Controls.DataGrid]::new()
     function Get-SettingsSourceRows { return @() }
     function Update-SettingsRdpHint { }
     $script:State = New-WbState
@@ -344,10 +345,25 @@ try {
     $refTodo = $script:Ui.TodoGrid.ItemsSource
     $refSetRoot = $script:Ui.SettingsRootGrid.ItemsSource
     $refSetSrc = $script:Ui.SettingsSourceGrid.ItemsSource
+    $script:Window.Dispatcher = [Windows.Threading.Dispatcher]::CurrentDispatcher
+    $script:Ui.SettingsRootGrid.SelectedIndex = 0
+    $selectedRoot = $script:Ui.SettingsRootGrid.SelectedItem
+    $script:Ui.SettingsPlanRoot.Text = 'draft-plan'
+    $script:Ui.SettingsSyncMinutes.Text = '71'
+    $beforeExpiry = $script:SettingsProbeGen
+    $script:PathProbeService.ClearCache()
     $script:ovCount = 0; $script:todoCount = 0; $script:setCount = 0
     foreach ($p in @('Overview', 'Todo', 'Settings', 'Links', 'Todo', 'Overview', 'Settings', 'Links', 'Overview')) { Show-Page $p }
     Assert-True ($script:ovCount -eq 0 -and $script:todoCount -eq 0 -and $script:setCount -eq 0) 'Zero-change revisit across Overview/Todo/Settings/Links rebuilds nothing (increments all 0)'
     Assert-True ($null -ne $refOv -and [object]::ReferenceEquals($script:Ui.OverviewGrid.ItemsSource, $refOv) -and [object]::ReferenceEquals($script:Ui.OverviewTestGrid.ItemsSource, $refOvTest) -and [object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $refTodo) -and [object]::ReferenceEquals($script:Ui.SettingsRootGrid.ItemsSource, $refSetRoot) -and [object]::ReferenceEquals($script:Ui.SettingsSourceGrid.ItemsSource, $refSetSrc) -and ($script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count) -eq 4 -and $script:Ui.TodoGrid.Items.Count -eq 4) 'Zero-change revisit keeps every grid ItemsSource reference and row counts unchanged'
+
+    $deadline = [datetime]::UtcNow.AddSeconds(3)
+    while ($script:PathProbeTimer.IsEnabled -and [datetime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 10
+        Receive-SettingsProbes
+    }
+    Assert-True ($script:SettingsProbeGen -gt $beforeExpiry -and !$script:PathProbeTimer.IsEnabled -and $selectedRoot.StatusText -eq '可访问' -and $script:Ui.SettingsPlanHint.Text -like '无法访问*') 'Expired Settings revisit drains probes and updates both statuses'
+    Assert-True ([object]::ReferenceEquals($selectedRoot,$script:Ui.SettingsRootGrid.SelectedItem) -and $script:Ui.SettingsPlanRoot.Text -eq 'draft-plan' -and $script:Ui.SettingsSyncMinutes.Text -eq '71') 'Expired Settings revisit preserves selection and both drafts'
 
     # 临时 ETA（due 为空、binding.eta 有值）不得计入 NextDueBoundaryUtc，归档任务同样排除。
     $nowB = [datetimeoffset]::Now
@@ -673,6 +689,7 @@ try {
     Assert-True ($cInitOk -and $minStoppedC -and $noRedrawWhileMinC -and $cRestoreOk) 'NAND due during Todo minimize refreshes TodoGrid to overdue on restore and syncs NandOverdueIds'
     Assert-True ($script:todoCount -eq $todoCountAfterRestoreC -and $script:ovCount -eq $ovCountAfterRestoreC -and [object]::ReferenceEquals($script:Ui.TodoGrid.ItemsSource, $refTodoAfterRestoreC) -and -not $script:UiDirty.Todo -and -not $script:UiDirty.NavBadge) 'Next 15s UI timer tick after minimized NAND restore causes 0 redraws and keeps TodoGrid.ItemsSource reference'
 } finally {
+    if ($script:PathProbeService) { Stop-WbLaunchAndProbeServices }
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host "Passed: $script:Pass Failed: $script:Fail"

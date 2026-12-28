@@ -716,6 +716,7 @@ function Show-Page([string]$Name) {
     [void](Test-WbLocalDateRollover $now)
     [void](Test-WbTimeBoundaryCrossed 'Overview' $now)
     [void](Test-WbTimeBoundaryCrossed 'Todo' $now)
+    if ($Name -eq 'Settings' -and !$script:UiDirty.Settings) { Start-SettingsProbes -OnlyIfExpired }
     Invoke-WbFlushUiDirty
     if ($Name -eq 'Nand') { Update-NandBindActions }
     if ($Name -eq 'Usage') { Set-WbUsagePageVisible $true }
@@ -3795,28 +3796,181 @@ function Copy-SettingsRdpCommand([switch]$Once) {
         [void][System.Windows.MessageBox]::Show('复制命令失败：' + $_.Exception.Message, '个人工作台')
     }
 }
-function Get-SettingsRootRows {
-    $rows = @()
-    foreach ($root in @(Get-WbLogRoots $script:State)) {
-        $rows += [pscustomobject]@{
-            Path = [string]$root
-            StatusText = $(if ([System.IO.Directory]::Exists($root)) { '可访问' } else { '无法访问' })
-        }
+function Ensure-WbRuntimeLibraryLoaded {
+    if ('Workbench.Runtime.PathProbeService' -as [type]) { return }
+    $dll = [IO.Path]::Combine($script:AppDir, 'lib\Workbench.Runtime.dll')
+    if (-not [IO.File]::Exists($dll)) {
+        throw "找不到运行库：$dll，请运行 tools\build-native-dlls.ps1 -Targets Runtime。"
     }
-    return $rows
+    Add-Type -Path $dll
 }
+
+function Sync-SettingsRootRows {
+    if ($null -eq $script:SettingsRootRows) {
+        $script:SettingsRootRows = [Collections.ObjectModel.ObservableCollection[Workbench.Runtime.SettingsRootRow]]::new()
+        $script:Ui.SettingsRootGrid.ItemsSource = $script:SettingsRootRows
+    }
+    $rows = $script:SettingsRootRows
+    $roots = @(Get-WbLogRoots $script:State)
+    $index = @{}
+    foreach ($row in $rows) { $index[$row.Path] = $row }
+    for ($i = 0; $i -lt $roots.Count; $i++) {
+        $path = $roots[$i]
+        if ($i -lt $rows.Count -and $rows[$i].Path -eq $path) { continue }
+        if ($index.ContainsKey($path)) { $rows.Move($rows.IndexOf($index[$path]), $i) }
+        else { $rows.Insert($i, [Workbench.Runtime.SettingsRootRow]::new($path)) }
+    }
+    while ($rows.Count -gt $roots.Count) { $rows.RemoveAt($rows.Count - 1) }
+    $script:SettingsRowsByPath = @{}
+    foreach ($row in $rows) {
+        $key = [Workbench.Runtime.PathProbeService]::NormalizePathKey($row.Path)
+        $script:SettingsRowsByPath[$key] = $row
+    }
+}
+
+function Update-SettingsProbeSummary {
+    $control = $script:Ui.SettingsTest
+    $count = $script:SettingsRootRows.Count
+    $counts = @{}
+    foreach ($row in $script:SettingsRootRows) { $counts[$row.StatusText]++ }
+    $color = 'Brush.TextMuted'
+    if (!$count) { $control.Text = '尚未设置；只扫描已选目录及其子目录中的 session*.dat。' }
+    elseif ($counts['可访问'] -eq $count) {
+        $control.Text = "$count 个日志目录均可访问"
+        $color = 'Brush.Green'
+    } else {
+        $parts = foreach ($status in '可访问','检查中…','无法访问','超时','探测队列繁忙') {
+            if ($counts[$status]) { "$($counts[$status]) 个$status" }
+        }
+        $control.Text = "$count 个日志目录，" + ($parts -join '，')
+        if ($counts['无法访问'] -or $counts['超时'] -or $counts['探测队列繁忙']) { $color = 'Brush.Orange' }
+    }
+    Set-DynamicForeground $control $color
+}
+
+function Update-SettingsPlanHint($Result) {
+    $hint = $script:Ui.SettingsPlanHint
+    $color = 'Brush.TextMuted'
+    if (!$Result) {
+        $hint.Text = '解析 session 日志里的 <Script> 时，先在这个目录（含子目录）按同名 JSON 查找，再回退到所选 JSON 目录和日志目录。'
+    } elseif ($Result.State -eq 'Accessible') {
+        $hint.Text = '目录可以访问；解析日志脚本时优先在这里（含子目录）查找同名 JSON。'
+        $color = 'Brush.Green'
+    } else {
+        $hint.Text = "$($Result.StatusText)：$($Result.Path)"
+        if ($Result.State -ne 'Pending') { $color = 'Brush.Orange' }
+    }
+    Set-DynamicForeground $hint $color
+}
+
+function Test-SettingsCallbackReady {
+    $dispatcher = $script:Window.Dispatcher
+    return (!$script:Closed -and $dispatcher -and !$dispatcher.HasShutdownStarted -and
+        !$dispatcher.HasShutdownFinished -and $script:PagesLoaded['Settings'])
+}
+
+function Receive-SettingsProbes {
+    $changed = $false
+    foreach ($res in $script:PathProbeService.DrainResults()) {
+        try {
+            if (!(Test-SettingsCallbackReady) -or $res.Generation -ne $script:SettingsProbeGen) { continue }
+            $key = [Workbench.Runtime.PathProbeService]::NormalizePathKey($res.Path)
+            if ($res.Tag -eq 'PlanRoot' -and $key -eq [Workbench.Runtime.PathProbeService]::NormalizePathKey($script:State.settings.planRoot)) {
+                Update-SettingsPlanHint $res
+            } elseif ($res.Tag -eq 'LogRoot') {
+                $row = $script:SettingsRowsByPath[$key]
+                if ($row -and $row.ApplyResult($res, $script:SettingsProbeGen)) { $changed = $true }
+            }
+        } catch { Write-AppLog ('目录探测回填失败：' + $_.Exception.Message) }
+    }
+    if ($script:PathProbeTimer -and !$script:PathProbeService.HasPendingWork) { $script:PathProbeTimer.Stop() }
+    if ($changed -and (Test-SettingsCallbackReady)) { Update-SettingsProbeSummary }
+}
+
+function Start-SettingsProbes([switch]$OnlyIfExpired, [switch]$ForceRefresh) {
+    if (!$script:PathProbeService) {
+        Ensure-WbRuntimeLibraryLoaded
+        $script:PathProbeService = [Workbench.Runtime.PathProbeService]::new()
+    }
+    $svc = $script:PathProbeService
+    $plan = ([string]$script:State.settings.planRoot).Trim()
+    if ($OnlyIfExpired -and !$ForceRefresh -and $null -ne $script:SettingsRootRows) {
+        $expired = $plan -and $svc.IsCacheExpired($plan)
+        foreach ($row in $script:SettingsRootRows) {
+            if ($svc.IsCacheExpired($row.Path)) { $expired = $true; break }
+        }
+        if (!$expired) {
+            if ($script:PathProbeTimer -and !$svc.HasPendingWork) { $script:PathProbeTimer.Stop() }
+            return
+        }
+    } else { Sync-SettingsRootRows }
+    $script:SettingsProbeGen = $svc.NextGeneration()
+    foreach ($row in $script:SettingsRootRows) {
+        $res = $svc.Submit($row.Path, $script:SettingsProbeGen, [bool]$ForceRefresh, 'LogRoot')
+        [void]$row.ApplyResult($res, $script:SettingsProbeGen)
+    }
+    if ($plan) { Update-SettingsPlanHint ($svc.Submit($plan, $script:SettingsProbeGen, [bool]$ForceRefresh, 'PlanRoot')) }
+    else { Update-SettingsPlanHint $null }
+    Update-SettingsProbeSummary
+    if ($svc.HasPendingWork) {
+        if (!$script:PathProbeTimer) {
+            $script:PathProbeTimer = [Windows.Threading.DispatcherTimer]::new()
+            $script:PathProbeTimer.Interval = [TimeSpan]::FromMilliseconds(50)
+            $script:PathProbeTimer.Add_Tick({ Receive-SettingsProbes })
+        }
+        $script:PathProbeTimer.Start()
+    } elseif ($script:PathProbeTimer) { $script:PathProbeTimer.Stop() }
+}
+
+function Set-SettingsFolderInitialPath($Dialog, [string]$Candidate) {
+    $localPath = ''
+    if ($script:PathProbeService -and $script:PathProbeService.TryGetCachedAccessibleLocalPath($Candidate, [ref]$localPath)) {
+        $Dialog.SelectedPath = $localPath
+    }
+}
+
+function Start-SettingsFolder([string]$Path, [bool]$Create) {
+    if (!$script:SettingsFolderLauncher) {
+        Ensure-WbRuntimeLibraryLoaded
+        $script:SettingsFolderLauncher = [Workbench.Runtime.ShellFolderLauncher]::new()
+    }
+    if (!$script:SettingsFolderTimer) {
+        $script:SettingsFolderTimer = [Windows.Threading.DispatcherTimer]::new()
+        $script:SettingsFolderTimer.Interval = [TimeSpan]::FromMilliseconds(50)
+        $script:SettingsFolderTimer.Add_Tick({
+            try {
+                $errors = $script:SettingsFolderLauncher.DrainErrors()
+                if (!$script:SettingsFolderLauncher.HasPendingWork) { $script:SettingsFolderTimer.Stop() }
+                if ($errors.Count -and (Test-SettingsCallbackReady)) {
+                    [void][Windows.MessageBox]::Show($errors[0], '个人工作台')
+                }
+            } catch { Write-AppLog ('目录启动结果处理失败：' + $_.Exception.Message) }
+        })
+    }
+    if ($script:SettingsFolderLauncher.TryOpen($Path, $Create)) { $script:SettingsFolderTimer.Start() }
+    else { [void][Windows.MessageBox]::Show('打开目录队列繁忙，请稍后重试。', '个人工作台') }
+}
+
+function Stop-WbLaunchAndProbeServices {
+    if ($script:PathProbeTimer) { $script:PathProbeTimer.Stop() }
+    if ($script:SettingsFolderTimer) { $script:SettingsFolderTimer.Stop() }
+    if ($script:PathProbeService) { $script:PathProbeService.Dispose() }
+    if ($script:SettingsFolderLauncher) { $script:SettingsFolderLauncher.Dispose() }
+    if (Get-Command Stop-WbLinksSupport -ErrorAction SilentlyContinue) { Stop-WbLinksSupport }
+}
+
 function Add-SettingsRoot([string]$Path) {
     $path = Convert-WbLogRootPath $Path
     if (-not $path) { [void][System.Windows.MessageBox]::Show('请选择日志目录。', '个人工作台'); return }
     $roots = @(Get-WbLogRoots $script:State)
     if (@($roots | Where-Object { [string]$_ -ieq $path }).Count -gt 0) {
-        Update-Settings
+        Update-Settings -ForceRefresh
         return
     }
     Set-WbLogRoots -State $script:State -Roots (@($roots) + @($path))
     Reset-SyncCache
     Save-State
-    Update-Settings
+    Update-Settings -ForceRefresh
     Start-SyncScan $true
 }
 function Remove-SettingsRoot {
@@ -3827,49 +3981,30 @@ function Remove-SettingsRoot {
     Set-WbLogRoots -State $script:State -Roots $roots
     Reset-SyncCache
     Save-State
-    Update-Settings
+    Update-Settings -ForceRefresh
     if ($roots.Count -gt 0) { Start-SyncScan $true }
 }
 function Open-SettingsRoot {
     $selected = $script:Ui.SettingsRootGrid.SelectedItem
     $path = $(if ($null -ne $selected) { [string]$selected.Path } else { '' })
-    if ([System.IO.Directory]::Exists($path)) { Start-Process explorer.exe -ArgumentList ('"' + $path + '"') }
-    else { [void][System.Windows.MessageBox]::Show('目录不存在或无法访问。', '个人工作台') }
+    Start-SettingsFolder $path $false
 }
-function Update-Settings {
+function Update-Settings([switch]$ForceRefresh) {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Settings = $true; return }
     if (-not $script:PagesLoaded['Settings']) { return }
     $u = $script:Ui
     $u.SettingsPlanRoot.Text = [string]$script:State.settings.planRoot
     $u.SettingsSyncMinutes.Text = [string]$script:State.settings.syncMinutes
-    Set-GridItems $u.SettingsRootGrid @(Get-SettingsRootRows)
+    Start-SettingsProbes -ForceRefresh:$ForceRefresh
     Set-GridItems $u.SettingsSourceGrid @(Get-SettingsSourceRows)
     $sourceCount = @($script:State.settings.sessionSources).Count
-    $mirrorPath = $(if ($script:State.settings.logRoot) { (Join-Path $script:State.settings.logRoot '_wb_remote') + '\<测试机IP或主机名>' } else { '尚未设置本地日志目录' })
+    $mirrorPath = $(if ($script:State.settings.logRoot) { [System.IO.Path]::Combine([string]$script:State.settings.logRoot, '_wb_remote') + '\<测试机IP或主机名>' } else { '尚未设置本地日志目录' })
     $u.SettingsSourceHint.Text = "共 $sourceCount 个来源；镜像位置：$mirrorPath。使用当前 Windows 登录身份或 cmdkey 预配置凭据，应用不保存密码。"
-    $planRoot = [string]$script:State.settings.planRoot
-    if ($planRoot -and [System.IO.Directory]::Exists($planRoot)) {
-        $u.SettingsPlanHint.Text = '目录可以访问；解析日志脚本时优先在这里（含子目录）查找同名 JSON。'
-        Set-DynamicForeground $u.SettingsPlanHint 'Brush.Green'
-    }
-    elseif ($planRoot) {
-        $u.SettingsPlanHint.Text = "无法访问：$planRoot"
-        Set-DynamicForeground $u.SettingsPlanHint 'Brush.Orange'
-    }
-    else {
-        $u.SettingsPlanHint.Text = '解析 session 日志里的 <Script> 时，先在这个目录（含子目录）按同名 JSON 查找，再回退到所选 JSON 目录和日志目录。'
-        Set-DynamicForeground $u.SettingsPlanHint 'Brush.TextMuted'
-    }
     $last = '尚未检查'
     if ($script:State.lastSync) { $last = ([datetimeoffset]::Parse([string]$script:State.lastSync)).LocalDateTime.ToString('yyyy-MM-dd HH:mm') }
     $u.SettingsLast.Text = '上次检查：' + $last
     $msgs = @($script:State.syncMessages)
     $u.SettingsMessages.Text = $(if ($msgs.Count -eq 0) { '（暂无）' } else { ($msgs -join "`r`n") })
-    $roots = @(Get-WbLogRoots $script:State)
-    $accessibleRoots = @($roots | Where-Object { [System.IO.Directory]::Exists($_) }).Count
-    if ($roots.Count -eq 0) { $u.SettingsTest.Text = '尚未设置；只扫描已选目录及其子目录中的 session*.dat。'; Set-DynamicForeground $u.SettingsTest 'Brush.TextMuted' }
-    elseif ($accessibleRoots -eq $roots.Count) { $u.SettingsTest.Text = "$($roots.Count) 个日志目录均可访问"; Set-DynamicForeground $u.SettingsTest 'Brush.Green' }
-    else { $u.SettingsTest.Text = "$($roots.Count) 个日志目录，$accessibleRoots 个可访问；无法访问的目录已保留上次 ETA"; Set-DynamicForeground $u.SettingsTest 'Brush.Orange' }
     $rec = switch ([string]$script:Load.RecoveryNotice) {
         'Recovered' { '主状态文件曾无法读取，当前数据已从备份恢复。' }
         'RecoveryRequired' { '状态文件和备份均无法读取。自动保存已暂停，请先备份并手动修复数据文件。' }
@@ -3905,7 +4040,7 @@ function Update-SettingsSyncStatus {
     $u = $script:Ui
     if ($null -eq $u -or $null -eq $u.SettingsLast) { return }
     $sourceCount = @($script:State.settings.sessionSources).Count
-    $mirrorPath = $(if ($script:State.settings.logRoot) { (Join-Path $script:State.settings.logRoot '_wb_remote') + '\<测试机IP或主机名>' } else { '尚未设置本地日志目录' })
+    $mirrorPath = $(if ($script:State.settings.logRoot) { [System.IO.Path]::Combine([string]$script:State.settings.logRoot, '_wb_remote') + '\<测试机IP或主机名>' } else { '尚未设置本地日志目录' })
     $u.SettingsSourceHint.Text = "共 $sourceCount 个来源；镜像位置：$mirrorPath。使用当前 Windows 登录身份或 cmdkey 预配置凭据，应用不保存密码。"
     $last = '尚未检查'
     if ($script:State.lastSync) { $last = ([datetimeoffset]::Parse([string]$script:State.lastSync)).LocalDateTime.ToString('yyyy-MM-dd HH:mm') }
@@ -3948,7 +4083,7 @@ function Save-SettingsRoot {
     $roots = @(Get-WbLogRoots $script:State)
     if ($roots.Count -eq 0) { [void][System.Windows.MessageBox]::Show('请先选择至少一个日志目录。', '个人工作台'); return }
     Update-SyncTimerInterval
-    Update-Settings
+    Update-Settings -ForceRefresh
     Start-SyncScan $true
 }
 function Save-SettingsPlanRoot {
@@ -3956,7 +4091,7 @@ function Save-SettingsPlanRoot {
     if ([string]$script:State.settings.planRoot -cne $planRoot) { Invalidate-NandInput }
     $script:State.settings.planRoot = $planRoot
     Save-State
-    Update-Settings
+    Update-Settings -ForceRefresh
 }
 function Initialize-Settings {
     Ensure-ModuleLoaded @('SessionRemote')
@@ -3968,7 +4103,7 @@ function Initialize-Settings {
                 $dlg.Description = '选择要添加的日志目录'
                 $selected = $script:Ui.SettingsRootGrid.SelectedItem
                 $initial = $(if ($null -ne $selected) { [string]$selected.Path } else { [string]$script:State.settings.logRoot })
-                if ([System.IO.Directory]::Exists($initial)) { $dlg.SelectedPath = $initial }
+                Set-SettingsFolderInitialPath $dlg $initial
                 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Add-SettingsRoot $dlg.SelectedPath }
             } finally { $dlg.Dispose() }
         })
@@ -4002,7 +4137,7 @@ function Initialize-Settings {
             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
             try {
                 $dlg.Description = '选择存放测试 JSON 脚本的目录'
-                if ([System.IO.Directory]::Exists($script:Ui.SettingsPlanRoot.Text)) { $dlg.SelectedPath = $script:Ui.SettingsPlanRoot.Text }
+                Set-SettingsFolderInitialPath $dlg $script:Ui.SettingsPlanRoot.Text
                 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                     $script:Ui.SettingsPlanRoot.Text = $dlg.SelectedPath
                     Save-SettingsPlanRoot
@@ -4014,10 +4149,7 @@ function Initialize-Settings {
             param($s, $e)
             if ($e.Key -eq [System.Windows.Input.Key]::Enter) { Save-SettingsPlanRoot; $e.Handled = $true }
         })
-    $u.SettingsOpenData.Add_Click({
-            if (-not [System.IO.Directory]::Exists($script:StateDir)) { [void][System.IO.Directory]::CreateDirectory($script:StateDir) }
-            Start-Process explorer.exe -ArgumentList ('"' + $script:StateDir + '"')
-        })
+    $u.SettingsOpenData.Add_Click({ Start-SettingsFolder $script:StateDir $true })
     $u.SettingsCopyPath.Add_Click({
             try { [System.Windows.Clipboard]::SetText($script:StateDir) }
             catch { [void][System.Windows.MessageBox]::Show('复制路径失败：' + $_.Exception.Message, '个人工作台') }
@@ -4692,7 +4824,7 @@ function Initialize-ShellAndOverview {
                 if ($script:CurrentPage -eq 'Usage') { Start-WbUsageManualSync }
                 elseif ($script:CurrentPage -eq 'Links' -and $script:PagesLoaded['Links']) { Reload-WbLinksFromStore }
                 elseif ($script:Ui.PageNand.Visibility -eq 'Visible') { Start-NandRecalc }
-                else { Update-Overview; Update-Todo; Update-Settings }
+                else { Update-Overview; Update-Todo; Update-Settings -ForceRefresh:($script:CurrentPage -eq 'Settings') }
                 $e.Handled = $true
             }
         })
@@ -5087,6 +5219,7 @@ try {
         $script:Ui.StripText.Text = '状态文件无法读取且没有可用备份，已新建空状态。'; $script:Ui.StripPanel.Visibility = 'Visible'
     }
 } catch {
+    Stop-WbLaunchAndProbeServices
     $msg = $_.Exception.Message
     try { Write-AppLog ("初始化失败（$($script:InitPhase)）：" + $_.Exception.ToString() + "`r`n" + $_.InvocationInfo.PositionMessage) } catch { }
     if (-not $env:WB_WPF_DIAG) {
@@ -5182,6 +5315,7 @@ try {
     $script:Window.Add_Closed({
             if ($script:Closed) { return }
             $script:Closed = $true
+            Stop-WbLaunchAndProbeServices
             Write-Diag 'Closed'
             try { Stop-NandFolderScan } catch { }
             foreach ($timer in @($script:UiTimer, $script:ReminderTimer, $script:SyncTimer, $script:NandTimer, $script:CloseTimer, $script:UndoTimer)) { try { if ($timer) { $timer.Stop() } } catch { } }
@@ -5255,6 +5389,7 @@ try {
         Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + $PSCommandPath + '"')) -WorkingDirectory $PSScriptRoot
     }
 } catch {
+    Stop-WbLaunchAndProbeServices
     if (Get-Command Stop-WbTraeBackground -ErrorAction SilentlyContinue) { Stop-WbTraeBackground }
     if (Get-Command Stop-WbUsageSupport -ErrorAction SilentlyContinue) { try { Stop-WbUsageSupport } catch { Write-AppLog ('异常退出释放 AI 用量资源失败：' + $_.Exception.Message) } }
     Stop-SyncScan

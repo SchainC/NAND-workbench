@@ -49,10 +49,17 @@ function script:Initialize-WbLinksSupport($Root) {
         Ui               = $ui
         Store            = $store
         Items            = $items
+        Launcher         = [Workbench.Links.LinkLauncher]::new()
+        LaunchTimer      = [Windows.Threading.DispatcherTimer]::new()
+        LastLaunchSeq    = 0L
+        LastFailureSeq   = 0L
+        LaunchFailureNoticeActive = $false
         LastColumnCount  = 0
         RowActionStyle   = $Root.FindResource('Links.RowActionButton')
     }
 
+    $script:Links.LaunchTimer.Interval = [TimeSpan]::FromMilliseconds(50)
+    $script:Links.LaunchTimer.Add_Tick({ Receive-WbLinkLaunchResults })
     $ui.Add.Add_Click({ Show-WbLinkDialog $null })
     $ui.EmptyAdd.Add_Click({ Show-WbLinkDialog $null })
     $ui.OpenData.Add_Click({ Open-WbLinksDataFolder })
@@ -89,6 +96,7 @@ function script:Get-WbLinksColumnCount {
 function script:Show-WbLinksNotice([string]$Message, [string]$Tone = 'Info') {
     if (-not $script:Links) { return }
     $ui = $script:Links.Ui
+    $script:Links.LaunchFailureNoticeActive = $false
     $ui.NoticeText.Text = $Message
     $dotKey = switch ($Tone) {
         'Error' { 'Brush.Red' }
@@ -101,6 +109,7 @@ function script:Show-WbLinksNotice([string]$Message, [string]$Tone = 'Info') {
 
 function script:Hide-WbLinksNotice {
     if (-not $script:Links) { return }
+    $script:Links.LaunchFailureNoticeActive = $false
     $script:Links.Ui.NoticeBar.Visibility = 'Collapsed'
 }
 
@@ -126,30 +135,79 @@ function script:Find-WbLinkById([string]$Id) {
     return $null
 }
 
+function script:Stop-WbLinksSupport {
+    if ($script:Links.LaunchTimer) { $script:Links.LaunchTimer.Stop() }
+    if ($script:Links.Launcher) { $script:Links.Launcher.Dispose() }
+}
+
+function script:Show-WbLaunchFailure([long]$Seq, [string]$Target, [string]$Message, [string]$Tone) {
+    $script:Links.LastFailureSeq = $Seq
+    Show-WbLinksNotice $Message $Tone
+    $script:Links.LaunchFailureNoticeActive = $true
+    if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = $Message }
+    Write-AppLog ("启动失败 #$Seq $Target $Message")
+}
+
+function script:Receive-WbLinkLaunchResults {
+    $links = $script:Links
+    foreach ($res in $links.Launcher.DrainResults()) {
+        try {
+            $dispatcher = $script:Window.Dispatcher
+            if ($script:Closed -or !$dispatcher -or $dispatcher.HasShutdownStarted -or $dispatcher.HasShutdownFinished -or
+                $res.RequestSeq -lt $links.LastLaunchSeq -or $res.RequestSeq -le $links.LastFailureSeq) { continue }
+            if ($res.Status -in 'Failed','RejectedQueueFull') {
+                $tone = if ($res.Status -eq 'RejectedQueueFull' -or $res.Kind -eq 'DataFolder') { 'Warning' } else { 'Error' }
+                Show-WbLaunchFailure $res.RequestSeq $res.SanitizedTarget $res.Message $tone
+            } elseif ($res.Kind -eq 'DataFolder') {
+                if ($res.Message) { Show-WbLinksNotice $res.Message }
+                if ($script:Ui.StatusText) {
+                    $script:Ui.StatusText.Text = if ($res.Message) { $res.Message } else { '已打开数据目录' }
+                }
+            } elseif ($script:Ui.StatusText) {
+                $script:Ui.StatusText.Text = "已在默认浏览器打开：$($res.DisplayName)"
+            }
+        } catch { Write-AppLog '处理网址启动结果失败。' }
+    }
+    if (!$links.Launcher.HasPendingWork) { $links.LaunchTimer.Stop() }
+}
+
+function script:Start-WbLinkLaunch($Item) {
+    $links = $script:Links
+    $seq = 0L
+    $reason = ''
+    $target = 'links.json'
+    try {
+        if ($Item) {
+            $name = $Item.Name
+            $accepted = $links.Launcher.EnqueueOpenUrl($Item.Url, $name, [ref]$seq, [ref]$reason)
+            if (!$accepted) { $target = [Workbench.Links.LinkLauncher]::SanitizeUrlForLog($Item.Url) }
+        } else {
+            $name = '数据目录'
+            $accepted = $links.Launcher.EnqueueOpenDataFolder($links.Store.FilePath, $script:StateDir, [ref]$seq, [ref]$reason)
+        }
+    } catch {
+        # PS 5.1 对抛异常的方法不保证回写 out 参数。
+        $links.LastLaunchSeq = $links.Launcher.LastRequestSeq
+        Show-WbLaunchFailure $links.LastLaunchSeq '' '无法打开，请检查网址格式或默认浏览器设置。' 'Error'
+        return
+    }
+    $links.LastLaunchSeq = $seq
+    if (!$accepted) {
+        Show-WbLaunchFailure $seq $target $reason 'Warning'
+        return
+    }
+    if ($links.LaunchFailureNoticeActive) { Hide-WbLinksNotice }
+    if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = "正在打开：$name…" }
+    if ($links.Launcher.HasPendingWork) { $links.LaunchTimer.Start() }
+}
+
 function script:Open-WbLinksDataFolder {
-    if (-not $script:Links) { return }
-    $file = $script:Links.Store.FilePath
-    if ([System.IO.File]::Exists($file)) {
-        try { Start-Process 'explorer.exe' ('/select,"' + $file + '"') } catch { Show-WbLinksNotice ('打开目录失败：' + $_.Exception.Message) 'Warning' }
-        return
-    }
-    if ([System.IO.Directory]::Exists($script:StateDir)) {
-        try { Start-Process 'explorer.exe' $script:StateDir } catch { Show-WbLinksNotice ('打开目录失败：' + $_.Exception.Message) 'Warning' }
-        Show-WbLinksNotice '尚未创建 links.json，添加第一条网址后将自动生成在该数据目录中。' 'Info'
-        return
-    }
-    Show-WbLinksNotice '尚未生成数据目录，添加第一条网址后将自动创建 links.json。' 'Info'
+    if ($script:Links) { Start-WbLinkLaunch $null }
 }
 
 function script:Open-WbLinkById([string]$Id) {
     $item = Find-WbLinkById $Id
-    if ($null -eq $item) { return }
-    try {
-        [Workbench.Links.LinkValidation]::OpenInDefaultBrowser($item.Url)
-        if ($script:Ui.StatusText) { $script:Ui.StatusText.Text = "已在默认浏览器打开：$($item.Name)" }
-    } catch {
-        Show-WbLinksNotice ("无法打开「$($item.Name)」：$($_.Exception.Message)") 'Error'
-    }
+    if ($item) { Start-WbLinkLaunch $item }
 }
 
 function script:Copy-WbLinkById([string]$Id) {
