@@ -521,6 +521,20 @@ try {
     & $rdpScript -SourceRoots @($relayA, $relayB) -TargetRoot $relayTarget -RunOnce
     Assert-True ([System.IO.File]::Exists((Join-Path $relayTarget 'src_1_relay-a\Log\session000001.dat'))) '多来源中继应按 src_1_<名称> 归档第一个来源'
     Assert-True ([System.IO.File]::Exists((Join-Path $relayTarget 'src_2_relay-b\Log\session000002.dat'))) '多来源中继应按 src_2_<名称> 归档第二个来源'
+    # 17. 日志目录包含不存在的盘符根目录时，来源标注与远程镜像均不得抛“找不到驱动器”。
+    $missingDrive = @('B', 'M', 'Q', 'R', 'Z') | Where-Object { -not [System.IO.Directory]::Exists(($_ + ':\')) } | Select-Object -First 1
+    if (-not $missingDrive) { $missingDrive = 'M' }
+    $missingRoot = ($missingDrive + ':\')
+    $missingState = New-WbState
+    Set-WbLogRoots -State $missingState -Roots @($missingRoot, $mirrorRoot) | Out-Null
+    $labelWithMissingDrive = Get-WbSessionTestComputer -Path (Join-Path $mirrorRoot '_wb_remote\src_a\Lot1\session100000.dat') -State $missingState
+    Assert-True (-not [string]::IsNullOrWhiteSpace($labelWithMissingDrive)) '日志目录含不存在盘符时来源标注不应失败'
+    $mirrorMissingState = New-WbState
+    Set-WbLogRoots -State $mirrorMissingState -Roots @($missingRoot) | Out-Null
+    $mirrorMissingState.settings.sessionSources = @(@{ id = 'src_x'; name = 'x'; uncRoot = (Join-Path $run 'missing-share'); enabled = $true; sameDirJson = $true; user = '' })
+    $mirrorOnMissingRoot = Invoke-WbRemoteMirror -Root $missingRoot -State $mirrorMissingState -Now $now
+    Assert-True (-not $mirrorOnMissingRoot.Ok -and (($mirrorOnMissingRoot.SourceResults[0].Message + ($mirrorOnMissingRoot.Notes -join ' ')) -notmatch '驱动器')) '首个日志目录盘符不存在时远程镜像应返回来源失败而非驱动器异常'
+
 } finally {
     $result = [pscustomobject]@{
         Passed = ($failures.Count -eq 0); Pass = $script:Pass; Fail = $script:Fail; Failures = @($failures.ToArray()); Run = $run

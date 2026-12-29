@@ -124,6 +124,10 @@
                              ToolTip="Bake 取样 (Ctrl+3)" AutomationProperties.Name="Bake 取样">
                   <TextBlock x:Name="NavTextBake" Text="Bake 取样" FontSize="12.5"/>
                 </RadioButton>
+                <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="UsedBlocks"
+                             ToolTip="Block 清单 (Ctrl+9)" AutomationProperties.Name="Block 清单">
+                  <TextBlock x:Name="NavTextUsedBlocks" Text="Block 清单" FontSize="12.5"/>
+                </RadioButton>
                 <RadioButton x:Name="NavTodo" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Todo"
                              ToolTip="待办 (Ctrl+4)" AutomationProperties.Name="待办">
                   <Grid>
@@ -225,7 +229,7 @@
             </Grid>
           </Border>
 
-          <!-- 八个页面 -->
+          <!-- 九个页面 -->
           <Grid Grid.Row="1">
 
             <!-- ==================== 总览 ==================== -->
@@ -367,6 +371,7 @@
             <!-- 非总览页面为空占位，内容由 Page*.xaml 懒加载注入 -->
             <Grid x:Name="PageNand" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageBake" Visibility="Collapsed" Margin="16,12,16,12"/>
+            <Grid x:Name="PageUsedBlocks" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageTodo" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageSettings" Visibility="Collapsed" Margin="16,12,16,12"/>
             <Grid x:Name="PageDppm" Visibility="Collapsed" Margin="16,12,16,12"/>

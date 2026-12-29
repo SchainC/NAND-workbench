@@ -18,6 +18,10 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-workbook-test.p
 # DPPM 页面、表格虚拟化和批次加载／另存／更新
 powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\dppm-ui-test.ps1')
 
+# Block 清单（Used Block List 1.4.1 内置引擎）：核心规则/OOXML 保留/标色/扫描/防护，以及真实窗口 UI 回归
+powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usedblocks-core-test.ps1') -Repo $repo
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tests\wpf\usedblocks-ui-test.ps1') -Repo $repo
+
 # AI 用量 Claude JSONL 增量解析、本地 SQLite 存储和 WPF 呈现
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-claude-test.ps1')
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-store-test.ps1')
@@ -31,7 +35,7 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\trae-comparison-test
 # AI 用量集成：隔离的 Claude 和 TRAE 数据、热力图日期下钻、Bake 日历、双主题双尺寸
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-integration-test.ps1') -Repo $repo
 
-# 七页和其他隔离冒烟场景：DPPM、归档、勾选、单/多 session、手填预计时长等
+# 九个页面和其他隔离冒烟场景：Block 清单、DPPM、归档、勾选、单/多 session、手填预计时长等
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\run-smoke.ps1') -Repo $repo -TempRoot $temp
 
 # 实际 WPF 窗口的 UIAutomation 交互：新建/编辑、搜索、Bake 保存与回填、主题持久化、勾选、快捷键、NAND 转待办、续跑和 ETA 确认
@@ -77,7 +81,7 @@ $env:WB_SMOKE = 'Nand|' + (Join-Path $fixtures 'multi-session100000.dat') + ';' 
 & powershell.exe -NoProfile -STA -File (Join-Path $repo 'app\WorkbenchWpf.ps1') -ScreenshotDir $shots
 ```
 
-生成 `Light/Dark × 1060×680/1320×860 × 七个页面` 共 28 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
+生成 `Light/Dark × 1060×680/1320×860 × 九个页面` 共 36 张主界面 PNG、每个尺寸/主题各 1 张 Bake 固定模式 PNG（共 4 张），以及 6 张弹窗 PNG；`capture-manifest.json` 记录每张图的主题、请求尺寸、实际逻辑尺寸、像素尺寸和从当前窗口 `PresentationSource.CompositionTarget.TransformToDevice` 读取的 `DpiX/DpiY`（不再硬编码 96）。
 
 ## 隔离约定
 

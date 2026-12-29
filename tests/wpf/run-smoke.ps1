@@ -10,7 +10,7 @@ $seed = Join-Path $Repo 'tests\wpf\seed.ps1'
 $fixtures = Join-Path $Repo 'tests\wpf\fixtures'
 $run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
 [void][IO.Directory]::CreateDirectory($run)
-$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Links', 'Settings', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
+$cases = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Links', 'UsedBlocks', 'Settings', 'remote-source', 'archive', 'click', 'nand-single', 'nand-multi', 'estimate', 'recovery')
 $rows = @()
 
 function Get-SmokeSpec([string]$Case) {
@@ -24,6 +24,7 @@ function Get-SmokeSpec([string]$Case) {
         'remote-source' { return @{ Smoke = 'Settings|||remote'; Page = 'Settings' } }
         'Dppm' { return @{ Smoke = 'Dppm|||dppm'; Page = 'Dppm' } }
         'Links' { return @{ Smoke = 'Links|||links'; Page = 'Links' } }
+        'UsedBlocks' { return @{ Smoke = 'UsedBlocks|||usedblocks'; Page = 'UsedBlocks' } }
         default { return @{ Smoke = $Case; Page = $Case } }
     }
 }
@@ -57,7 +58,17 @@ foreach ($case in $cases) {
         if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空：' + $m.SmokeError) }
         if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
         if ([string]$m.Page -ne $spec.Page) { $fail.Add("目标页 $($m.Page) != $($spec.Page)") }
-        if ($m.Pages -ne 8) { $fail.Add("Pages=$($m.Pages)") }
+        if ($m.Pages -ne 9) { $fail.Add("Pages=$($m.Pages)") }
+        if ($case -eq 'UsedBlocks') {
+            $ub = $m.UsedBlocksTest
+            $required = @('DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DataDedupOk', 'ScriptMultiSelectAndEditorOnAdd',
+                'BatchDieWriteOk', 'SingleSelectionSync', 'PerScriptIsolationOk', 'MixedScopeBlankOk', 'SwitchInvalidatesPreview',
+                'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'ScanSkipReported', 'JobStatusUpdated',
+                'ThemeZeroRebuildOk', 'AsyncExportCompleted', 'ExportedValuesOk', 'InputUntouchedAndAtomicOk', 'ExportedHighlightsAndCursorOk',
+                'EditInvalidatesPlan', 'ValidationErrorHandled')
+            if (-not $ub) { $fail.Add('缺少 UsedBlocksTest 结果') }
+            else { foreach ($k in $required) { if (-not [bool]$ub.$k) { $fail.Add("UsedBlock 验证未通过：$k") } } }
+        }
         if ($case -eq 'Links') {
             $l = $m.LinksTest
             if (-not $l -or -not $l.DllLoaded -or -not $l.NavAboveSettings -or -not $l.InitialEmpty -or -not $l.CrudAndFilterPassed -or -not $l.ThemeRefreshed) {
@@ -96,6 +107,7 @@ foreach ($case in $cases) {
             if (-not $r -or $r.SourceCount -ne 1 -or $r.SourceName -ne '隔离测试机' -or $r.SourceUnc -ne '\\test-host\NandLogs' -or $r.SyncMinutes -ne 5 -or $r.GridRows -ne 1) { $fail.Add('远程来源设置页回归失败：' + ($r | ConvertTo-Json -Compress)) }
             if ($r.RootCount -ne 2 -or $r.RootGridRows -ne 2 -or -not $r.RootAddVisible) { $fail.Add('多日志目录添加回归失败：' + ($r | ConvertTo-Json -Compress)) }
             if ((@($r.TestComputerColumnCounts) -join ',') -ne '1' -or (@($r.TestComputers) -join ',') -ne 'test-host,10.0.0.20,本机') { $fail.Add('测试电脑列回归失败：' + ($r | ConvertTo-Json -Compress)) }
+            if (-not $r.MissingDriveSettingsOk -or (@($r.MissingDriveTestComputers) -join ',') -ne 'test-host,10.0.0.20,本机') { $fail.Add('不存在盘符日志目录容错回归失败：' + ($r | ConvertTo-Json -Compress)) }
             if (-not $r.CredButtonVisible -or -not $r.UserPersisted -or -not $r.PasswordCleared -or $r.PasswordLeaked -or
                 -not $r.CredentialPasswordCaptured -or -not $r.PasswordClearedAfterSuccessfulWrite -or -not $r.WriteThenShareFailureDistinct -or -not $r.EmptyPasswordReusesSaved -or
                 -not $r.ExplicitEmptyPasswordWrites -or -not $r.EmptyUserUsesCurrentIdentity -or

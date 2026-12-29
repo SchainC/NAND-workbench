@@ -1048,6 +1048,150 @@ function Test-WbLinkGroupDialog {
     Reload-WbLinksFromStore
 }
 
+function New-WbUsedBlocksSmokeBook([string]$Path) {
+    Add-Type -AssemblyName System.IO.Compression
+    $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $pkg = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    $parts = [ordered]@{
+        '[Content_Types].xml' = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+            '<Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+            '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+            '<Override PartName="/xl/worksheets/notes.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+        '_rels/.rels' = "<Relationships xmlns=`"$pkg`"><Relationship Id=`"rId1`" Type=`"$rel/officeDocument`" Target=`"xl/workbook.xml`"/></Relationships>"
+        'xl/workbook.xml' = "<workbook xmlns=`"$main`" xmlns:r=`"$rel`"><sheets><sheet name=`"CE0`" sheetId=`"1`" r:id=`"rId1`"/><sheet name=`"CE1`" sheetId=`"2`" r:id=`"rId2`"/><sheet name=`"Notes`" sheetId=`"3`" r:id=`"rId3`"/></sheets></workbook>"
+        'xl/_rels/workbook.xml.rels' = "<Relationships xmlns=`"$pkg`"><Relationship Id=`"rId1`" Type=`"$rel/worksheet`" Target=`"worksheets/sheet1.xml`"/><Relationship Id=`"rId2`" Type=`"$rel/worksheet`" Target=`"worksheets/sheet2.xml`"/><Relationship Id=`"rId3`" Type=`"$rel/worksheet`" Target=`"worksheets/notes.xml`"/><Relationship Id=`"rIdSt`" Type=`"$rel/styles`" Target=`"styles.xml`"/></Relationships>"
+        'xl/styles.xml' = "<styleSheet xmlns=`"$main`"><fonts count=`"1`"><font><sz val=`"11`"/><name val=`"Calibri`"/></font></fonts><fills count=`"2`"><fill><patternFill patternType=`"none`"/></fill><fill><patternFill patternType=`"gray125`"/></fill></fills><borders count=`"1`"><border/></borders><cellStyleXfs count=`"1`"><xf numFmtId=`"0`" fontId=`"0`" fillId=`"0`" borderId=`"0`"/></cellStyleXfs><cellXfs count=`"1`"><xf numFmtId=`"0`" fontId=`"0`" fillId=`"0`" borderId=`"0`" xfId=`"0`"/></cellXfs></styleSheet>"
+        'xl/worksheets/sheet1.xml' = "<worksheet xmlns=`"$main`"><dimension ref=`"A1:B3`"/><sheetData><row r=`"1`"><c r=`"A1`" t=`"n`"><v>1</v></c><c r=`"B1`" t=`"n`"><v>2</v></c></row><row r=`"2`"><c r=`"A2`" t=`"n`"><v>62</v></c><c r=`"B2`" t=`"n`"><v>99</v></c></row><row r=`"3`"><c r=`"A3`" t=`"n`"><v>60</v></c></row></sheetData></worksheet>"
+        'xl/worksheets/sheet2.xml' = "<worksheet xmlns=`"$main`"><dimension ref=`"A1:B2`"/><sheetData><row r=`"1`"><c r=`"A1`" t=`"n`"><v>1</v></c><c r=`"B1`" t=`"n`"><v>2</v></c></row><row r=`"2`"><c r=`"A2`" t=`"n`"><v>80</v></c><c r=`"B2`" t=`"n`"><v>81</v></c></row></sheetData></worksheet>"
+        'xl/worksheets/notes.xml' = "<worksheet xmlns=`"$main`"><sheetData><row r=`"1`"><c r=`"A1`" t=`"inlineStr`"><is><t>非目标页保持不动</t></is></c></row></sheetData></worksheet>"
+    }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Create)
+    try {
+        $zip = [System.IO.Compression.ZipArchive]::new($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($k in $parts.Keys) {
+                $entry = $zip.CreateEntry($k, [System.IO.Compression.CompressionLevel]::Optimal)
+                $st = $entry.Open()
+                try { $b = [System.Text.Encoding]::UTF8.GetBytes($parts[$k]); $st.Write($b, 0, $b.Length) } finally { $st.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $fs.Dispose() }
+}
+
+function Invoke-WbUsedBlocksSmokeTest {
+    $script:SmokeUsedBlocks = @{}
+    $r = $script:SmokeUsedBlocks
+    Show-Page 'UsedBlocks'
+    $s = $script:UsedBlocks
+    $u = $s.Ui
+    $r.DllLoaded = [bool]('Workbench.UsedBlocks.UsedBlockEngine' -as [type])
+    $navParent = $script:Ui.NavLinks.Parent
+    $r.LinksAdjacentSettings = ($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1))
+    $r.NavPlacementOk = ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1))
+    $r.InitialStateOk = ($null -eq $s.Plan -and -not $u.Export.IsEnabled -and -not $u.OpenOutput.IsEnabled -and $script:PagesLoaded['UsedBlocks'])
+
+    $dir = Join-Path $script:StateDir 'ubl-smoke'
+    [void][System.IO.Directory]::CreateDirectory($dir)
+    $inXlsx = Join-Path $dir 'input.xlsx'
+    New-WbUsedBlocksSmokeBook $inXlsx
+    $origHash = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $scriptA = Join-Path $dir 'scriptA.json'
+    $scriptB = Join-Path $dir 'scriptB.json'
+    [System.IO.File]::WriteAllText($scriptA, '{"read":{"CE":[0],"specifiedblock":["1-3"]}}', $utf8)
+    [System.IO.File]::WriteAllText($scriptB, '{"root":{"t":{"CE":[1],"specifiedblock":["7"]}}}', $utf8)
+
+    $d1 = Join-Path $dir 'data1'
+    $d2 = Join-Path $dir 'data2'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $d1 'Die_40\run'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $d2 'Die_41'))
+    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\CE_0 B_50.csv'), [byte[]]@(1, 2))
+    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\bad name.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $d2 'Die_41\CE_1 B_60.csv'), [byte[]]@(3))
+
+    Set-WbUsedBlocksExcelPath $inXlsx
+    Add-WbUsedBlocksDataPaths ([string[]]@($d1, $d2, $d1))
+    $r.DataDedupOk = ($s.DataItems.Count -eq 2)
+    Add-WbUsedBlocksScriptFiles ([string[]]@($scriptA, $scriptB))
+    $r.ScriptMultiSelectAndEditorOnAdd = ($s.Jobs.Count -eq 2 -and $u.JobGrid.SelectedItems.Count -eq 2 -and $u.DieEditor.IsEnabled)
+
+    $u.DieEditor.Text = '2'
+    $r.BatchDieWriteOk = ($s.Jobs[0].Dies -eq '2' -and $s.Jobs[1].Dies -eq '2' -and $s.Jobs[0].DiesDisplay -eq '2')
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0])
+    $r.SingleSelectionSync = ($u.DieEditor.Text -eq '2')
+    $u.DieEditor.Text = '1'
+    $r.PerScriptIsolationOk = ($s.Jobs[0].Dies -eq '1' -and $s.Jobs[1].Dies -eq '2')
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0]); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
+    $r.MixedScopeBlankOk = ($u.DieEditor.Text -eq '' -and $u.SelectionHint.Text -match '当前范围不同')
+
+    $u.ColorByScript.IsChecked = $true
+    $r.SwitchInvalidatesPreview = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
+    Start-WbUsedBlocksAnalyze
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.AsyncAnalyzeCompleted = (-not $s.Busy -and $null -ne $s.Plan)
+    if ($s.Plan) {
+        $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 4 -and $s.Plan.TotalAdded -eq 6 -and $s.Plan.TotalOverlap -eq 0)
+        $r.KpiAndTabUpdated = ($u.KpiSource.Text -eq '2 / 2' -and $u.KpiAdded.Text -eq '6' -and $u.TabChanges.IsChecked -and $u.PanelChanges.Visibility -eq 'Visible' -and $u.Export.IsEnabled)
+        $r.GridPopulationOk = ($u.ChangeGrid.Items.Count -eq 4 -and $u.CaseGrid.Items.Count -eq 2 -and $u.LegendGrid.Items.Count -eq 3 -and $u.Detail.Text -match '新增（3）：1-3')
+        $r.ScanSkipReported = ($u.DataSummary.Text -match '跳过 1 个' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '跳过的 CSV 示例')
+        $r.JobStatusUpdated = ($s.Jobs[0].State -eq '1 个 case · 通过' -and $s.Jobs[1].State -eq '1 个 case · 通过')
+    }
+
+    $planRef = $s.Plan
+    $itemsRef = $u.ChangeGrid.ItemsSource
+    Set-ThemeAndRefresh 'Dark'
+    $darkOk = ([object]::ReferenceEquals($s.Plan, $planRef) -and [object]::ReferenceEquals($u.ChangeGrid.ItemsSource, $itemsRef))
+    Set-ThemeAndRefresh 'Light'
+    $r.ThemeZeroRebuildOk = ($darkOk -and $script:Theme -eq 'Light' -and [object]::ReferenceEquals($u.ChangeGrid.ItemsSource, $itemsRef))
+
+    $outFile = Join-Path $dir 'exported.xlsx'
+    $inBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($inXlsx))
+    Start-WbUsedBlocksExportTo $outFile
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $exportOk = (-not $s.Busy -and [System.IO.File]::Exists($outFile) -and $u.OpenOutput.IsEnabled -and [string]::IsNullOrEmpty($s.LastStatusError))
+    $r.AsyncExportCompleted = $exportOk
+    if ($exportOk) {
+        $outBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($outFile))
+        $c1 = $outBook.Sheets[0].ColumnsByDie[1].Blocks
+        $c40 = $outBook.Sheets[0].ColumnsByDie[40].Blocks
+        $c2 = $outBook.Sheets[1].ColumnsByDie[2].Blocks
+        $c41 = $outBook.Sheets[1].ColumnsByDie[41].Blocks
+        $r.ExportedValuesOk = ($c1.Count -eq 5 -and $c1.Contains(1) -and $c1.Contains(3) -and $c1.Contains(62) -and $c40.Count -eq 1 -and $c40.Contains(50) -and $c2.Contains(7) -and $c2.Contains(81) -and $c41.Contains(60))
+        $origHashAfter = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
+        $notesSame = ([System.Convert]::ToBase64String($inBook.Parts['xl/worksheets/notes.xml']) -eq [System.Convert]::ToBase64String($outBook.Parts['xl/worksheets/notes.xml']))
+        $tempLeft = @(Get-ChildItem -LiteralPath $dir -Filter '.used_blocks_*.tmp' -ErrorAction SilentlyContinue).Count
+        $r.InputUntouchedAndAtomicOk = ($origHash -eq $origHashAfter -and $notesSame -and $tempLeft -eq 0)
+        $colorOk = $true
+        foreach ($g in $s.Plan.ColorGroups) {
+            $six = $g.Color.Substring(2)
+            foreach ($kv in $g.Blocks.GetEnumerator()) {
+                $colObj = $outBook.Sheets[[long]$kv.Key.Ce].ColumnsByDie[[long]$kv.Key.Die]
+                foreach ($b in $kv.Value) {
+                    $cols = $outBook.ColorsByStyle[$colObj.Styles[[long]$b]]
+                    if ($cols.Count -ne 1 -or -not $cols.Contains($six)) { $colorOk = $false }
+                }
+            }
+        }
+        $r.ExportedHighlightsAndCursorOk = ($colorOk -and $outBook.LastColor -eq 'FFD49E' -and $s.LastExportSummary -match '3 种颜色')
+    }
+
+    # 输入修改即时失效预览 + 错误提示走页面内说明且不弹窗（自动化模式）
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
+    $u.DieEditor.Text = '5-2'
+    $r.EditInvalidatesPlan = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
+    Start-WbUsedBlocksAnalyze
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.ValidationErrorHandled = (-not $s.Busy -and $null -eq $s.Plan -and -not $u.Export.IsEnabled -and
+        $u.Notes.Text -match '起点大于终点' -and $u.TabNotes.IsChecked -and [string]::IsNullOrEmpty([string]$script:SmokeError))
+}
+
 function Run-Smoke {
     try {
         $parts = $env:WB_SMOKE.Split('|')
@@ -1136,6 +1280,9 @@ function Run-Smoke {
                 ThemeRefreshed     = ($darkOk -and $lightOk)
             }
         }
+        if ($parts.Count -ge 4 -and $parts[3] -eq 'usedblocks' -and $parts[0] -eq 'UsedBlocks') {
+            Invoke-WbUsedBlocksSmokeTest
+        }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'remote' -and $parts[0] -eq 'Settings') {
             $script:Ui.SettingsSourceName.Text = '隔离测试机'
             $script:Ui.SettingsSourceUnc.Text = '\\test-host\NandLogs'
@@ -1176,7 +1323,23 @@ function Run-Smoke {
             Update-NandSessionRows
             foreach ($row in @($script:Ui.NandSessionGrid.Items)) { $smokeTestComputers += [string]$row.TestComputer }
             $smokeColumnCounts += @($script:Ui.NandSessionGrid.Columns | Where-Object { [string]$_.Header -eq '测试电脑' }).Count
+            # 第一个日志目录所在盘符不存在时，设置页镜像提示与测试电脑标注均不应抛错。
+            $missingDrive = @('B', 'M', 'Q', 'R', 'Z') | Where-Object { -not [System.IO.Directory]::Exists(($_ + ':\')) } | Select-Object -First 1
+            if (-not $missingDrive) { $missingDrive = 'M' }
+            $missingRoot = ($missingDrive + ':\')
+            Set-WbLogRoots -State $script:State -Roots @($missingRoot, $smokeRoot1, $smokeRoot2)
+            $missingDriveSettingsOk = $false; $missingDriveComputers = @()
+            try {
+                Update-Settings
+                $missingDriveSettingsOk = $script:Ui.SettingsSourceHint.Text.Contains([System.IO.Path]::Combine($missingRoot, '_wb_remote'))
+                Update-NandSessionRows
+                foreach ($row in @($script:Ui.NandSessionGrid.Items)) { $missingDriveComputers += [string]$row.TestComputer }
+            } catch { }
+            Set-WbLogRoots -State $script:State -Roots @($smokeRoot1, $smokeRoot2)
+            Update-Settings
             $script:SmokeRemote = @{
+                MissingDriveSettingsOk = $missingDriveSettingsOk
+                MissingDriveTestComputers = @($missingDriveComputers)
                 SourceCount = @($script:State.settings.sessionSources).Count
                 SourceName = @($script:State.settings.sessionSources)[0].name
                 SourceUnc = @($script:State.settings.sessionSources)[0].uncRoot
@@ -2166,7 +2329,7 @@ function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks') })
     $manifest = @()
     $dataPrepared = $false
     foreach ($theme in $themes) {

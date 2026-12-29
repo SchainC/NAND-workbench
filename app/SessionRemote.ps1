@@ -180,7 +180,7 @@ function Get-WbSessionTestComputer {
     $full = [System.IO.Path]::GetFullPath($Path)
     foreach ($root in @(Get-WbLogRoots $State)) {
         foreach ($kind in @('remote', 'rdp')) {
-            $base = Join-Path $root $(if ($kind -eq 'remote') { '_wb_remote' } else { '_wb_rdp' })
+            $base = [System.IO.Path]::Combine($root, $(if ($kind -eq 'remote') { '_wb_remote' } else { '_wb_rdp' }))
             try { $relative = Get-WbRemoteRelativePath $base $full } catch { continue }
             $parts = @($relative -split '[\\/]')
             if ($parts.Count -eq 0 -or -not $parts[0]) { continue }
@@ -287,7 +287,7 @@ function Invoke-WbRemoteMirror {
         $result.Notes += '已启用内网来源，但尚未设置本地日志目录'
         return $result
     }
-    $mirrorRoot = Join-Path $Root '_wb_remote'
+    $mirrorRoot = [System.IO.Path]::Combine($Root, '_wb_remote')
     if ($null -eq $State.settings.syncSourceStatus -or $State.settings.syncSourceStatus -isnot [hashtable]) {
         $State.settings.syncSourceStatus = @{}
     }
