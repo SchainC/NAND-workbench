@@ -1,0 +1,163 @@
+<Window x:Class="Workbench.Desktop.Shell.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="个人工作台 (.NET 10 前置部署原型)"
+        Width="1120" Height="720" MinWidth="900" MinHeight="580"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Brush.Canvas}"
+        Foreground="{DynamicResource Brush.Text}"
+        FontFamily="{StaticResource Font.UI}">
+  <Grid Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 顶栏：标题 + 操作按钮 -->
+    <Grid Grid.Row="0" Margin="0,0,0,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+        <TextBlock x:Name="PrototypeTitle" Text="个人工作台 · .NET 10 编译型 WPF 前置原型" Style="{StaticResource Text.H1}"/>
+        <TextBlock x:Name="EnvironmentSummary" Text="正在检测环境…" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="FilterToggleBtn" Content="筛选：全部 (30)" Style="{StaticResource Button.Base}" Margin="0,0,8,0" Click="OnFilterToggleClick"/>
+        <Button x:Name="FolderPickerBtn" Content="选择目录…" Style="{StaticResource Button.Base}" Margin="0,0,8,0" Click="OnFolderPickerClick"/>
+        <Button x:Name="ThemeToggleBtn" Content="深色主题" Style="{StaticResource Button.Base}" Margin="0,0,8,0" Click="OnThemeToggleClick"/>
+        <Button x:Name="HideTrayBtn" Content="隐藏到托盘" Style="{StaticResource Button.Primary}" Click="OnHideToTrayClick"/>
+      </StackPanel>
+    </Grid>
+
+    <!-- 诊断卡片：字体实绘 + 多屏 DPI + 状态目录 -->
+    <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+          <TextBlock x:Name="FontCheckText" Text="字体检查中…" Style="{StaticResource Text.Body}"/>
+          <TextBlock x:Name="FolderResultText" Text="目录选择器：尚未选择（使用 .NET 10 原生 OpenFolderDialog）" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1">
+          <TextBlock x:Name="MonitorInfoText" Text="显示器信息检测中…" Style="{StaticResource Text.Body}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="StartupTimingText" Text="启动耗时统计中…" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- 主内容：左 30 条虚拟化 DataGrid + 右 30 条分组卡片 -->
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="3*"/>
+        <ColumnDefinition Width="12"/>
+        <ColumnDefinition Width="2*"/>
+      </Grid.ColumnDefinitions>
+
+      <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="34"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1" Padding="12,0">
+            <TextBlock x:Name="TaskSectionHeader" Text="合成待办验证表（30 条 · Recycling 虚拟化）" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+          </Border>
+          <DataGrid x:Name="TaskGrid" Grid.Row="1" Style="{StaticResource DataGrid.Base}">
+            <DataGrid.Columns>
+              <DataGridTemplateColumn Header="完成" Width="46">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <CheckBox IsChecked="{Binding Done, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="类型" Width="56" Binding="{Binding Kind}"/>
+              <DataGridTemplateColumn Header="标题" Width="*">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Task.TitleText}"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTemplateColumn Header="进度" Width="74">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <Border Style="{StaticResource Task.StatusPill}" Margin="6,0">
+                      <TextBlock Text="{Binding WorkStatusText}" Style="{StaticResource Task.StatusPillText}"/>
+                    </Border>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTemplateColumn Header="截止" Width="126">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding DueText}" Style="{StaticResource Task.DueText}"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </Border>
+
+      <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="34"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,0,0,1" Padding="12,0">
+            <TextBlock Text="合成书签模板预览（30 条 / 4 组）" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+          </Border>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10">
+            <ItemsControl x:Name="LinksGroupsControl">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="{DynamicResource Brush.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Line}"
+                          BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
+                    <StackPanel>
+                      <Grid Margin="0,0,0,6">
+                        <TextBlock Text="{Binding GroupName}" Style="{StaticResource Text.Section}"/>
+                        <TextBlock Text="{Binding CountText}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                      </Grid>
+                      <ItemsControl ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Grid Margin="0,2">
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                              </Grid.ColumnDefinitions>
+                              <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{StaticResource Text.Body}" TextTrimming="CharacterEllipsis"/>
+                              <TextBlock Grid.Column="1" Text="{Binding DisplayHost}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0"/>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- 底部状态栏 -->
+    <Grid Grid.Row="3" Margin="0,10,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock x:Name="StatusText" Grid.Column="0" Text="就绪（纯隔离原型，未接触生产 data/）" Style="{StaticResource Text.Caption}"/>
+      <TextBlock x:Name="ThemeStatusText" Grid.Column="1" Text="冷白主题" Style="{StaticResource Text.Caption}"/>
+    </Grid>
+  </Grid>
+</Window>

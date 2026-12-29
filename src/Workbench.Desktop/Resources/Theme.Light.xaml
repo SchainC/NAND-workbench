@@ -1,0 +1,25 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="Brush.Canvas" Color="#F7F7F9"/>
+  <SolidColorBrush x:Key="Brush.Sidebar" Color="#EBEBEF"/>
+  <SolidColorBrush x:Key="Brush.Surface" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#F4F4F6"/>
+  <SolidColorBrush x:Key="Brush.SurfaceSubtle" Color="#E8E8ED"/>
+  <SolidColorBrush x:Key="Brush.Border" Color="#DADAE0"/>
+  <SolidColorBrush x:Key="Brush.Line" Color="#E5E5E9"/>
+  <SolidColorBrush x:Key="Brush.Text" Color="#1D1D1F"/>
+  <SolidColorBrush x:Key="Brush.TextMuted" Color="#5D5D66"/>
+  <SolidColorBrush x:Key="Brush.Accent" Color="#005FCA"/>
+  <SolidColorBrush x:Key="Brush.AccentHover" Color="#004FA8"/>
+  <SolidColorBrush x:Key="Brush.AccentSoft" Color="#E4F0FF"/>
+  <SolidColorBrush x:Key="Brush.Red" Color="#C72932"/>
+  <SolidColorBrush x:Key="Brush.RedSoft" Color="#FDECEE"/>
+  <SolidColorBrush x:Key="Brush.Orange" Color="#965300"/>
+  <SolidColorBrush x:Key="Brush.OrangeSoft" Color="#FFF1DB"/>
+  <SolidColorBrush x:Key="Brush.Green" Color="#18753B"/>
+  <SolidColorBrush x:Key="Brush.GreenSoft" Color="#E8F7ED"/>
+  <SolidColorBrush x:Key="Brush.Done" Color="#6D6D77"/>
+  <SolidColorBrush x:Key="Brush.Star" Color="#D97706"/>
+  <SolidColorBrush x:Key="Brush.WindowBorder" Color="#C7C7CF"/>
+  <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF"/>
+</ResourceDictionary>
