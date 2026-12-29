@@ -173,7 +173,7 @@
                             </DataGridTextColumn.ElementStyle>
                           </DataGridTextColumn>
                           <DataGridTextColumn Header="类型" Width="48" Binding="{Binding Kind}" ElementStyle="{StaticResource DataGrid.Center}"/>
-                          <DataGridTextColumn Header="完成 / 目标" Width="96" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
+                          <DataGridTextColumn Header="完成 / 目标" Width="125" Binding="{Binding Progress}" ElementStyle="{StaticResource DataGrid.Number}"/>
                           <DataGridTextColumn Header="观测起止" Width="180" Binding="{Binding ObservedRange}">
                             <DataGridTextColumn.ElementStyle>
                               <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
@@ -191,7 +191,7 @@
                               </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                           </DataGridTemplateColumn>
-                          <DataGridTemplateColumn Header="预计(分)" Width="74">
+                          <DataGridTemplateColumn Header="预估剩余(分)" Width="94">
                             <DataGridTemplateColumn.CellTemplate>
                               <DataTemplate>
                                 <TextBox Text="{Binding EstimateText, Mode=OneWay}" IsReadOnly="{Binding EstimateReadOnly}"

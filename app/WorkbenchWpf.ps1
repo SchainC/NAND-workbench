@@ -2618,7 +2618,9 @@ if ($failed.Count -gt 0) {
     return @{ ChainId = $ChainId; Timing = $null; Error = $msg; MainPlan = $mainPlan }
 }
 try {
-    $timing = Get-WbTiming -Plan $built[0].BasePlan -Segments @($built) -Now $now -Estimates $Estimates -ExternalWaitMinutes $ExternalWait
+    $minutes = @{}
+    if ($Estimates -and $Estimates.PlanHash -eq $built[-1].BasePlan.Sha256) { $minutes = $Estimates.Minutes }
+    $timing = Get-WbTiming -Plan $built[0].BasePlan -Segments @($built) -Now $now -Estimates $minutes -ExternalWaitMinutes $ExternalWait
     foreach ($segment in @($timing.Chain) + @($timing.PreviousSegments)) {
         if ($null -eq $segment -or $null -eq $segment.Session) { continue }
         if (Get-Command New-WbSessionSummary -ErrorAction SilentlyContinue) {
@@ -2782,8 +2784,8 @@ function Update-NandResultSummary {
     }
     $provisional = Test-ProvisionalTiming $t
     $u.NandEta.Text = $(if ($t.Eta) { Format-WbTime $t.Eta } elseif ($provisional) { '待数据补齐' } else { '暂无法估算' })
-    $u.NandEtaSub.Text = $(if ($t.Eta) { '剩余 ' + (Format-WbDuration ($t.KnownSeconds + $t.ExternalWaitSeconds)) } elseif ($provisional) { '缺少未知阶段 ' + @($t.Unknown).Count + ' 项' } elseif ($t.Unknown) { '缺少估算依据' } else { '暂无 ETA' })
-    $u.NandEtaSub.ToolTip = Get-PlanStatusText $t
+    $u.NandEtaSub.Text = $(if ($t.Eta) { '剩余 ' + (Format-WbDuration ($t.KnownSeconds + $t.ExternalWaitSeconds)) } elseif ($provisional) { '已知剩余 ' + (Format-WbDuration $t.ProvisionalSeconds) } elseif ($t.Unknown) { '缺少估算依据' } else { '暂无 ETA' })
+    $u.NandEtaSub.ToolTip = $(if ($provisional) { "另有 $(@($t.Unknown).Count) 项待估，详见诊断" } else { Get-PlanStatusText $t })
     $u.NandDie.Text = 'Die ' + $t.Die
     $u.NandFlow.Text = [string]$t.FlowName
     $u.NandObserved.Text = Format-WbDuration $t.ObservedSeconds
@@ -2809,6 +2811,13 @@ function Update-NandView {
         param($Seconds)
         return (Format-WbDuration $Seconds).Replace(' ', '').Replace('分钟', '分')
     }
+    # 每条链单独保留手填剩余时间。相同步骤名不能跨 Die 或脚本生效。
+    $chainId = [string]$script:Nand.SelectedChain
+    $entry = $script:Nand.Estimates[$chainId]
+    if (-not $entry -or $entry.PlanHash -ne $t.Plan.Sha256) {
+        $entry = @{ PlanHash = $t.Plan.Sha256; Minutes = @{} }
+        $script:Nand.Estimates[$chainId] = $entry
+    }
     $rows = @()
     foreach ($st in $t.Stages) {
         $kindText = $(if ($st.Kind -eq 'Cycle') { '循环' } else { '单次' })
@@ -2818,21 +2827,21 @@ function Update-NandView {
             $doneText = "$progressText/$([int]$st.Duplication)"
         }
         elseif ($null -ne $st.Progress -and $null -ne $st.ProgressMax) {
-            $doneText = "$($st.Progress)/$($st.ProgressMax) 组"
+            $doneText = $(if ($st.ProgressUnit -eq '%') { "$($st.Progress)%" } else { "$($st.Progress)/$($st.ProgressMax) $($st.ProgressUnit)" })
         }
         $obsText = '—'
         if ($null -ne $st.ObservedFirst) {
             $obsEnd = $(if ($st.ObservedFirst.Date -eq $st.ObservedLast.Date) { $st.ObservedLast.ToString('HH:mm:ss') } else { Format-WbTime $st.ObservedLast -Seconds })
             $obsText = (Format-WbTime $st.ObservedFirst -Seconds) + ' ~ ' + $obsEnd
         }
-        $estText = $(if ($script:Nand.Estimates.ContainsKey($st.Key)) { [string]$script:Nand.Estimates[$st.Key] } else { '' })
+        $estText = $(if ($entry.Minutes.ContainsKey($st.Key) -and $st.Status -eq 'UserEstimate') { [string]$entry.Minutes[$st.Key] } else { '' })
         $canEstimate = ($st.Kind -eq 'Once' -and ($st.Status -eq 'Unknown' -or $st.Status -eq 'UserEstimate'))
         $statusText = Get-StageStatusText $st.Status
         $statusBrush = $(if ($st.Status -eq 'Done') { Get-Brush 'Brush.Green' } elseif ($st.Status -in @('Estimated', 'UserEstimate')) { Get-Brush 'Brush.Accent' } elseif ($st.Status -in @('NeedsConfirm', 'Unknown')) { Get-Brush 'Brush.Orange' } else { Get-Brush 'Brush.TextMuted' })
         $rows += (New-Row @{
                 Index = $st.Index; Stage = ($st.Key + '  (' + $st.Folder + ')'); Kind = $kindText; Progress = $doneText
                 ObservedRange = $obsText; Observed = (& $formatStageDuration $st.ObservedSeconds); Remaining = (& $formatStageDuration $st.RemainingSeconds)
-                StatusText = $statusText; StatusBrush = $statusBrush; EstimateText = $estText; EstimateReadOnly = (-not $canEstimate); StageKey = $st.Key; StageInfo = $st
+                StatusText = $statusText; StatusBrush = $statusBrush; EstimateText = $estText; Minutes = $entry.Minutes; EstimateReadOnly = (-not $canEstimate); StageKey = $st.Key; StageInfo = $st
             })
     }
     $script:Nand.UpdatingList = $true
@@ -2869,20 +2878,31 @@ function Update-NandDetail {
             }
         }
         if ($st.Kind -eq 'Once' -and $null -ne $st.Progress -and $null -ne $st.ProgressMax) {
-            [void]$sb.AppendLine("读取进度：已观测 $($st.Progress)/$($st.ProgressMax) 个计划组（按日志 Block 读记录）")
+            if ($st.ProgressUnit -eq '%') { [void]$sb.AppendLine("本轮进度 $($st.Progress)%") }
+            else { [void]$sb.AppendLine("已观测 $($st.Progress)/$($st.ProgressMax) $($st.ProgressUnit)") }
+        }
+        if ($st.WorkTotal -gt 0 -and $st.Prefix -ne 'pagerd') {
+            $scope = "计划 $($st.BlockCount) 个 Block，共 $($st.GroupCount) 组"
+            if ($st.PageCount) { $scope += "，每个 Block 选 $($st.PageCount) 页" }
+            if ($st.WorkUnit -eq '页组') { $scope += '，每 3 页计一个检查点' }
+            if ($st.Kind -eq 'Once') { $scope += "，工作量 $($st.WorkTotal) $($st.WorkUnit)" }
+            [void]$sb.AppendLine($scope)
         }
         if ($null -ne $st.ObservedFirst) {
             [void]$sb.AppendLine("已观测：$(Format-WbTime $st.ObservedFirst -Seconds) ~ $(Format-WbTime $st.ObservedLast -Seconds)，计 $(Format-WbDuration $st.ObservedSeconds)")
         }
         if ($st.Status -eq 'Estimated' -and $st.Kind -eq 'Once') { [void]$sb.AppendLine("依据：$($st.RateSource)，剩余 $(Format-WbDuration $st.RemainingSeconds)") }
-        if ($st.Status -eq 'UserEstimate') { [void]$sb.AppendLine("依据：用户填写的预计时长，剩余 $(Format-WbDuration $st.RemainingSeconds)") }
+        if ($st.Status -eq 'UserEstimate') { [void]$sb.AppendLine("用户填写的剩余时间  $(Format-WbDuration $st.RemainingSeconds)") }
         if ($st.Note) { [void]$sb.AppendLine("说明：$($st.Note)") }
     }
     $historyText = $(if ($t.PreviousSegments.Count -gt 0) { "，另有 $($t.PreviousSegments.Count) 个旧段作参考" } else { '' })
     [void]$sb.AppendLine("时间基准：$($t.LatestSessionName) 的最后记录 $(Format-WbTime $t.LastEventTime -Seconds)；$(Get-PlanStatusText $t)")
     [void]$sb.AppendLine("--- 当前结果：流程 $($t.FlowName)，Die $($t.Die)，项目 $($t.Plan.Name)，当前脚本 session $($t.Chain.Count) 个$historyText，当前脚本有效观测 $(Format-WbDuration $t.ObservedSeconds)（首末跨度 $(Format-WbDuration $t.WallSeconds)）")
     if ($t.Eta -and $t.FirstEventTime) { [void]$sb.AppendLine("总时长：首条记录 $(Format-WbTime $t.FirstEventTime -Seconds) → 预计结束 $(Format-WbTime $t.Eta -Seconds)，计 $(Format-WbDuration ($t.Eta - $t.FirstEventTime).TotalSeconds)") }
-    elseif (Test-ProvisionalTiming $t) { [void]$sb.AppendLine("暂不生成截止时间：缺少未知阶段 $($t.Unknown -join '、')；数据补齐后自动写入并计入统计") }
+    elseif (Test-ProvisionalTiming $t) {
+        [void]$sb.AppendLine("已知阶段预计还需 $(Format-WbDuration $t.ProvisionalSeconds)")
+        [void]$sb.AppendLine("待估阶段 $($t.Unknown -join '、')")
+    }
     foreach ($gp in @($t.Gaps)) {
         if ($gp.Seconds -gt 1800) { [void]$sb.AppendLine("空档：$($gp.From) → $($gp.To) 之间 $(Format-WbDuration $gp.Seconds) 未计入机台耗时") }
     }
@@ -2968,7 +2988,9 @@ function Start-NandRecalc {
             $segs = @($snap.Groups[$chainId])
             $ps = [powershell]::Create()
             $ps.RunspacePool = $n.Pool
-            [void]$ps.AddScript($script:NandChainCode).AddArgument($script:AppDir).AddArgument($chainId).AddArgument($segs).AddArgument($snap.Json).AddArgument($n.Estimates).AddArgument($snap.External).AddArgument($nowIso).AddArgument($snap.PlanRoot).AddArgument($snap.ManualJson)
+            $entry = $n.Estimates[$chainId]
+            if ($entry) { $entry = @{ PlanHash = $entry.PlanHash; Minutes = $entry.Minutes.Clone() } }
+            [void]$ps.AddScript($script:NandChainCode).AddArgument($script:AppDir).AddArgument($chainId).AddArgument($segs).AddArgument($snap.Json).AddArgument($entry).AddArgument($snap.External).AddArgument($nowIso).AddArgument($snap.PlanRoot).AddArgument($snap.ManualJson)
             $n.Jobs += @{ ChainId = $chainId; Ps = $ps; Async = $ps.BeginInvoke() }
         }
         $n.Generation = $gen
@@ -3038,6 +3060,7 @@ function New-EtaBinding($t) {
         die = [string]$t.Die; script = $scriptText; planPath = $t.Plan.Path; planHash = $t.Plan.Sha256; segments = $segs
         lastEventTime = $(if ($null -ne $t.LastEventTime) { $t.LastEventTime.ToString('o') } else { $null })
         eta = $(if (-not $provisional -and $null -ne $due) { ([datetimeoffset]$due).ToString('o') } else { $null })
+        timingVersion = $t.TimingVersion
         etaKind = $(if ($provisional) { 'provisional' } else { 'final' })
         provisionalEta = $null
         unknownStages = @($t.Unknown); knownSeconds = [double]$t.KnownSeconds; externalWaitSeconds = [double]$t.ExternalWaitSeconds
@@ -3971,6 +3994,7 @@ foreach ($t in @($state.tasks)) {
     if (@($res.Updated) -contains $t.id) {
         $updates[$t.id] = @{
             due = $t.due; lastEventTime = $t.binding.lastEventTime; eta = $t.binding.eta; lastAutoUpdate = $t.lastAutoUpdate
+            timingVersion = $t.binding.timingVersion
             etaKind = $t.binding.etaKind; provisionalEta = $t.binding.provisionalEta
             unknownStages = @($t.binding.unknownStages); knownSeconds = $t.binding.knownSeconds; externalWaitSeconds = $t.binding.externalWaitSeconds
         }
@@ -4166,6 +4190,7 @@ function Complete-SyncScan {
             if (-not $task.autoSync -and -not $fillDue -and -not $clearProvisionalDue) { continue }
             $task.due = $u.due; $task.lastAutoUpdate = $u.lastAutoUpdate
             $task.binding.lastEventTime = $u.lastEventTime; $task.binding.eta = $u.eta
+            $task.binding.timingVersion = $u.timingVersion
             $task.binding.etaKind = $u.etaKind; $task.binding.provisionalEta = $u.provisionalEta
             $task.binding.unknownStages = @($u.unknownStages)
             $task.binding.knownSeconds = $u.knownSeconds; $task.binding.externalWaitSeconds = $u.externalWaitSeconds
@@ -4528,6 +4553,9 @@ function Remove-NandSelectedSessions {
         $script:Nand.Segments = @($script:Nand.Segments | Where-Object { -not $paths.Contains([System.IO.Path]::GetFullPath([string]$_.SessionPath)) })
         Stop-NandJobs; $script:Nand.Generation++; $script:Nand.Results = @(); $script:Nand.Timing = $null
         $remainingChains = @($script:Nand.Segments | ForEach-Object { [string]$_.ChainId })
+        foreach ($chain in @($script:Nand.Estimates.Keys)) {
+            if ($chain -notin $remainingChains) { $script:Nand.Estimates.Remove($chain) }
+        }
         if ($remainingChains.Count -eq 0) { $script:Nand.SelectedChain = $null }
         elseif (-not ($remainingChains -contains [string]$script:Nand.SelectedChain)) { $script:Nand.SelectedChain = $remainingChains[0] }
         Update-NandSessionRows; Update-NandResultSummary; Clear-NandResultView
@@ -4654,17 +4682,17 @@ function Initialize-Nand {
             if ($row.EstimateReadOnly) { return }
             $key = [string]$row.StageKey
             $text = ([string]$tb.Text).Trim()
-            $old = $(if ($script:Nand.Estimates.ContainsKey($key)) { [string]$script:Nand.Estimates[$key] } else { '' })
+            $old = $(if ($row.Minutes.ContainsKey($key)) { [string]$row.Minutes[$key] } else { '' })
             if ($text -eq $old) { return }
-            if (-not $text) { $script:Nand.Estimates.Remove($key) }
+            if (-not $text) { $row.Minutes.Remove($key) }
             else {
                 $v = 0.0
-                if (-not [double]::TryParse($text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -or $v -le 0) {
+                if (-not [double]::TryParse($text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -or $v -le 0 -or [double]::IsNaN($v) -or [double]::IsInfinity($v)) {
                     [void][System.Windows.MessageBox]::Show('请输入大于 0 的分钟数。', '个人工作台')
                     $tb.Text = $old
                     return
                 }
-                $script:Nand.Estimates[$key] = $v
+                $row.Minutes[$key] = $v
             }
             Start-NandRecalc
         }, $true)

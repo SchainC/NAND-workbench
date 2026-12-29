@@ -8,6 +8,9 @@
 $repo = 'F:\个人工作台'
 $temp = Join-Path $env:TEMP 'wb-wpf-tests'
 
+# NAND 工作量、换块、续跑、手填剩余时间及同步缓存升级
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tests\wpf\nand-workload-test.ps1')
+
 # DPPM 公式和 Excel 流式读写（不启动 WPF 或 Excel）
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-core-test.ps1')
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\dppm-workbook-test.ps1')

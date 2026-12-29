@@ -66,34 +66,80 @@ function Get-WbStepRecord($Session, $Step, $Plan) {
 
 function Get-WbStepMode([string]$Folder) {
     # 单次读的 ON/OFF 直接影响耗时，取 folder 末尾的 _ON / _OFF 作为模式
-    $m = [regex]::Match([string]$Folder, '(?i)(?:^|[_ -])(on|off)$')
+    $m = [regex]::Match([string]$Folder, '(?i)(?:^|[_ -])(?:rr)?(on|off)$')
     if ($m.Success) { return $m.Groups[1].Value.ToUpperInvariant() }
     return ''
 }
-function Find-WbFallbackStage($Stages, [int]$Index, $Step, [string]$Kind, [string]$Use) {
-    # Use = 'Rate'：借用循环速率；Use = 'Observed'：借用单次阶段的观测时长
-    if ($Use -eq 'Rate') {
-        for ($k = $Index - 1; $k -ge 0; $k--) {
-            $s = $Stages[$k]
-            if ($s.Kind -ne $Kind -or $s.Prefix -ne $Step.Prefix) { continue }
-            if ($null -ne $s.RateSeconds -and $null -ne $s.Evidence) { return $s }
+# 段内只看首次出现的检查点。续跑合并已覆盖的工作量，停机间隔不参加测速。
+function Set-WbWorkProgress($Stage, $Infos) {
+    $seen = [Collections.Generic.HashSet[long]]::new()
+    foreach ($inf in $Infos) {
+        $seen.UnionWith($inf.Points)
+        if ($inf.Points.Count -lt 2) { continue }
+        $span = ((ConvertTo-WbLogTime $inf.LastPoint) - (ConvertTo-WbLogTime $inf.FirstPoint)).TotalSeconds
+        if ($span -le 0) { continue }
+        # 首末两个时间戳之间只有 N-1 个间隔。MP 模式下每个间隔覆盖一组的全部指定页。
+        $Stage.SampleUnits = ($inf.Points.Count - 1) * $Stage.Factor
+        $Stage.UnitRate = $span / $Stage.SampleUnits
+        $Stage.RateSource = "本阶段实测（$($inf.Segment.Session.Name)）"
+    }
+    $Stage.Progress = $seen.Count
+    $Stage.ProgressMax = [long]($Stage.WorkTotal / $Stage.Factor)
+    $Stage.WorkDone = $seen.Count * $Stage.Factor
+}
+
+# VT / Margin 的短阶段常因日志只精确到秒而波动。按可比页检查点数加权，避免短片段支配预测。
+function Add-WbMeasuredRate($Rates, $Source) {
+    if (-not $Source.WorkKey -or $Source.UnitRate -le 0 -or $Source.Status -notin @('Done','Estimated')) { return }
+    $key = $Source.WorkKey
+    $prior = $Rates[$key]
+    if ($Source.TrackPages -and $prior) {
+        $n = $prior.SampleUnits + $Source.SampleUnits
+        $Rates[$key] = @{
+            UnitRate = ($prior.UnitRate * $prior.SampleUnits + $Source.UnitRate * $Source.SampleUnits) / $n
+            SampleUnits = $n; Key = "$($Source.Key) 等可比阶段"
         }
-        return $null
+    } else { $Rates[$key] = $Source }
+}
+
+function Set-WbOnceEstimate($Stage, $Rates, $Estimates) {
+    $left = $Stage.WorkTotal - $Stage.WorkDone
+    $rate = $Stage.UnitRate
+    if (-not $rate -and [double]$Estimates[$Stage.Key] -gt 0) {
+        $Stage.RemainingSeconds = [double]$Estimates[$Stage.Key] * 60
+        $Stage.Status = 'UserEstimate'; $Stage.RateSource = '用户填写的剩余分钟数'
+        return
     }
-    # 单次阶段：优先同 folder，其次同 ON/OFF 模式，最后回退到最近一个可比阶段
-    $targetMode = Get-WbStepMode $Step.Folder
-    $firstDone = $null; $sameMode = $null
-    for ($k = $Index - 1; $k -ge 0; $k--) {
-        $s = $Stages[$k]
-        if ($s.Kind -ne $Kind -or $s.Prefix -ne $Step.Prefix) { continue }
-        if ($null -ne $s.GroupCount -and $null -ne $Step.GroupCount -and $s.GroupCount -ne $Step.GroupCount) { continue }
-        if ($s.Status -ne 'Done' -or -not ($s.ObservedSeconds -gt 0)) { continue }
-        if ([string]$s.Folder -eq [string]$Step.Folder) { return $s }
-        if ($targetMode -and -not $sameMode -and (Get-WbStepMode $s.Folder) -eq $targetMode) { $sameMode = $s }
-        if (-not $firstDone) { $firstDone = $s }
+    if (-not $rate -and $Stage.WorkKey -and $Rates.ContainsKey($Stage.WorkKey)) {
+        $source = $Rates[$Stage.WorkKey]
+        $rate = $source.UnitRate
+        if ($Stage.Prefix -eq 'pagerd') {
+            $Stage.RateSource = "粗估，使用同 Die 同配置 $($source.Key) 的百分点耗时"
+        } else {
+            $Stage.RateSource = "同 Die $($source.Key) 实测，按本阶段工作量折算"
+        }
     }
-    if ($sameMode) { return $sameMode }
-    return $firstDone
+    if ($rate -gt 0 -and $left -gt 0) {
+        $Stage.RateSeconds = $rate
+        $Stage.RemainingSeconds = $left * $rate
+        $Stage.Status = 'Estimated'
+        if ($Stage.Prefix -eq 'pagerd') {
+            $Stage.Note = "剩余 $left 个百分点 × $([math]::Round($rate, 2)) 秒/百分点，整轮估时 $(Format-WbDuration (100 * $rate))"
+        } else {
+            $Stage.Note = "剩余 $left $($Stage.WorkUnit) × $([math]::Round($rate, 6)) 秒/$($Stage.WorkUnit)"
+        }
+    } else {
+        $Stage.Status = 'Unknown'
+        $Stage.Note = '检查点不足或没有配置可比的实测速率，可填写剩余分钟数'
+    }
+}
+
+# 循环速率的单位是每组每轮。显式选页时先换算为每页，再乘目标阶段自己的页数。
+function Set-WbCycleFallback($Stage, $Rates) {
+    if (-not $Stage.WorkKey -or -not $Rates.ContainsKey($Stage.WorkKey)) { return }
+    $source = $Rates[$Stage.WorkKey]
+    $Stage.RateSeconds = $source.UnitRate * $Stage.Factor
+    $Stage.RateSource = "沿用同 Die 阶段 $($source.Key) 的实测速率，按目标工作量折算"
 }
 
 # 结果会跨运行空间并随页面驻留；不能把输入 segment、plan 或正则匹配对象放进结果。
@@ -171,8 +217,10 @@ function Get-WbTiming {
     $stageList = New-Object System.Collections.ArrayList
     $delayS = 0.0
     $indexes = New-Object System.Collections.ArrayList
+    $blockMaps = @{}
     foreach ($seg in $chain) {
-        $index = Get-WbSessionRecords $seg.Session $activePlan
+        $index = Get-WbSessionRecords $seg.Session $activePlan $blockMaps
+        if ($index.Remapped) { [void]$diag.Add("$($seg.Session.Name) 使用了不同的 Block 地址，已按多个 MP 步骤一致的实际地址和计划组宽核对") }
         [void]$indexes.Add($index)
         if (-not $index.Trusted) {
             $parseTrusted = $false
@@ -187,7 +235,9 @@ function Get-WbTiming {
             if (-not $index.Records.ContainsKey($step.Key)) { continue }
             $record = $index.Records[$step.Key]
             $info = @{ Segment = $seg; First = $record.First; Last = $record.Last; Count = $record.Count; How = $record.How; Rate = $null; Evidence = $null; N = $step.GroupCount; Full = @(); MaxSeen = $null; PartialCycles = 0; Cycles = 0 }
-            $info.FirstProgress = $record.FirstProgress; $info.LastProgress = $record.LastProgress
+            $info.LastProgress = $record.LastProgress
+            $info.ProgressCheckpoints = $record.ProgressCheckpoints
+            $info.ProgressRate = $record.ProgressRate
             if ($step.Kind -eq 'Cycle') {
                 $cp = $index.Cycles[$step.Key]
                 if ($null -eq $cp) { $cp = Get-WbCycleProgress $null }
@@ -228,51 +278,23 @@ function Get-WbTiming {
                     }
                 }
             }
-            # 核对日志中的 Block 是否属于 JSON 的块列表：完全不相交说明很可能选错了版本的 JSON
-            $obs = @{}
-            foreach ($b in @($record.Blocks)) { $obs[$b] = $true }
-            $info['BlockMismatch'] = $false
-            # 单次读取步骤按 Block 读记录覆盖的 JSON 计划组统计进度：一条 <block> 记录可能代表整组
-            # （如 240-243），要按计划组范围归并，不能把记录条数直接当成 Block 数。
-            $info['ReadTotal'] = $null; $info['ReadGroups'] = @(); $info['ReadRateSeconds'] = $null
-            if ($step.Kind -eq 'Once' -and $step.Prefix -like 'read*' -and $step.Groups.Count -gt 0) {
-                $info['ReadTotal'] = $step.Groups.Count
-                $groupTimes = @{}
-                $firstTimes = $record['BlockFirstTimes']
-                foreach ($b in @($obs.Keys)) {
-                    $bn = 0L
-                    if (-not [long]::TryParse([string]$b, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$bn)) { continue }
-                    for ($gi = 0; $gi -lt $step.Groups.Count; $gi++) {
-                        $g = $step.Groups[$gi]
-                        if ($bn -lt $g.First -or $bn -gt $g.Last) { continue }
-                        $t = $null
-                        if ($null -ne $firstTimes -and $firstTimes.ContainsKey([string]$b)) { $t = [string]$firstTimes[[string]$b] }
-                        if (-not $groupTimes.ContainsKey($gi)) { $groupTimes[$gi] = $t }
-                        elseif ($t -and ($null -eq $groupTimes[$gi] -or [string]::CompareOrdinal($t, $groupTimes[$gi]) -lt 0)) { $groupTimes[$gi] = $t }
-                        break
-                    }
-                }
-                $info['ReadGroups'] = @($groupTimes.Keys)
-                $times = @($groupTimes.Values | Where-Object { $_ } | Sort-Object)
-                if ($times.Count -ge 2) {
-                    $t0 = ConvertTo-WbLogTime $times[0]; $t1 = ConvertTo-WbLogTime $times[$times.Count - 1]
-                    $span = ($t1 - $t0).TotalSeconds
-                    if ($span -gt 0) { $info['ReadRateSeconds'] = $span / ($times.Count - 1) }
-                }
-            }
-            if ($obs.Count -gt 0 -and $step.Groups.Count -gt 0) {
-                $planBlocks = @{}
-                foreach ($g in $step.Groups) { for ($b = $g.First; $b -le $g.Last; $b++) { $planBlocks[[string]$b] = $true } }
-                $overlap = 0; foreach ($b in @($obs.Keys)) { if ($planBlocks.ContainsKey($b)) { $overlap++ } }
-                if ($overlap -eq 0) { $info['BlockMismatch'] = $true }
-            }
+            $info.Points = $record.Points; $info.FirstPoint = $record.FirstPoint; $info.LastPoint = $record.LastPoint
+            $info.Issue = $record.Issue
             [void]$infos.Add($info)
         }
         [void]$allInfos.Add($infos)
+        $plannedN = $step.GroupCount
+        if ($step.Physical -and $step.BlockCount -gt 0) { $plannedN = $step.BlockCount }
+        $workKey = ''
+        if ($step.WorkKey) { $workKey = $step.WorkKey + '|' + (Get-WbStepMode $step.Folder) }
         [void]$stageList.Add(@{
+                WorkKey = $workKey; WorkTotal = $step.WorkTotal; WorkDone = 0L; WorkUnit = $step.WorkUnit
+                TrackPages = $step.TrackPages; SampleUnits = 0L
+                UnitRate = $null; Factor = $step.Factor; PageCount = $step.PageCount; BlockCount = $step.BlockCount
+                ProgressUnit = $(if ($step.WorkUnit -eq '页（按组）') { '组' } elseif ($step.WorkUnit -eq '页' -and -not $step.TrackPages) { '块' } else { $step.WorkUnit })
                 Index = $step.Index; Key = $step.Key; Folder = $step.Folder; Kind = $step.Kind; Prefix = $step.Prefix
                 FixedSeconds = $step.FixedSeconds; DoneOnRecord = $step.DoneOnRecord
-                Duplication = $step.Duplication; GroupCount = $step.GroupCount; DelayMs = $step.DelayMs; N = $step.GroupCount
+                Duplication = $step.Duplication; GroupCount = $step.GroupCount; DelayMs = $step.DelayMs; N = $plannedN
                 ObservedFirst = $null; ObservedLast = $null; ObservedSeconds = 0.0; Progress = $null; ProgressMax = $null
                 RateSeconds = $null; RateSource = $null; Checkpoints = @(); RemainingSeconds = $null; Evidence = $null
                 Status = 'NotStarted'; Note = $null; Matched = $null; Segments = 0
@@ -281,10 +303,23 @@ function Get-WbTiming {
 
     # 第二遍：判定状态与剩余
     $lastChainSeg = $chain[$chain.Count - 1]
+    # 仅索引实测速率，禁止用预测值或人工填写值继续推算下一步。
+    $rates = @{}
+    foreach ($source in $history) {
+        if ($source.Status -eq 'Done') { Add-WbMeasuredRate $rates $source }
+    }
     for ($i = 0; $i -lt $stageList.Count; $i++) {
+        if ($i -gt 0) { Add-WbMeasuredRate $rates $stageList[$i - 1] }
         $st = $stageList[$i]
         $infos = $allInfos[$i]
         $stepCycleAllowed = Test-WbCycleStepAllowed $st
+        $issue = $activePlan.Steps[$i].WorkIssue
+        foreach ($inf in $infos) { if (-not $issue -and $inf.Issue) { $issue = $inf.Issue } }
+        if ($issue) {
+            $st.Status = 'NeedsConfirm'; $st.Note = $issue
+            if ($diag.Count -lt 20) { [void]$diag.Add("阶段 $($st.Key) 需核对：$issue") }
+            if ($infos.Count -eq 0) { continue }
+        }
         if ($infos.Count -eq 0) {
             if ($null -ne $st.FixedSeconds) {
                 $st.RemainingSeconds = [double]$st.FixedSeconds; $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
@@ -295,27 +330,12 @@ function Get-WbTiming {
                 continue
             }
             if ($st.Kind -eq 'Once') {
-                $fb = Find-WbFallbackStage $stageList $i $st 'Once' 'Observed'
-                if ($fb) {
-                    $st.RemainingSeconds = [double]$fb.ObservedSeconds; $st.Status = 'Estimated'; $st.RateSource = "沿用本脚本 $($fb.Key) 的观测时长"
-                }
-                elseif ($Estimates.ContainsKey($st.Key) -and [double]$Estimates[$st.Key] -gt 0) {
-                    $st.RemainingSeconds = [double]$Estimates[$st.Key] * 60.0; $st.Status = 'UserEstimate'; $st.RateSource = '用户填写的预计时长'
-                }
-                else {
-                    $fb = Find-WbFallbackStage $history $history.Count $st 'Once' 'Observed'
-                    if ($fb) {
-                        $st.RemainingSeconds = [double]$fb.ObservedSeconds; $st.Status = 'Estimated'; $st.RateSource = "沿用同 Die 旧脚本段 $($fb.Key) 的观测时长"
-                    }
-                    else { $st.Status = 'Unknown'; $st.Note = '尚未开始，无可比的历史耗时' }
-                }
+                Set-WbOnceEstimate $st $rates $Estimates
             }
             else {
                 if ($stepCycleAllowed) {
-                    $fb = Find-WbFallbackStage $stageList $i $st 'Cycle' 'Rate'
-                    if ($fb) {
-                        $st.RateSeconds = $fb.RateSeconds; $st.RateSource = "沿用同 Die 阶段 $($fb.Key) 的实测速率"
-                        if ($null -eq $st.N -or $st.N -le 0) { $st.N = $fb.N }
+                    Set-WbCycleFallback $st $rates
+                    if ($st.RateSeconds -gt 0) {
                         $st.RemainingSeconds = $st.Duplication * ($st.N * $st.RateSeconds + $st.DelayMs / 1000.0); $st.Status = 'Estimated'
                     }
                     else { $st.Status = 'Unknown'; $st.Note = '尚未开始，暂无可借用的实测速率' }
@@ -329,13 +349,7 @@ function Get-WbTiming {
         $st.ObservedLast = $infos[$infos.Count - 1].Last
         foreach ($inf in $infos) { $st.ObservedSeconds += ($inf.Last - $inf.First).TotalSeconds }
         $st.Matched = $infos[0].How
-        $mismatch = $false
-        foreach ($inf in $infos) { if ($inf.BlockMismatch) { $mismatch = $true } }
-        if ($mismatch) {
-            $st.Status = 'NeedsConfirm'; $st.Note = '日志中的 Block 与 JSON 块列表完全不相交，可能选错了版本的 JSON'
-            [void]$diag.Add("阶段 $($st.Key)：日志 Block 与 JSON 不一致，该阶段不参与 ETA")
-            continue
-        }
+        if ($issue) { continue }
         $laterStarted = $false
         for ($j = $i + 1; $j -lt $stageList.Count; $j++) { if ($allInfos[$j].Count -gt 0) { $laterStarted = $true; break } }
 
@@ -362,15 +376,16 @@ function Get-WbTiming {
             }
             $st.Progress = $doneMin; $st.ProgressMax = $doneMax
             if ($latest) {
-                $st.RateSeconds = $latest.Rate; $st.N = $latest.N
+                $st.RateSeconds = $latest.Rate
                 $st.RateSource = "本阶段实测（$($latest.Segment.Session.Name)）"
                 $st.Checkpoints = @(@{ Cycle = $latest.Evidence.FromCycle; Time = $latest.Evidence.FromTime }, @{ Cycle = $latest.Evidence.ToCycle; Time = $latest.Evidence.ToTime })
                 $st.Evidence = $latest.Evidence
+                if ($latest.N -eq $st.N) { $st.UnitRate = $st.RateSeconds / $st.Factor }
             }
             $remaining = [double]$st.Duplication
             if ($null -ne $doneMin) { $remaining = [double]$st.Duplication - $doneMin }
             # 已进入后续阶段，且当前段所有计划组都覆盖了 0 到目标减 1：这是零起始的完整循环。
-            if ($laterStarted -and $remaining -eq 1 -and $infos.Count -eq 1 -and $null -ne $st.GroupCount -and $startB.Count -eq $st.GroupCount) {
+            if ($laterStarted -and $remaining -eq 1 -and $infos.Count -eq 1 -and $null -ne $st.GroupCount -and $startB.Count -eq $st.N) {
                 $zeroBased = $true
                 foreach ($b in $infos[0].Order) {
                     $bl = $infos[0].Blocks[$b]
@@ -378,7 +393,10 @@ function Get-WbTiming {
                 }
                 if ($zeroBased) { $remaining = 0; $st.Progress = $st.Duplication; $st.ProgressMax = $st.Duplication }
             }
-            if ($reset) {
+            if ($st.GroupCount -and $startB.Count -lt $st.N -and $remaining -le 0) {
+                $st.Status = 'NeedsConfirm'; $st.Note = '日志没有覆盖全部计划 Block，无法确认循环完成'
+            }
+            elseif ($reset) {
                 $st.Status = 'NeedsConfirm'; $st.Note = "续跑段中的 cycle 低于前段进度（当前 $($prevMax)），可能是重跑或计数归零，未合并"
             }
             elseif ($remaining -le 0) {
@@ -389,11 +407,7 @@ function Get-WbTiming {
             }
             else {
                 if ($null -eq $st.RateSeconds) {
-                    $fb = Find-WbFallbackStage $stageList $i $st 'Cycle' 'Rate'
-                    if ($fb) {
-                        $st.RateSeconds = $fb.RateSeconds; $st.RateSource = "沿用同 Die 阶段 $($fb.Key) 的实测速率"
-                        if ($null -eq $st.N -or $st.N -le 0) { $st.N = $fb.N }
-                    }
+                    Set-WbCycleFallback $st $rates
                 }
                 if ($null -ne $st.RateSeconds) {
                     $st.RemainingSeconds = $remaining * ($st.N * $st.RateSeconds + $st.DelayMs / 1000.0); $st.Status = 'Estimated'
@@ -403,53 +417,45 @@ function Get-WbTiming {
             }
         }
         else {
-            if ($st.Prefix -eq 'pagerd' -and -not $laterStarted -and $infos[-1].LastProgress -gt $infos[-1].FirstProgress) {
-                $percent = [double]$infos[-1].LastProgress
-                $st.Progress = $percent; $st.ProgressMax = 100
-                $st.RemainingSeconds = [math]::Max(0, (100 - $percent) * ($infos[-1].Last - $infos[-1].First).TotalSeconds / ($percent - $infos[-1].FirstProgress))
-                $st.Status = 'Estimated'; $st.RateSource = '本轮 pagerd Progress 百分比的实测推进速度'
+            if ($st.Prefix -eq 'pagerd') {
+                $inf = $infos[-1]
+                if ($inf.ProgressCheckpoints -gt 0) {
+                    $st.Progress = [double]$inf.LastProgress
+                    $st.ProgressMax = 100
+                    $st.WorkDone = $st.Progress
+                    if ($inf.ProgressRate -gt 0) {
+                        $st.UnitRate = $inf.ProgressRate
+                        $st.RateSource = "根据本轮 pagerd 的 $($inf.ProgressCheckpoints) 个进度检查点拟合"
+                    }
+                }
+                if ($laterStarted -or $st.Progress -eq 100) {
+                    $st.Status = 'Done'; $st.RemainingSeconds = 0.0
+                } else {
+                    Set-WbOnceEstimate $st $rates $Estimates
+                }
+            }
+            elseif ($st.WorkTotal -gt 0) {
+                Set-WbWorkProgress $st $infos
+                if ($st.WorkDone -eq $st.WorkTotal) {
+                    $st.Status = 'Done'; $st.RemainingSeconds = 0.0
+                    $st.Note = $(if ($st.ProgressUnit -eq '组') { "已覆盖 JSON 全部 $($st.ProgressMax) 个计划组" } else { "已覆盖 JSON 全部 $($st.WorkTotal) $($st.WorkUnit)" })
+                }
+                elseif ($laterStarted) {
+                    $st.Status = 'Done'; $st.RemainingSeconds = 0.0
+                    $st.UnitRate = $null
+                    $st.Note = '已进入后续步骤，本阶段记录不全，不作为测速依据'
+                }
+                else { Set-WbOnceEstimate $st $rates $Estimates }
             }
             elseif ($st.DoneOnRecord -or $laterStarted) { $st.Status = 'Done'; $st.RemainingSeconds = 0.0 }
             elseif ($null -ne $st.FixedSeconds) {
                 $st.RemainingSeconds = [math]::Max(0, [double]$st.FixedSeconds - $st.ObservedSeconds)
                 $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
             }
-            elseif (@($infos | Where-Object { $null -ne $_['ReadTotal'] }).Count -gt 0) {
-                $readTotal = 0; $readGroups = @{}; $readRate = $null; $readRateSeg = $null
-                foreach ($inf in $infos) {
-                    if ($null -eq $inf['ReadTotal']) { continue }
-                    $readTotal = [int]$inf['ReadTotal']
-                    foreach ($gi in @($inf['ReadGroups'])) { $readGroups[[string]$gi] = $true }
-                    if ($null -ne $inf['ReadRateSeconds'] -and $inf['ReadRateSeconds'] -gt 0) { $readRate = [double]$inf['ReadRateSeconds']; $readRateSeg = $inf.Segment }
-                }
-                $covered = $readGroups.Count
-                $st.Progress = $covered; $st.ProgressMax = $readTotal
-                if ($readTotal -gt 0 -and $covered -ge $readTotal) {
-                    $st.Status = 'Done'; $st.RemainingSeconds = 0.0
-                    $st.Note = "单次读：本段日志已覆盖 JSON 中全部 $readTotal 个计划组（按 Block 读记录去重核对）"
-                }
-                elseif ($null -ne $readRate) {
-                    $st.RateSeconds = $readRate; $st.RateSource = "本阶段 Block 读进度实测（$($readRateSeg.Session.Name)）"
-                    $st.RemainingSeconds = ($readTotal - $covered) * $readRate
-                    $st.Status = 'Estimated'
-                    $st.Note = "读步骤进行中：已观测 $covered/$readTotal 个计划组，按 Block 读平均每组 $([math]::Round($readRate, 1)) 秒推算剩余"
-                }
-                else {
-                    $st.Status = 'Unknown'
-                    $st.Note = "读步骤进行中：已观测 $covered/$readTotal 个计划组，暂无可用于测速的检查点"
-                }
+            elseif ($st.Prefix -in @('vtdistribution','vt','readmargin','program','read')) {
+                Set-WbOnceEstimate $st $rates $Estimates
             }
-            else {
-                $fb = Find-WbFallbackStage $stageList $i $st 'Once' 'Observed'
-                $source = '本脚本'
-                if (-not $fb) { $fb = Find-WbFallbackStage $history $history.Count $st 'Once' 'Observed'; $source = '同 Die 旧脚本段' }
-                if ($fb -and $fb.ObservedSeconds -gt $st.ObservedSeconds) {
-                    $st.RemainingSeconds = [double]$fb.ObservedSeconds - $st.ObservedSeconds; $st.Status = 'Estimated'
-                    $st.RateSource = "按$source $($fb.Key) 的观测时长推算"
-                    $st.Note = '末尾单次阶段没有完成标记，按同类阶段时长推算剩余'
-                }
-                else { $st.Status = 'ObservedOnly'; $st.Note = '末尾单次阶段没有完成标记，剩余时间未知' }
-            }
+            else { $st.Status = 'ObservedOnly'; $st.Note = '末尾单次阶段没有完成标记，剩余时间未知' }
         }
     }
 
@@ -537,6 +543,7 @@ function Get-WbTiming {
     if ($null -ne $lastEvent) { $hours = [math]::Round(($Now - $lastEvent).TotalHours, 2) }
 
     return @{
+        TimingVersion = 3
         Flow = $flow; FlowName = $script:WbFlowNames[$flow]
         CycleEstimateAllowed = [bool](@($activePlan.Steps | Where-Object { Test-WbCycleStepAllowed $_ }).Count -gt 0)
         Die = [string]$die; Plan = ConvertTo-WbTimingPlanSnapshot $activePlan

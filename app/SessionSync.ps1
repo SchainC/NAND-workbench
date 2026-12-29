@@ -33,7 +33,7 @@ function Get-WbSyncInputFingerprint($State, [string[]]$Roots, [string]$StateDir)
             etaKind = [string]$b.etaKind; unknownStages = @($b.unknownStages); externalWaitSeconds = $b.externalWaitSeconds
         }
     })
-    $json = ConvertTo-Json -InputObject ([ordered]@{ stateDir = (Get-WbPathKey $StateDir); roots = @($Roots); sources = $sources; tasks = $tasks }) -Depth 8 -Compress
+    $json = ConvertTo-Json -InputObject ([ordered]@{ timingVersion = 3; stateDir = (Get-WbPathKey $StateDir); roots = @($Roots); sources = $sources; tasks = $tasks }) -Depth 8 -Compress
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { return [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($json))) }
     finally { $sha.Dispose() }
@@ -463,7 +463,11 @@ function Invoke-WbSyncScan {
             if (@($res.Updated) -notcontains $taskId) { $res.Updated += $taskId }
             $res.Notes += "《$title》：临时 ETA 不写入截止时间，已清空原临时时间"
         }
-        if ($null -eq $timing.LastEventTime -or $timing.LastEventTime -le $prevLast) {
+        # 算法升级后允许已绑定的自动任务用同一条日志重新计算一次，仍拒绝时间倒退。
+        $previousVersion = 0
+        [void][int]::TryParse([string]$b['timingVersion'], [ref]$previousVersion)
+        $upgrade = $task['autoSync'] -and $previousVersion -lt $timing.TimingVersion
+        if ($null -eq $timing.LastEventTime -or $timing.LastEventTime -lt $prevLast -or ($timing.LastEventTime -eq $prevLast -and -not $upgrade)) {
             $res.Notes += "《$title》：没有新的有效进度，已保留原 ETA"
             continue
         }
@@ -489,6 +493,7 @@ function Invoke-WbSyncScan {
                 $task['due'] = ([datetimeoffset]$timing.Eta).ToString('o')
                 $b['eta'] = $task['due']; $b['etaKind'] = 'final'; $b['provisionalEta'] = $null; $b['unknownStages'] = @()
                 $task['lastAutoUpdate'] = $Now.ToString('o')
+                $b['timingVersion'] = $timing.TimingVersion
                 $b['lastEventTime'] = $timing.LastEventTime.ToString('o')
                 $b['knownSeconds'] = [double]$timing.KnownSeconds
                 $b['externalWaitSeconds'] = [double]$timing.ExternalWaitSeconds
@@ -518,6 +523,7 @@ function Invoke-WbSyncScan {
             continue
         }
         $task['lastAutoUpdate'] = $Now.ToString('o')
+        $b['timingVersion'] = $timing.TimingVersion
         $b['lastEventTime'] = $timing.LastEventTime.ToString('o')
         $b['knownSeconds'] = [double]$timing.KnownSeconds
         $b['externalWaitSeconds'] = [double]$timing.ExternalWaitSeconds
@@ -550,7 +556,7 @@ function Save-WbSyncCache {
     $hasHeaders = ($headers -is [System.Collections.IDictionary])
     if (-not $hasAnalyzed -and -not $hasHeaders) { return $false }
     $data = [ordered]@{
-        version       = 2
+        version       = 3
         scope         = [string]$Scope
         rootsDomain   = [string]$Cache['rootsDomain']
         bindingDomain = [string]$Cache['bindingDomain']
@@ -598,7 +604,7 @@ function Load-WbSyncCache {
     if ($null -eq $data) { return $null }
     $version = 0
     try { $version = [int]$data.version } catch { $version = 0 }
-    if ($version -ne 2) { return $null }
+    if ($version -ne 3) { return $null }
     $analyzed = @{}
     if ($null -ne $data.analyzed) {
         foreach ($p in $data.analyzed.PSObject.Properties) { $analyzed[[string]$p.Name] = [string]$p.Value }
