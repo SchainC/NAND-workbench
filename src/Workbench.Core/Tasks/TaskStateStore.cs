@@ -487,7 +487,7 @@ namespace Workbench.Core.Tasks
                     stream.Flush(flushToDisk: true);
                 }
 
-                if (snapshot.PrimaryExisted && File.Exists(FilePath))
+                if (snapshot.PrimaryExisted)
                 {
                     string backupTarget;
                     if (shouldPreserveBackup)
@@ -563,17 +563,24 @@ namespace Workbench.Core.Tasks
         private string? CheckDiskConflict(StoreSnapshot snapshot)
         {
             DiskReadStatus curPrimaryStatus = TryReadFileBytes(FilePath, out byte[]? curPrimaryBytes, out string curPrimaryErr);
+            DiskReadStatus curBackupStatus = TryReadFileBytes(BackupPath, out byte[]? curBackupBytes, out string curBackupErr);
+
+            // Check both primary and backup for future schemaVersion before reporting any ordinary conflict or IO error.
+            if (curPrimaryStatus == DiskReadStatus.Ok && curPrimaryBytes != null &&
+                TryDetectFutureSchemaVersionFromBytes(curPrimaryBytes, out string? primaryVer))
+            {
+                return BuildFutureVersionMessage(Path.GetFileName(FilePath), primaryVer ?? ">1", isBackup: false);
+            }
+
+            if (curBackupStatus == DiskReadStatus.Ok && curBackupBytes != null &&
+                TryDetectFutureSchemaVersionFromBytes(curBackupBytes, out string? backupVer))
+            {
+                return BuildFutureVersionMessage(Path.GetFileName(BackupPath), backupVer ?? ">1", isBackup: true);
+            }
+
             if (curPrimaryStatus == DiskReadStatus.IoError)
             {
                 return "无法读取当前 state.json 以校验并发修改：" + curPrimaryErr;
-            }
-
-            if (curPrimaryStatus == DiskReadStatus.Ok && curPrimaryBytes != null)
-            {
-                if (TryDetectFutureSchemaVersionFromBytes(curPrimaryBytes, out string? primaryVer))
-                {
-                    return BuildFutureVersionMessage(Path.GetFileName(FilePath), primaryVer ?? ">1", isBackup: false);
-                }
             }
 
             bool curPrimaryExisted = curPrimaryStatus == DiskReadStatus.Ok;
@@ -584,18 +591,9 @@ namespace Workbench.Core.Tasks
                 return "磁盘上的 state.json 已被外部进程修改或替换，为防止数据丢失已暂停保存。";
             }
 
-            DiskReadStatus curBackupStatus = TryReadFileBytes(BackupPath, out byte[]? curBackupBytes, out string curBackupErr);
             if (curBackupStatus == DiskReadStatus.IoError)
             {
                 return "无法读取当前 state.backup.json 以校验并发修改：" + curBackupErr;
-            }
-
-            if (curBackupStatus == DiskReadStatus.Ok && curBackupBytes != null)
-            {
-                if (TryDetectFutureSchemaVersionFromBytes(curBackupBytes, out string? backupVer))
-                {
-                    return BuildFutureVersionMessage(Path.GetFileName(BackupPath), backupVer ?? ">1", isBackup: true);
-                }
             }
 
             bool curBackupExisted = curBackupStatus == DiskReadStatus.Ok;

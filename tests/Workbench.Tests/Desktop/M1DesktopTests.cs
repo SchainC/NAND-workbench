@@ -257,7 +257,7 @@ namespace Workbench.Tests.Desktop
                     win.NavigateTo(WorkbenchPageId.Links);
                     Assert.Same(linksInstance, win.ActivePageView);
 
-                    Assert.Equal(Visibility.Visible, win.NavTodoBadgeControl.Visibility);
+                    Assert.Equal(Visibility.Collapsed, win.NavTodoBadgeControl.Visibility);
                     win.SetTodoBadgeCount(7);
                     Assert.Equal(Visibility.Visible, win.NavTodoBadgeControl.Visibility);
                     Assert.Equal("7", win.NavTodoBadgeTextControl.Text);

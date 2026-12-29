@@ -207,8 +207,7 @@ namespace Workbench.Desktop.Features.Overview
         {
             if (e.OriginalSource is CheckBox cb && cb.DataContext is TaskRowItem row)
             {
-                bool newDone = !(cb.IsChecked == true);
-                ToggleTaskRow(row.Id, newDone);
+                ToggleTaskRow(row.Id, !row.Done);
                 cb.GetBindingExpression(CheckBox.IsCheckedProperty)?.UpdateTarget();
                 e.Handled = true;
             }

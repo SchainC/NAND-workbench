@@ -23,7 +23,11 @@ namespace Workbench.Core.Tasks
         public WorkbenchStateModel State => _state;
         public bool RecoveryRequired => _store.RecoveryRequired;
         public bool RecoveredFromBackup => _store.RecoveredFromBackup;
-        public string RecoveryNotice => _recoveryNotice;
+        public string RecoveryNotice => !string.IsNullOrEmpty(_recoveryNotice)
+            ? _recoveryNotice
+            : (_store.RecoveryRequired
+                ? (!string.IsNullOrEmpty(_store.LastLoadError) ? _store.LastLoadError : "RecoveryRequired")
+                : string.Empty);
         public IReadOnlySet<string> SessionCompletedIds => _sessionCompletedIds;
         public DateTime? NextDueBoundaryUtc => _nextDueBoundaryUtc;
         public string NandOverdueSignature => _nandOverdueSignature;

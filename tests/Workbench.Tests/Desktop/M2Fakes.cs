@@ -18,7 +18,8 @@ namespace Workbench.Tests.Desktop
         public long LatestGeneration => _generation;
         public long DriveSnapshotVersion => 1;
         public bool IsDisposed { get; private set; }
-        public bool HasPendingWork => false;
+        public bool HasPendingWorkOverride { get; set; }
+        public bool HasPendingWork => HasPendingWorkOverride;
         public bool IsDriveSnapshotRefreshing => false;
         public int ActiveLocalWorkers => 0;
         public int ActiveNetworkWorkers => 0;
@@ -160,7 +161,8 @@ namespace Workbench.Tests.Desktop
     {
         private readonly Queue<string> _errors = new Queue<string>();
 
-        public bool HasPendingWork => false;
+        public bool HasPendingWorkOverride { get; set; }
+        public bool HasPendingWork => HasPendingWorkOverride;
         public bool IsDisposed { get; private set; }
         public int DisposeCalls { get; set; }
         public int TryOpenCalls { get; set; }

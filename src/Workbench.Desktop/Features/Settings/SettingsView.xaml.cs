@@ -219,6 +219,7 @@ namespace Workbench.Desktop.Features.Settings
             {
                 _launcher.TryOpen(_dataDir, create: true);
                 DrainLauncherErrors();
+                EnsurePollTimerRunning();
             };
             SettingsCopyPath.Click += (_, _) =>
             {
@@ -226,7 +227,6 @@ namespace Workbench.Desktop.Features.Settings
             };
 
             PollTimer.Tick += OnPollTimerTick;
-            PollTimer.Start();
             Loaded += OnLoaded;
 
             InitialProbe();
@@ -276,6 +276,14 @@ namespace Workbench.Desktop.Features.Settings
             try { _launcher.Dispose(); } catch { }
         }
 
+        private void EnsurePollTimerRunning()
+        {
+            if (!_disposed && (_probe.HasPendingWork || _launcher.HasPendingWork) && !PollTimer.IsEnabled)
+            {
+                PollTimer.Start();
+            }
+        }
+
         private void OnPollTimerTick(object? sender, EventArgs e)
         {
             if (_disposed) return;
@@ -283,6 +291,10 @@ namespace Workbench.Desktop.Features.Settings
             DrainProbeResults();
             DrainLauncherErrors();
             UpdateRootSummary();
+            if (!_probe.HasPendingWork && !_launcher.HasPendingWork)
+            {
+                PollTimer.Stop();
+            }
         }
 
         private void DrainProbeResults()
@@ -313,10 +325,6 @@ namespace Workbench.Desktop.Features.Settings
             if (_probe.TryGetCachedAccessibleLocalPath(candidate, out string local) && !string.IsNullOrWhiteSpace(local))
             {
                 dlg.InitialDirectory = local;
-            }
-            else if (Directory.Exists(candidate))
-            {
-                dlg.InitialDirectory = candidate;
             }
             return dlg.ShowDialog(Window.GetWindow(this)) == true ? dlg.FolderName : null;
         }
@@ -374,6 +382,7 @@ namespace Workbench.Desktop.Features.Settings
                 }
             }
             DrainProbeResults();
+            EnsurePollTimerRunning();
             UpdateRootSummary();
         }
 
@@ -405,6 +414,7 @@ namespace Workbench.Desktop.Features.Settings
 
             DrainProbeResults();
             DrainLauncherErrors();
+            EnsurePollTimerRunning();
             UpdateRootSummary();
             UpdateLastSyncText();
             UpdateRecoveryBanner();
@@ -537,6 +547,7 @@ namespace Workbench.Desktop.Features.Settings
             _initializing = true;
             SettingsRootAddInput.Text = string.Empty;
             _initializing = false;
+            EnsurePollTimerRunning();
             UpdateRootSummary();
             UpdateSelectionButtons();
             AppendMessage("已添加日志目录：" + (addedRow?.Path ?? trimmed));
@@ -571,6 +582,7 @@ namespace Workbench.Desktop.Features.Settings
             if (_disposed || SettingsRootGrid.SelectedItem is not SettingsRootRow row) return;
             _launcher.TryOpen(row.Path, create: false);
             DrainLauncherErrors();
+            EnsurePollTimerRunning();
         }
 
         public void RunImmediateCheck()
@@ -596,6 +608,7 @@ namespace Workbench.Desktop.Features.Settings
             }
 
             DrainProbeResults();
+            EnsurePollTimerRunning();
             _coordinator.State.LastSync = DateTimeOffset.Now.ToString("o");
             _coordinator.State.LastSyncOk = true;
             UpdateLastSyncText();

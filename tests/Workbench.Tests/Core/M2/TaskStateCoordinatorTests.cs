@@ -354,5 +354,32 @@ namespace Workbench.Tests.Core.M2
             Assert.Throws<ArgumentException>(() => coord.AddTask(upperDup, now));
             Assert.Single(coord.State.Tasks);
         }
+
+        [Fact]
+        public void RecoveryNotice_SurfacesStoreWriteConflictError_EvenWhenInitialLoadSucceeded()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "wb-m2-coord-notice-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var store = new TaskStateStore(dir);
+                var coord = new TaskStateCoordinator(store);
+                Assert.False(coord.Load().RecoveryRequired);
+                Assert.Equal(string.Empty, coord.RecoveryNotice);
+
+                coord.CreateTask("本地任务", DateTimeOffset.Now.AddHours(1));
+                coord.Save();
+
+                File.WriteAllText(store.FilePath, "{\"schemaVersion\":2,\"tasks\":[]}", new System.Text.UTF8Encoding(false));
+                Assert.Throws<InvalidOperationException>(() => coord.Save());
+                Assert.True(coord.RecoveryRequired);
+                Assert.False(string.IsNullOrWhiteSpace(coord.RecoveryNotice));
+                Assert.Contains("schemaVersion=2", coord.RecoveryNotice);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
     }
 }

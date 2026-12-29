@@ -1003,7 +1003,7 @@ namespace Workbench.Tests.Desktop
                 ResetToLight();
                 var coord = M2TestFactories.CreateRealCoordinator();
                 coord.State.Settings.LogRoots = new List<string> { @"C:\wb-d1" };
-                var probe = new FakePathProbeService();
+                var probe = new FakePathProbeService { HasPendingWorkOverride = true };
                 var launcher = new FakeShellFolderLauncher();
                 var view = new SettingsView(coord, probe, launcher, dataDir: StaRunner.NewTempStateDir());
                 var host = new Window { Width = 800, Height = 600, Content = view };
@@ -1456,7 +1456,7 @@ namespace Workbench.Tests.Desktop
                     Assert.True(win.UiTimer.IsEnabled);
                     Assert.False(win.UiTimerPaused);
                     var overview = Assert.IsType<OverviewView>(win.ActivePageView);
-                    Assert.Equal("0", win.NavTodoBadgeTextControl.Text);
+                    Assert.Equal("2", win.NavTodoBadgeTextControl.Text);
 
                     win.RunUiTimerTick(now);
                     Assert.Single(coord.EvaluateCalls);
@@ -1838,6 +1838,104 @@ namespace Workbench.Tests.Desktop
                     SafeForceClose(win);
                 }
             });
+        }
+
+        [Fact]
+        public void OverviewAndTodo_RealAutomationCheckBoxToggle_FlipsTaskDoneBothWays()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var coord = M2TestFactories.CreateRealCoordinator();
+                TaskModel ovTask = coord.CreateTask("总览勾选任务", DateTimeOffset.Now.AddHours(2));
+                var ov = new OverviewView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                Window? host = new Window { Width = 1000, Height = 700, Content = ov };
+                try
+                {
+                    host.Show();
+                    StaRunner.PumpLayout();
+                    ov.UpdateLayout();
+
+                    CheckBox ovCb = FindFirstDescendant<CheckBox>(ov.SecondaryGrid)!;
+                    Assert.NotNull(ovCb);
+                    var onClickMethod = typeof(ButtonBase).GetMethod(
+                        "OnClick",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+                    // ToggleButton.OnClick() runs OnToggle() (flips IsChecked) BEFORE raising ButtonBase.ClickEvent.
+                    onClickMethod.Invoke(ovCb, null);
+                    StaRunner.PumpLayout();
+                    Assert.True(coord.State.Tasks.First(t => t.Id == ovTask.Id).Done);
+
+                    onClickMethod.Invoke(ovCb, null);
+                    StaRunner.PumpLayout();
+                    Assert.False(coord.State.Tasks.First(t => t.Id == ovTask.Id).Done);
+
+                    host.Content = todo;
+                    todo.RefreshPage();
+                    StaRunner.PumpLayout();
+                    todo.UpdateLayout();
+
+                    CheckBox todoCb = FindFirstDescendant<CheckBox>(todo.PrimaryGrid)!;
+                    Assert.NotNull(todoCb);
+
+                    onClickMethod.Invoke(todoCb, null);
+                    StaRunner.PumpLayout();
+                    Assert.True(coord.State.Tasks.First(t => t.Id == ovTask.Id).Done);
+
+                    onClickMethod.Invoke(todoCb, null);
+                    StaRunner.PumpLayout();
+                    Assert.False(coord.State.Tasks.First(t => t.Id == ovTask.Id).Done);
+                }
+                finally
+                {
+                    SafeClose(host);
+                }
+            });
+        }
+
+        [Fact]
+        public void Settings_PollTimerStopsWhenIdle_AndRestartsWhenPendingWorkArrives()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var coord = M2TestFactories.CreateRealCoordinator();
+                coord.State.Settings.LogRoots = new List<string> { @"C:\wb-idle" };
+                var probe = new FakePathProbeService { HasPendingWorkOverride = false };
+                var launcher = new FakeShellFolderLauncher { HasPendingWorkOverride = false };
+                var view = new SettingsView(coord, probe, launcher, dataDir: StaRunner.NewTempStateDir());
+                try
+                {
+                    Assert.False(view.PollTimer.IsEnabled);
+
+                    probe.HasPendingWorkOverride = true;
+                    view.RunImmediateCheck();
+                    Assert.True(view.PollTimer.IsEnabled);
+
+                    probe.HasPendingWorkOverride = false;
+                    StaRunner.Pump(140);
+                    Assert.False(view.PollTimer.IsEnabled);
+                }
+                finally
+                {
+                    view.Dispose();
+                }
+            });
+        }
+
+        private static T? FindFirstDescendant<T>(DependencyObject root) where T : DependencyObject
+        {
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) return match;
+                T? nested = FindFirstDescendant<T>(child);
+                if (nested != null) return nested;
+            }
+            return null;
         }
 
         private static string ColorEquals(Color c) => c.ToString();

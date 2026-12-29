@@ -434,5 +434,29 @@ namespace Workbench.Tests.Core.M2
             Assert.Throws<InvalidDataException>(() => store.Save(loaded.State));
             Assert.False(File.Exists(store.FilePath));
         }
+
+        [Fact]
+        public void CheckDiskConflict_PrimaryModifiedAndBackupUpgradedToV2_PrioritizesFutureVersion()
+        {
+            string dir = SubDir("backup-v2-priority");
+            var store = new TaskStateStore(dir);
+            var loaded = store.Load();
+            loaded.State.Tasks.Add(new TaskModel { Id = "t1", Title = "v1" });
+            store.Save(loaded.State);
+
+            // External writer modifies primary v1 AND writes v2 backup before Save().
+            string modifiedPrimary = "{\"schemaVersion\":1,\"settings\":{},\"tasks\":[{\"id\":\"t1\",\"title\":\"external-v1\"}],\"shown\":{}}";
+            string v2Backup = "{\"schemaVersion\":2,\"settings\":{},\"tasks\":[],\"shown\":{}}";
+            File.WriteAllText(store.FilePath, modifiedPrimary, Utf8NoBom);
+            File.WriteAllText(store.BackupPath, v2Backup, Utf8NoBom);
+
+            loaded.State.Tasks[0].Title = "should-not-write";
+            var ex = Assert.Throws<InvalidOperationException>(() => store.Save(loaded.State));
+            Assert.Contains("schemaVersion=2", ex.Message);
+            Assert.True(store.RecoveryRequired);
+            Assert.Contains("schemaVersion=2", store.LastLoadError);
+            Assert.Equal(modifiedPrimary, File.ReadAllText(store.FilePath, Utf8NoBom));
+            Assert.Equal(v2Backup, File.ReadAllText(store.BackupPath, Utf8NoBom));
+        }
     }
 }

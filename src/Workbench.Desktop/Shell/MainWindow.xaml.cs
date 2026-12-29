@@ -122,8 +122,7 @@ namespace Workbench.Desktop.Shell
                 ? (app.Options.InitialTheme == Workbench.Core.Domain.PrototypeTheme.Dark ? WorkbenchTheme.Dark : WorkbenchTheme.Light)
                 : prefs.Theme;
             ApplyTheme(startupTheme, persist: false);
-            NavTodoBadge.Visibility = Visibility.Visible;
-            NavTodoBadgeText.Text = "0";
+            UpdateBadgeFromCoordinatorInternal();
 
             _sharedUndo = new TaskUndoController(_services.TaskCoordinator);
             StripView.Click += (_, _) =>
@@ -465,10 +464,16 @@ namespace Workbench.Desktop.Shell
             menu.Items.Add(_trayThemeItem);
 
             _trayMuteItem = new Forms.ToolStripMenuItem("静音提醒") { Checked = NotifyMuted, CheckOnClick = false };
-            _trayMuteItem.Click += (s, _) =>
+            _trayMuteItem.Click += (_, _) =>
             {
-                NotifyMuted = !NotifyMuted;
-                if (s is Forms.ToolStripMenuItem item) item.Checked = NotifyMuted;
+                if (Dispatcher.CheckAccess())
+                {
+                    NotifyMuted = !NotifyMuted;
+                }
+                else
+                {
+                    Dispatcher.BeginInvoke(new Action(() => NotifyMuted = !NotifyMuted));
+                }
             };
             menu.Items.Add(_trayMuteItem);
 
@@ -713,22 +718,6 @@ namespace Workbench.Desktop.Shell
                 throw new InvalidOperationException("Overview page is not OverviewView.");
             }
 
-            object? sourceBefore = overview.PrimaryGrid.ItemsSource;
-            bool zeroSourceSwap = true;
-            var themeSamples = new List<double>(10);
-            var sw = new Stopwatch();
-            for (int i = 0; i < 12; i++)
-            {
-                WorkbenchTheme next = CurrentTheme == WorkbenchTheme.Light ? WorkbenchTheme.Dark : WorkbenchTheme.Light;
-                sw.Restart();
-                ApplyTheme(next, persist: false);
-                await WaitNextRenderFrameAsync();
-                sw.Stop();
-                if (!ReferenceEquals(sourceBefore, overview.PrimaryGrid.ItemsSource)) zeroSourceSwap = false;
-                if (i >= 2) themeSamples.Add(sw.Elapsed.TotalMilliseconds);
-            }
-            if (!zeroSourceSwap) errors.Add("切主题导致 Overview PrimaryGrid.ItemsSource 引用发生变化");
-
             var fullDesired = new List<TaskRowItem>(36);
             for (int i = 0; i < 36; i++)
             {
@@ -747,6 +736,22 @@ namespace Workbench.Desktop.Shell
             }
             _services.TaskRowSync.Sync(overview.PrimaryRows, fullDesired);
             await WaitNextRenderFrameAsync();
+
+            object? sourceBefore = overview.PrimaryGrid.ItemsSource;
+            bool zeroSourceSwap = true;
+            var themeSamples = new List<double>(10);
+            var sw = new Stopwatch();
+            for (int i = 0; i < 12; i++)
+            {
+                WorkbenchTheme next = CurrentTheme == WorkbenchTheme.Light ? WorkbenchTheme.Dark : WorkbenchTheme.Light;
+                sw.Restart();
+                ApplyTheme(next, persist: false);
+                await WaitNextRenderFrameAsync();
+                sw.Stop();
+                if (!ReferenceEquals(sourceBefore, overview.PrimaryGrid.ItemsSource)) zeroSourceSwap = false;
+                if (i >= 2) themeSamples.Add(sw.Elapsed.TotalMilliseconds);
+            }
+            if (!zeroSourceSwap) errors.Add("切主题导致 Overview PrimaryGrid.ItemsSource 引用发生变化");
 
             List<TaskRowItem> filteredDesired = fullDesired
                 .Where(r => string.Equals(r.DueBucket, "Today", StringComparison.OrdinalIgnoreCase) ||
@@ -779,6 +784,10 @@ namespace Workbench.Desktop.Shell
             finally
             {
                 overview.PrimaryGrid.MaxHeight = savedMaxHeight;
+            }
+            if (realizedRows <= 0 || realizedRows >= overview.PrimaryRows.Count)
+            {
+                errors.Add($"Overview DataGrid 虚拟化异常: realized={realizedRows}, total={overview.PrimaryRows.Count}");
             }
 
             int totalLinkRows = _services.LinkStore.Load().Count;
