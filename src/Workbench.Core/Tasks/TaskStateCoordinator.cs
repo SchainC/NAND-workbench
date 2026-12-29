@@ -71,6 +71,11 @@ namespace Workbench.Core.Tasks
         {
             DateTimeOffset effectiveNow = now ?? DateTimeOffset.Now;
             string effectiveKind = string.IsNullOrEmpty(kind) ? TaskKind.Manual : kind;
+            if (binding == null && string.Equals(effectiveKind, TaskKind.NandEta, StringComparison.Ordinal))
+            {
+                effectiveKind = TaskKind.Manual;
+            }
+
             string effectiveStatus = TaskStatusNames.IsValid(status) ? status : TaskStatusNames.NotStarted;
             int effectivePriority = ClampPriority(priority);
             string source = effectiveKind switch
@@ -120,6 +125,10 @@ namespace Workbench.Core.Tasks
             if (string.IsNullOrWhiteSpace(task.Id))
             {
                 task.Id = Guid.NewGuid().ToString("N");
+            }
+            else if (_state.Tasks.Any(t => t != null && string.Equals(t.Id, task.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException("任务 ID 已存在：" + task.Id, nameof(task));
             }
 
             task.Title ??= string.Empty;

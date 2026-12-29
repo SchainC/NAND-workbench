@@ -334,5 +334,25 @@ namespace Workbench.Tests.Core.M2
             Assert.Equal(new DateTime(2026, 12, 31, 18, 0, 0), tomorrowDue.LocalDateTime);
             Assert.Equal(new DateTime(2027, 1, 3, 18, 0, 0), weekDue.LocalDateTime);
         }
+
+        [Fact]
+        public void AddTask_DuplicateId_ThrowsArgumentException_AndCreateTaskDowngradesUnboundNandEta()
+        {
+            var coord = CreateCoordinator("dup-id");
+            DateTimeOffset now = LocalAt(2026, 12, 30, 10, 0);
+
+            TaskModel existing = coord.CreateTask("已存在", now.AddHours(1), TaskKind.NandEta, binding: null, now: now);
+            Assert.Equal(TaskKind.Manual, existing.Kind);
+
+            var dup = existing.Clone();
+            dup.Title = "重复 ID";
+            Assert.Throws<ArgumentException>(() => coord.AddTask(dup, now));
+            Assert.Single(coord.State.Tasks);
+
+            var upperDup = existing.Clone();
+            upperDup.Id = existing.Id.ToUpperInvariant();
+            Assert.Throws<ArgumentException>(() => coord.AddTask(upperDup, now));
+            Assert.Single(coord.State.Tasks);
+        }
     }
 }

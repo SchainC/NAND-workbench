@@ -17,6 +17,7 @@ namespace Workbench.Core.Runtime
         private readonly Func<ProcessStartInfo, Process?> _start;
 
         private volatile bool _disposed;
+        private bool _started;
         private int _pending;
 
         public ShellFolderLauncher()
@@ -27,6 +28,10 @@ namespace Workbench.Core.Runtime
         public ShellFolderLauncher(Func<ProcessStartInfo, Process?> startProcess)
         {
             _start = startProcess ?? throw new ArgumentNullException(nameof(startProcess));
+        }
+
+        private void StartWorker()
+        {
             var thread = new Thread(Run)
             {
                 IsBackground = true,
@@ -49,6 +54,12 @@ namespace Workbench.Core.Runtime
                 if (_disposed)
                 {
                     return false;
+                }
+
+                if (!_started)
+                {
+                    _started = true;
+                    StartWorker();
                 }
 
                 Interlocked.Increment(ref _pending);
@@ -87,7 +98,14 @@ namespace Workbench.Core.Runtime
                 }
 
                 _disposed = true;
-                _queue.CompleteAdding();
+                if (_started)
+                {
+                    _queue.CompleteAdding();
+                }
+                else
+                {
+                    _queue.Dispose();
+                }
             }
         }
 

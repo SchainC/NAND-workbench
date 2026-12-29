@@ -21,7 +21,10 @@ namespace Workbench.Desktop.Features.Todo
         private string _tagSignature = string.Empty;
 
         public TodoView()
-            : this(new DefaultTaskStateCoordinator(), new Workbench.Core.TaskGrid.TaskRowSync())
+            : this(
+                new Workbench.Core.Tasks.TaskStateCoordinator(
+                    new Workbench.Core.Tasks.TaskStateStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wb-todo-temp"))),
+                new Workbench.Core.TaskGrid.TaskRowSync())
         {
         }
 

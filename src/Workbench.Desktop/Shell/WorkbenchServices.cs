@@ -5,8 +5,12 @@ using Workbench.Desktop.Dialogs;
 
 namespace Workbench.Desktop.Shell
 {
-    public sealed class WorkbenchServices
+    public sealed class WorkbenchServices : IDisposable
     {
+        private readonly Lazy<IPathProbeService> _pathProbe;
+        private readonly Lazy<IShellFolderLauncher> _folderLauncher;
+        private bool _disposed;
+
         public WorkbenchServices(
             IPreferencesStore preferences,
             ILinkStore linkStore,
@@ -28,10 +32,16 @@ namespace Workbench.Desktop.Shell
             LinkLayoutPlanner = linkLayoutPlanner ?? throw new ArgumentNullException(nameof(linkLayoutPlanner));
             TaskRowSync = taskRowSync ?? throw new ArgumentNullException(nameof(taskRowSync));
             DialogService = dialogService;
-            TaskCoordinator = taskCoordinator ?? new DefaultTaskStateCoordinator();
-            BakeEngine = bakeEngine ?? new DefaultBakeEngine();
-            PathProbe = pathProbe ?? new DefaultPathProbeService();
-            FolderLauncher = folderLauncher ?? new DefaultShellFolderLauncher();
+            TaskCoordinator = taskCoordinator ?? new Workbench.Core.Tasks.TaskStateCoordinator(
+                new Workbench.Core.Tasks.TaskStateStore(
+                    Path.Combine(Path.GetTempPath(), "wb-m2-default-" + Guid.NewGuid().ToString("N"))));
+            BakeEngine = bakeEngine ?? new Workbench.Core.Bake.BakeEngine();
+            _pathProbe = pathProbe != null
+                ? new Lazy<IPathProbeService>(() => pathProbe)
+                : new Lazy<IPathProbeService>(() => new Workbench.Core.Runtime.PathProbeService());
+            _folderLauncher = folderLauncher != null
+                ? new Lazy<IShellFolderLauncher>(() => folderLauncher)
+                : new Lazy<IShellFolderLauncher>(() => new Workbench.Core.Runtime.ShellFolderLauncher());
             TaskDialogService = taskDialogService ?? new DefaultTaskDialogService();
         }
 
@@ -44,8 +54,8 @@ namespace Workbench.Desktop.Shell
         public ILinkDialogService? DialogService { get; set; }
         public ITaskStateCoordinator TaskCoordinator { get; }
         public IBakeEngine BakeEngine { get; }
-        public IPathProbeService PathProbe { get; }
-        public IShellFolderLauncher FolderLauncher { get; }
+        public IPathProbeService PathProbe => _pathProbe.Value;
+        public IShellFolderLauncher FolderLauncher => _folderLauncher.Value;
         public ITaskDialogService? TaskDialogService { get; set; }
 
         public static WorkbenchServices CreateDefault(string? stateDir = null)
@@ -53,6 +63,10 @@ namespace Workbench.Desktop.Shell
             string dir = string.IsNullOrWhiteSpace(stateDir)
                 ? Path.Combine(Path.GetTempPath(), "wb-m1-desktop-default")
                 : Path.GetFullPath(stateDir);
+
+            var taskStore = new Workbench.Core.Tasks.TaskStateStore(dir);
+            var taskCoordinator = new Workbench.Core.Tasks.TaskStateCoordinator(taskStore);
+            taskCoordinator.Load();
 
             return new WorkbenchServices(
                 new Workbench.Core.Shell.PreferencesStore(dir),
@@ -62,7 +76,23 @@ namespace Workbench.Desktop.Shell
                 new Workbench.Core.Links.LinkLayoutPlanner(),
                 new Workbench.Core.TaskGrid.TaskRowSync(),
                 null,
-                taskCoordinator: new DefaultTaskStateCoordinator(dir));
+                taskCoordinator: taskCoordinator,
+                bakeEngine: new Workbench.Core.Bake.BakeEngine());
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { LinkLauncher.Dispose(); } catch { }
+            if (_pathProbe.IsValueCreated)
+            {
+                try { _pathProbe.Value.Dispose(); } catch { }
+            }
+            if (_folderLauncher.IsValueCreated)
+            {
+                try { _folderLauncher.Value.Dispose(); } catch { }
+            }
         }
     }
 }

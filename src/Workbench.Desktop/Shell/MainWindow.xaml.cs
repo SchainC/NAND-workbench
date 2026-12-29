@@ -1083,12 +1083,24 @@ namespace Workbench.Desktop.Shell
             }
         }
 
+        private static DateTimeOffset? ParseDueOrNull(string? due)
+        {
+            if (string.IsNullOrWhiteSpace(due)) return null;
+            return DateTimeOffset.TryParse(
+                due,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out DateTimeOffset parsed)
+                ? parsed
+                : null;
+        }
+
         private void HandleDueReminders(IReadOnlyList<TaskModel> dueReminders, DateTimeOffset now)
         {
             var names = new List<string>();
             foreach (TaskModel t in dueReminders)
             {
-                DateTimeOffset? due = DefaultTaskStateCoordinator.ParseDue(t.Due);
+                DateTimeOffset? due = ParseDueOrNull(t.Due);
                 string stamp = due?.LocalDateTime.ToString("MM-dd HH:mm") ?? now.LocalDateTime.ToString("MM-dd HH:mm");
                 names.Add(t.Title + "（" + stamp + "）");
             }
@@ -1099,7 +1111,7 @@ namespace Workbench.Desktop.Shell
             if (!NotifyMuted && _services.TaskCoordinator.State.Settings.NotifyPopup)
             {
                 TaskModel first = dueReminders[0];
-                string detail = "到期时间：" + (DefaultTaskStateCoordinator.ParseDue(first.Due)?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? string.Empty);
+                string detail = "到期时间：" + (ParseDueOrNull(first.Due)?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? string.Empty);
                 ShowReminderPopup(new ReminderNotificationItem
                 {
                     TaskId = first.Id,

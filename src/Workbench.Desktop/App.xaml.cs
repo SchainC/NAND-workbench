@@ -196,7 +196,7 @@ namespace Workbench.Desktop
 
         protected override void OnExit(ExitEventArgs e)
         {
-            try { Services?.LinkLauncher.Dispose(); } catch { }
+            try { Services?.Dispose(); } catch { }
             try { _dirLock?.Dispose(); } catch { }
             _dirLock = null;
 

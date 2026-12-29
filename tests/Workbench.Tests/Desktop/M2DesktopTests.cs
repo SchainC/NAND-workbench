@@ -48,7 +48,7 @@ namespace Workbench.Tests.Desktop
             public M2Deps(string? stateDir = null, ITaskStateCoordinator? coordinator = null)
             {
                 StateDir = stateDir ?? StaRunner.NewTempStateDir();
-                Coordinator = coordinator ?? new DefaultTaskStateCoordinator(StateDir);
+                Coordinator = coordinator ?? M2TestFactories.CreateRealCoordinator(StateDir);
             }
 
             public string StateDir { get; }
@@ -60,7 +60,7 @@ namespace Workbench.Tests.Desktop
             public FakeLinkLayoutPlanner Planner { get; } = new FakeLinkLayoutPlanner();
             public ITaskRowSync RowSync { get; } = new Workbench.Core.TaskGrid.TaskRowSync();
             public FakeLinkDialogService Dialogs { get; } = new FakeLinkDialogService();
-            public DefaultBakeEngine BakeEngine { get; } = new DefaultBakeEngine();
+            public IBakeEngine BakeEngine { get; } = new Workbench.Core.Bake.BakeEngine();
             public FakePathProbeService Probe { get; } = new FakePathProbeService();
             public FakeShellFolderLauncher FolderLauncher { get; } = new FakeShellFolderLauncher();
             public FakeTaskDialogService TaskDialogs { get; } = new FakeTaskDialogService();
@@ -175,12 +175,12 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 DateTimeOffset now = DateTimeOffset.Now;
-                coord.AddTask(coord.CreateTask("NAND-A", now.AddHours(2), TaskKind.NandEta));
-                coord.AddTask(coord.CreateTask("Bake-B", now.AddHours(3), TaskKind.Bake));
-                coord.AddTask(coord.CreateTask("个人-1", now.AddHours(4), TaskKind.Manual));
-                coord.AddTask(coord.CreateTask("个人-2", now.AddHours(5), TaskKind.Manual));
+                coord.CreateTask("NAND-A", now.AddHours(2), TaskKind.NandEta, binding: new TaskBindingModel { Die = "D0" });
+                coord.CreateTask("Bake-B", now.AddHours(3), TaskKind.Bake);
+                coord.CreateTask("个人-1", now.AddHours(4), TaskKind.Manual);
+                coord.CreateTask("个人-2", now.AddHours(5), TaskKind.Manual);
 
                 var view = new OverviewView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
                 try
@@ -224,7 +224,7 @@ namespace Workbench.Tests.Desktop
                         Assert.Same(primarySource, view.PrimaryGrid.ItemsSource);
                         Assert.Same(secondarySource, view.SecondaryGrid.ItemsSource);
 
-                        coord.AddTask(coord.CreateTask("NAND-C", now.AddHours(6), TaskKind.NandEta));
+                        coord.CreateTask("NAND-C", now.AddHours(6), TaskKind.NandEta, binding: new TaskBindingModel { Die = "D1" });
                         view.RefreshPage();
                         Assert.Same(primarySource, view.PrimaryGrid.ItemsSource);
                         Assert.Same(secondarySource, view.SecondaryGrid.ItemsSource);
@@ -250,7 +250,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 var view = new OverviewView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
                 var buckets = new List<TaskFilterBucket>();
                 view.NavigateToTodoCallback = b => buckets.Add(b);
@@ -300,9 +300,9 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 coord.State.Settings.AutoArchiveOnDone = false;
-                TaskModel seeded = coord.AddTask(coord.CreateTask("个人任务", DateTimeOffset.Now.AddHours(3)));
+                TaskModel seeded = coord.CreateTask("个人任务", DateTimeOffset.Now.AddHours(3));
                 string id = seeded.Id;
                 var undo = new TaskUndoController(coord);
                 var view = new OverviewView(coord, new Workbench.Core.TaskGrid.TaskRowSync(), undo);
@@ -359,18 +359,18 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 DateTimeOffset now = DateTimeOffset.Now;
-                TaskModel overdue = coord.AddTask(coord.CreateTask(
+                TaskModel overdue = coord.CreateTask(
                     "逾期机台样片", now.AddDays(-2), TaskKind.Manual,
-                    status: TaskStatusNames.InProgress, priority: 5, tags: new[] { "机台" }));
+                    status: TaskStatusNames.InProgress, priority: 5, tags: new[] { "机台" });
                 DateTimeOffset endOfToday = new DateTimeOffset(DateTime.Today.AddDays(1).AddTicks(-1), TimeZoneInfo.Local.GetUtcOffset(DateTime.Today));
-                TaskModel todayTask = coord.AddTask(coord.CreateTask(
+                TaskModel todayTask = coord.CreateTask(
                     "今日客户复盘", endOfToday, TaskKind.Manual,
-                    status: TaskStatusNames.NotStarted, priority: 3, tags: new[] { "客户" }));
-                coord.AddTask(coord.CreateTask(
+                    status: TaskStatusNames.NotStarted, priority: 3, tags: new[] { "客户" });
+                coord.CreateTask(
                     "未来实验计划", now.AddDays(2), TaskKind.Manual,
-                    status: TaskStatusNames.InProgress, priority: 1, tags: new[] { "实验" }));
+                    status: TaskStatusNames.InProgress, priority: 1, tags: new[] { "实验" });
 
                 var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
                 try
@@ -465,12 +465,12 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 DateTimeOffset now = DateTimeOffset.Now;
-                TaskModel done1 = coord.AddTask(coord.CreateTask("已完成1", now.AddHours(1), TaskKind.Manual, status: TaskStatusNames.Done));
-                TaskModel done2 = coord.AddTask(coord.CreateTask("已完成2", now.AddHours(2), TaskKind.Manual, status: TaskStatusNames.Done));
-                TaskModel active = coord.AddTask(coord.CreateTask("未完成1", now.AddHours(3), TaskKind.Manual));
-                TaskModel archived = coord.AddTask(coord.CreateTask("已归档1", now.AddHours(4), TaskKind.Manual, status: TaskStatusNames.Done));
+                TaskModel done1 = coord.CreateTask("已完成1", now.AddHours(1), TaskKind.Manual, status: TaskStatusNames.Done);
+                TaskModel done2 = coord.CreateTask("已完成2", now.AddHours(2), TaskKind.Manual, status: TaskStatusNames.Done);
+                TaskModel active = coord.CreateTask("未完成1", now.AddHours(3), TaskKind.Manual);
+                TaskModel archived = coord.CreateTask("已归档1", now.AddHours(4), TaskKind.Manual, status: TaskStatusNames.Done);
                 coord.ArchiveTasks(new[] { archived.Id }, true);
 
                 var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
@@ -557,12 +557,12 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 DateTimeOffset now = DateTimeOffset.Now;
                 var seeded = new List<TaskModel>();
                 for (int i = 0; i < 5; i++)
                 {
-                    seeded.Add(coord.AddTask(coord.CreateTask("任务-" + i, now.AddHours(i + 1))));
+                    seeded.Add(coord.CreateTask("任务-" + i, now.AddHours(i + 1)));
                 }
 
                 var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
@@ -611,8 +611,8 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
-                var bake = new BakeView(coord, new DefaultBakeEngine());
+                var coord = M2TestFactories.CreateRealCoordinator();
+                var bake = new BakeView(coord, new Workbench.Core.Bake.BakeEngine());
                 var preview = (TextBlock)bake.FindName("BakePreview")!;
                 var sample = (TextBox)bake.FindName("BakeSample")!;
                 var putDate = (DatePicker)bake.FindName("BakePutDate")!;
@@ -656,8 +656,8 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
-                var bake = new BakeView(coord, new DefaultBakeEngine());
+                var coord = M2TestFactories.CreateRealCoordinator();
+                var bake = new BakeView(coord, new Workbench.Core.Bake.BakeEngine());
                 var preview = (TextBlock)bake.FindName("BakePreview")!;
                 var stageTemp = (TextBox)bake.FindName("BakeStageTemp")!;
                 var sample = (TextBox)bake.FindName("BakeSample")!;
@@ -716,9 +716,9 @@ namespace Workbench.Tests.Desktop
                 string dir = StaRunner.NewTempStateDir();
                 try
                 {
-                    var coord = new DefaultTaskStateCoordinator(dir);
+                    var coord = M2TestFactories.CreateRealCoordinator(dir);
                     string? viewedTaskId = null;
-                    var bake = new BakeView(coord, new DefaultBakeEngine(), id => viewedTaskId = id);
+                    var bake = new BakeView(coord, new Workbench.Core.Bake.BakeEngine(), id => viewedTaskId = id);
                     ((TextBox)bake.FindName("BakeSample")!).Text = "批次X";
                     ((DatePicker)bake.FindName("BakePutDate")!).SelectedDate = new DateTime(2026, 12, 30);
                     ((TextBox)bake.FindName("BakePutTime")!).Text = "09:00";
@@ -760,7 +760,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 coord.State.Settings.LogRoots = new List<string> { @"C:\wb-r1", @"C:\wb-r2", @"C:\wb-r3", @"C:\wb-r4", @"C:\wb-r5" };
                 var probe = new FakePathProbeService { NextState = PathProbeState.Pending };
                 var launcher = new FakeShellFolderLauncher();
@@ -839,7 +839,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var inner = new DefaultTaskStateCoordinator();
+                var inner = M2TestFactories.CreateRealCoordinator();
                 inner.State.Settings.SyncMinutes = 30;
                 inner.State.Settings.LogRoots = new List<string> { @"C:\wb-sync" };
                 var coord = new RecordingTaskCoordinator(inner);
@@ -902,7 +902,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = new RecordingTaskCoordinator(M2TestFactories.CreateRealCoordinator());
                 coord.State.Settings.LogRoots = new List<string> { @"C:\wb-t1", @"C:\wb-t2", @"C:\wb-t3" };
                 coord.State.Settings.PlanRoot = @"D:\saved-plan";
                 coord.State.Settings.SyncMinutes = 30;
@@ -1001,7 +1001,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 coord.State.Settings.LogRoots = new List<string> { @"C:\wb-d1" };
                 var probe = new FakePathProbeService();
                 var launcher = new FakeShellFolderLauncher();
@@ -1081,7 +1081,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var coord = new DefaultTaskStateCoordinator();
+                var coord = M2TestFactories.CreateRealCoordinator();
                 coord.State.Settings.LogRoots = new List<string> { @"C:\wb-a1" };
                 var probe = new FakePathProbeService();
                 var launcher = new FakeShellFolderLauncher();
@@ -1311,10 +1311,10 @@ namespace Workbench.Tests.Desktop
                 ResetToLight();
                 void Cycle()
                 {
-                    using var probe = new DefaultPathProbeService();
-                    using var launcher = new DefaultShellFolderLauncher();
-                    var coord = new DefaultTaskStateCoordinator();
-                    var engine = new DefaultBakeEngine();
+                    using var probe = new FakePathProbeService();
+                    using var launcher = new FakeShellFolderLauncher();
+                    var coord = M2TestFactories.CreateRealCoordinator();
+                    var engine = new Workbench.Core.Bake.BakeEngine();
                     var overview = new OverviewView();
                     var todo = new TodoView();
                     var bake = new BakeView();
@@ -1339,7 +1339,7 @@ namespace Workbench.Tests.Desktop
                 int after = Process.GetCurrentProcess().Threads.Count;
                 int launcherAfter = CountLauncherThreads();
 
-                Assert.True(after <= before + 1, $"默认桩与无参 View 构造器泄漏线程: before={before}, after={after}");
+                Assert.True(after <= before + 1, $"无参 View 构造器泄漏线程: before={before}, after={after}");
                 Assert.Equal(launcherBefore, launcherAfter);
             });
         }
@@ -1440,12 +1440,12 @@ namespace Workbench.Tests.Desktop
                 try
                 {
                     DateTimeOffset now = DateTimeOffset.Now;
-                    var inner = new DefaultTaskStateCoordinator(dir);
+                    var inner = M2TestFactories.CreateRealCoordinator(dir);
                     inner.State.Settings.NotifyPopup = false;
-                    inner.AddTask(inner.CreateTask("逾期样片A", now.AddMinutes(-10)));
-                    inner.AddTask(inner.CreateTask("未来任务B", now.AddHours(3)));
-                    inner.AddTask(inner.CreateTask("已完成任务C", now.AddHours(2), TaskKind.Manual, status: TaskStatusNames.Done));
-                    TaskModel arch = inner.AddTask(inner.CreateTask("归档任务D", now.AddHours(1)));
+                    inner.CreateTask("逾期样片A", now.AddMinutes(-10));
+                    inner.CreateTask("未来任务B", now.AddHours(3));
+                    inner.CreateTask("已完成任务C", now.AddHours(2), TaskKind.Manual, status: TaskStatusNames.Done);
+                    TaskModel arch = inner.CreateTask("归档任务D", now.AddHours(1));
                     inner.ArchiveTasks(new[] { arch.Id }, true);
 
                     var coord = new RecordingTaskCoordinator(inner);
@@ -1494,7 +1494,7 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal(Visibility.Collapsed, win.StripPanelControl.Visibility);
 
                     inner.State.Settings.NotifyPopup = true;
-                    inner.AddTask(inner.CreateTask("弹窗提醒任务", now.AddMinutes(-1)));
+                    inner.CreateTask("弹窗提醒任务", now.AddMinutes(-1));
                     win.RunUiTimerTick(now.AddMinutes(1));
                     Assert.Single(win.OpenPopups);
                     ReminderPopupWindow popup = win.OpenPopups[0];
@@ -1536,9 +1536,9 @@ namespace Workbench.Tests.Desktop
                 MainWindow? win = null;
                 try
                 {
-                    var inner = new DefaultTaskStateCoordinator(dir);
+                    var inner = M2TestFactories.CreateRealCoordinator(dir);
                     inner.State.Settings.NotifyPopup = false;
-                    inner.AddTask(inner.CreateTask("普通未来任务", DateTimeOffset.Now.AddHours(3), TaskKind.Manual));
+                    inner.CreateTask("普通未来任务", DateTimeOffset.Now.AddHours(3), TaskKind.Manual);
                     var coord = new RecordingTaskCoordinator(inner);
                     var deps = new M2Deps(dir, coord);
                     win = new MainWindow(deps.Services()) { NoTray = true };
@@ -1608,7 +1608,7 @@ namespace Workbench.Tests.Desktop
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var inner = new DefaultTaskStateCoordinator();
+                var inner = M2TestFactories.CreateRealCoordinator();
                 inner.State.Settings.NotifyMuted = false;
                 var coord = new RecordingTaskCoordinator(inner);
                 var deps = new M2Deps(coordinator: coord);
@@ -1686,7 +1686,7 @@ namespace Workbench.Tests.Desktop
                     MainWindow? win = null;
                     try
                     {
-                        var inner = new DefaultTaskStateCoordinator(dir);
+                        var inner = M2TestFactories.CreateRealCoordinator(dir);
                         inner.State.Settings.ConfirmClose = confirm;
                         inner.State.Settings.CloseToTray = tray;
                         var deps = new M2Deps(dir, inner);

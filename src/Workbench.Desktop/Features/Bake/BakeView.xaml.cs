@@ -18,7 +18,11 @@ namespace Workbench.Desktop.Features.Bake
         private bool _initializing;
 
         public BakeView()
-            : this(new DefaultTaskStateCoordinator(), new DefaultBakeEngine(), null)
+            : this(
+                new Workbench.Core.Tasks.TaskStateCoordinator(
+                    new Workbench.Core.Tasks.TaskStateStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wb-bake-temp"))),
+                new Workbench.Core.Bake.BakeEngine(),
+                null)
         {
         }
 
@@ -227,13 +231,29 @@ namespace Workbench.Desktop.Features.Bake
             }
             catch (Exception ex) when (ex is FormatException || ex is InvalidOperationException || ex is ArgumentException || ex is ArithmeticException)
             {
-                LastValidationError = ex.Message;
-                ViewModel.LastError = ex.Message;
-                BakePreview.Text = ex.Message;
+                string msg = FormatUserError(ex);
+                LastValidationError = msg;
+                ViewModel.LastError = msg;
+                BakePreview.Text = msg;
                 BakePreview.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Red");
                 BakeSave.IsEnabled = false;
                 return false;
             }
+        }
+
+        private static string FormatUserError(Exception ex)
+        {
+            string msg = ex.Message;
+            if (ex is ArgumentException argEx && !string.IsNullOrEmpty(argEx.ParamName))
+            {
+                string suffix = " (Parameter '" + argEx.ParamName + "')";
+                if (msg.EndsWith(suffix, StringComparison.Ordinal))
+                {
+                    msg = msg.Substring(0, msg.Length - suffix.Length).TrimEnd('\r', '\n');
+                }
+            }
+
+            return msg;
         }
 
         public TaskModel? SaveBakeReminder()
@@ -255,8 +275,7 @@ namespace Workbench.Desktop.Features.Bake
             {
                 if (existing == null)
                 {
-                    TaskModel created = _coordinator.CreateTask(title, CurrentDue, TaskKind.Bake, bake: bake);
-                    saved = _coordinator.AddTask(created);
+                    saved = _coordinator.CreateTask(title, CurrentDue, TaskKind.Bake, bake: bake);
                 }
                 else
                 {
@@ -272,7 +291,7 @@ namespace Workbench.Desktop.Features.Bake
             catch (Exception ex)
             {
                 if (backup != null) _coordinator.UpdateTask(backup);
-                LastValidationError = "提醒保存失败：" + ex.Message;
+                LastValidationError = "提醒保存失败：" + FormatUserError(ex);
                 return null;
             }
 

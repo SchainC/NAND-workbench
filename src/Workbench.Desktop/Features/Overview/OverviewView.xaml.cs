@@ -16,7 +16,10 @@ namespace Workbench.Desktop.Features.Overview
         private bool _initializing;
 
         public OverviewView()
-            : this(new DefaultTaskStateCoordinator(), new Workbench.Core.TaskGrid.TaskRowSync())
+            : this(
+                new Workbench.Core.Tasks.TaskStateCoordinator(
+                    new Workbench.Core.Tasks.TaskStateStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wb-overview-temp"))),
+                new Workbench.Core.TaskGrid.TaskRowSync())
         {
         }
 

@@ -30,7 +30,11 @@ namespace Workbench.Desktop.Features.Settings
         private long _probeGeneration;
 
         public SettingsView()
-            : this(new DefaultTaskStateCoordinator(), new DefaultPathProbeService(), new DefaultShellFolderLauncher())
+            : this(
+                new Workbench.Core.Tasks.TaskStateCoordinator(
+                    new Workbench.Core.Tasks.TaskStateStore(Path.Combine(Path.GetTempPath(), "wb-settings-temp"))),
+                new Workbench.Core.Runtime.PathProbeService(),
+                new Workbench.Core.Runtime.ShellFolderLauncher())
         {
         }
 

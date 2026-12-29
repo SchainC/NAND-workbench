@@ -194,14 +194,55 @@ namespace Workbench.Tests.Desktop
         }
     }
 
-    internal sealed class RecordingTaskCoordinator : ITaskStateCoordinator
+    internal sealed class InMemoryTaskStateStore : ITaskStateStore
     {
-        public RecordingTaskCoordinator(DefaultTaskStateCoordinator? inner = null, string? stateDir = null)
+        private WorkbenchStateModel _state = new WorkbenchStateModel();
+
+        public InMemoryTaskStateStore(string? stateDir = null)
         {
-            Inner = inner ?? new DefaultTaskStateCoordinator(stateDir);
+            StateDir = string.IsNullOrWhiteSpace(stateDir)
+                ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wb-m2-mem-" + Guid.NewGuid().ToString("N"))
+                : System.IO.Path.GetFullPath(stateDir);
+            FilePath = System.IO.Path.Combine(StateDir, "state.json");
+            BackupPath = System.IO.Path.Combine(StateDir, "state.backup.json");
         }
 
-        public DefaultTaskStateCoordinator Inner { get; }
+        public string StateDir { get; }
+        public string FilePath { get; }
+        public string BackupPath { get; }
+        public bool RecoveredFromBackup => false;
+        public bool RecoveryRequired => false;
+        public string LastLoadError => string.Empty;
+
+        public StateLoadResult Load() => new StateLoadResult { State = _state.Clone(), SourcePath = FilePath };
+
+        public void Save(WorkbenchStateModel state, bool preserveBackup = false) => _state = state.Clone();
+    }
+
+    internal static class M2TestFactories
+    {
+        public static Workbench.Core.Tasks.TaskStateCoordinator CreateRealCoordinator(string? stateDir = null)
+        {
+            ITaskStateStore store = string.IsNullOrWhiteSpace(stateDir)
+                ? new InMemoryTaskStateStore()
+                : new Workbench.Core.Tasks.TaskStateStore(stateDir);
+            var coord = new Workbench.Core.Tasks.TaskStateCoordinator(store);
+            if (!string.IsNullOrWhiteSpace(stateDir))
+            {
+                coord.Load();
+            }
+            return coord;
+        }
+    }
+
+    internal sealed class RecordingTaskCoordinator : ITaskStateCoordinator
+    {
+        public RecordingTaskCoordinator(ITaskStateCoordinator? inner = null, string? stateDir = null)
+        {
+            Inner = inner ?? M2TestFactories.CreateRealCoordinator(stateDir);
+        }
+
+        public ITaskStateCoordinator Inner { get; }
         public int SaveCalls { get; set; }
         public int SaveCount => SaveCalls;
         public bool ThrowOnSave { get; set; }

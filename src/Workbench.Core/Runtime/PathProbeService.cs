@@ -52,12 +52,14 @@ namespace Workbench.Core.Runtime
         private sealed class BoundedPool
         {
             private readonly PathProbeService _owner;
+            private readonly PathProbePoolKind _kind;
             private readonly int _workerCount;
             private readonly int _maxQueue;
             private readonly object _queueLock = new object();
             private readonly LinkedList<InFlightProbe> _queue = new LinkedList<InFlightProbe>();
             private readonly Thread[] _workers;
             private int _activeCount;
+            private bool _started;
             private bool _stopped;
 
             public int ActiveWorkers => Volatile.Read(ref _activeCount);
@@ -78,15 +80,20 @@ namespace Workbench.Core.Runtime
             public BoundedPool(PathProbeService owner, PathProbePoolKind kind, int workerCount, int maxQueue)
             {
                 _owner = owner;
+                _kind = kind;
                 _workerCount = workerCount;
                 _maxQueue = maxQueue;
                 _workers = new Thread[workerCount];
-                for (int i = 0; i < workerCount; i++)
+            }
+
+            private void StartWorkers()
+            {
+                for (int i = 0; i < _workerCount; i++)
                 {
                     var t = new Thread(WorkerLoop)
                     {
                         IsBackground = true,
-                        Name = "WbPathProbe-" + kind + "-" + (i + 1)
+                        Name = "WbPathProbe-" + _kind + "-" + (i + 1)
                     };
                     t.Start();
                     _workers[i] = t;
@@ -100,6 +107,12 @@ namespace Workbench.Core.Runtime
                     if (_stopped || _queue.Count >= _maxQueue)
                     {
                         return false;
+                    }
+
+                    if (!_started)
+                    {
+                        _started = true;
+                        StartWorkers();
                     }
 
                     item.QueueNode = _queue.AddLast(item);

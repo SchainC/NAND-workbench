@@ -28,7 +28,8 @@ namespace Workbench.Desktop.Dialogs
         {
             _existing = existing?.Clone();
             _explicitTags = suggestedTags;
-            _coordinator = coordinator ?? new DefaultTaskStateCoordinator();
+            _coordinator = coordinator ?? new Workbench.Core.Tasks.TaskStateCoordinator(
+                new Workbench.Core.Tasks.TaskStateStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wb-task-dialog-temp")));
 
             bool isNew = _existing == null;
             DateTimeOffset? existingDue = isNew ? null : ParseDue(_existing!.Due);

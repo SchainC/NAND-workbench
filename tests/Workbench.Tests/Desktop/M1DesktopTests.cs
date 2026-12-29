@@ -46,7 +46,7 @@ namespace Workbench.Tests.Desktop
             public FakeLinkLayoutPlanner Planner { get; } = new FakeLinkLayoutPlanner();
             public FakeTaskRowSync TaskSync { get; } = new FakeTaskRowSync();
             public FakeLinkDialogService Dialogs { get; } = new FakeLinkDialogService();
-            public DefaultTaskStateCoordinator TaskCoordinator { get; } = new DefaultTaskStateCoordinator();
+            public ITaskStateCoordinator TaskCoordinator { get; } = M2TestFactories.CreateRealCoordinator();
 
             public WorkbenchServices Services() => new WorkbenchServices(
                 Preferences, Store, Validator, Launcher, Planner, TaskSync, Dialogs,
@@ -369,13 +369,14 @@ namespace Workbench.Tests.Desktop
                     var nandTasks = new List<TaskModel>();
                     for (int i = 0; i < 3; i++)
                     {
-                        nandTasks.Add(deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
-                            "NAND种子任务" + i, seedNow.AddHours(20 + i), TaskKind.NandEta), seedNow));
+                        nandTasks.Add(deps.TaskCoordinator.CreateTask(
+                            "NAND种子任务" + i, seedNow.AddHours(20 + i), TaskKind.NandEta,
+                            binding: new TaskBindingModel { Die = "D" + i }, now: seedNow));
                     }
                     for (int i = 0; i < 2; i++)
                     {
-                        deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
-                            "个人种子任务" + i, seedNow.AddHours(22 + i), TaskKind.Manual), seedNow);
+                        deps.TaskCoordinator.CreateTask(
+                            "个人种子任务" + i, seedNow.AddHours(22 + i), TaskKind.Manual, now: seedNow);
                     }
 
                     var sample = new TaskGridPageView(deps.TaskSync, WorkbenchPageId.Overview);
@@ -2022,8 +2023,8 @@ namespace Workbench.Tests.Desktop
                     var seeded = new List<TaskModel>();
                     for (int i = 0; i < 3; i++)
                     {
-                        seeded.Add(deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
-                            "角标种子任务" + i, seedNow.AddDays(1).AddHours(i), TaskKind.Manual), seedNow));
+                        seeded.Add(deps.TaskCoordinator.CreateTask(
+                            "角标种子任务" + i, seedNow.AddDays(1).AddHours(i), TaskKind.Manual, now: seedNow));
                     }
 
                     win = new MainWindow(deps.Services()) { NoTray = true };
