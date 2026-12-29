@@ -1229,7 +1229,7 @@ function Run-Smoke {
             $target = $null
             foreach ($row in @($script:Ui.NandStageGrid.Items)) { if (-not $row.EstimateReadOnly) { $target = $row; break } }
             if ($target) {
-                $script:Nand.Estimates[$target.StageKey] = 7
+                $target.Minutes[$target.StageKey] = 7
                 Start-NandRecalc
                 $deadline = [datetime]::Now.AddSeconds(30)
                 while ($script:Nand.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }

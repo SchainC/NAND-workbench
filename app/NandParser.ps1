@@ -134,23 +134,60 @@ function New-WbPlan {
         $i++
         $blocks = $null
         foreach ($bk in 'specifiedblock', 'block', 'blocks') {
-            if ($v.Contains($bk) -and $v[$bk] -is [System.Collections.ArrayList]) { $blocks = $v[$bk]; break }
+            if ($v.Contains($bk)) { $blocks = $v[$bk]; break }
         }
-        $groups = New-Object System.Collections.ArrayList
-        $blockCount = 0
-        if ($blocks) {
-            foreach ($b in $blocks) {
-                $m = [regex]::Match([string]$b, '^\s*(\d+)\s*(?:-\s*(\d+))?\s*$')
-                if ($m.Success) {
-                    $f = [int]$m.Groups[1].Value
-                    if ($m.Groups[2].Success) { $l = [int]$m.Groups[2].Value } else { $l = $f }
-                    [void]$groups.Add(@{ First = $f; Last = $l; Count = ($l - $f + 1) })
-                    $blockCount += ($l - $f + 1)
+        $blockRanges = [WbRanges]::new($blocks, 'Block')
+        $pages = [WbRanges]::new($v['page'], 'Page')
+        $groups = $blockRanges.Groups
+        $issue = $blockRanges.Issue
+        if (-not $issue) { $issue = $pages.Issue }
+        $trackPages = $prefix -in @('vtdistribution','readmargin','vt')
+        $physical = $trackPages -or $v['MP'] -eq 'false'
+        $unit = ''; $factor = 1L; $total = 0L; $stride = 1
+        $width = $blockRanges.Width
+        if ($trackPages) {
+            # 样本中 TLC 的连续三页仅在首地址写一次 iPageNum，按物理 Block 分开计数。
+            $width = 1
+            if ($pages.Total -and $blockRanges.Total) {
+                $unit = '页'
+                $total = $blockRanges.Total * $pages.Total
+                if (($v['bMode'] -eq 'TLC' -or $v['cell'] -eq 'TLC') -and $pages.Triples) {
+                    $unit = '页组'; $stride = 3; $total = [long]($total / 3)
                 }
             }
         }
+        elseif (($prefix -in @('program','erase') -or $prefix -like 'read*') -and $groups.Count) {
+            $unit = '组'
+            $total = [long]$groups.Count
+            if ($physical) { $unit = '块'; $total = $blockRanges.Total; $width = 1 }
+            if ($pages.Total) {
+                $factor = $pages.Total; $total *= $factor
+                $unit = $(if ($unit -eq '块') { '页' } else { '页（按组）' })
+            }
+        }
+        # 排除位置、工作量和等待字段。保留 MP、读模式、VT 窗口和步长等实际操作参数。
+        $config = [ordered]@{}
+        foreach ($field in @($v.Keys | Sort-Object)) {
+            if ($field -notin @('folder','prefix','specifiedblock','block','blocks','page','duplication','delay(ms)','Loginterval')) {
+                $config[$field] = $v[$field]
+            }
+        }
+        $signature = Get-WbBytesSha ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $config -Depth 20 -Compress)))
         $dup = ConvertTo-WbNumber ($v['duplication']) 1
         $delay = ConvertTo-WbNumber ($v['delay(ms)']) 0
+        $workKey = ''
+        if ($unit -and $width -gt 0) { $workKey = "$prefix|$unit|$width|$signature" }
+        if ($prefix -eq 'pagerd') {
+            $unit = '%'
+            $total = 100L
+            # 每轮百分比覆盖整个压力读取任务。配置和工作量一致时才可借用每百分点耗时。
+            $configuredRounds = ConvertTo-WbNumber $v['duplication']
+            if ($groups.Count -gt 0 -and $pages.Total -gt 0 -and $configuredRounds -gt 0 -and -not $issue) {
+                $groupWidths = ($groups | ForEach-Object { $_.Count } | Sort-Object) -join ','
+                $pageScope = ($pages.Groups | ForEach-Object { "$($_.First)-$($_.Last)" }) -join ','
+                $workKey = "pagerd|$configuredRounds|$delay|$groupWidths|$pageScope|$signature"
+            }
+        }
         $kind = 'Once'
         if ($dup -gt 1) { $kind = 'Cycle' }
         if ($prefix -in @('pagerd', 'loop')) { $kind = 'Once' }
@@ -164,7 +201,13 @@ function New-WbPlan {
                 Kind       = $kind; Duplication = $dup; DelayMs = $delay
                 LogInterval = (ConvertTo-WbNumber ($v['Loginterval']) $null)
                 Groups     = $groups; GroupCount = $(if ($groups.Count -gt 0) { $groups.Count } else { $null })
-                BlockCount = $blockCount; Prefix = $prefix
+                BlockCount = $blockRanges.Total; Prefix = $prefix
+                TrackPages = $trackPages; Physical = $physical; PageStride = $stride
+                Layout = $blocks -join ','
+                MapAnchor = ($v['MP'] -eq 'true' -and $kind -eq 'Once' -and $prefix -in @('program','erase','read') -and $blockRanges.Width -gt 0)
+                BlockRanges = $blockRanges; Pages = $pages; PageCount = $pages.Total
+                WorkIssue = $issue; WorkUnit = $unit; WorkTotal = $total; Factor = $factor
+                WorkKey = $workKey
                 Cell       = $(if ($v.Contains('cell')) { [string]$v['cell'] } else { '' })
             })
         if ($kind -eq 'Cycle' -and $groups.Count -eq 0) { [void]$diag.Add("步骤 $key 有循环但未找到块列表，按日志观测到的 Block 数计算组数") }
@@ -440,6 +483,61 @@ public sealed class WbSessionPrefixStream : Stream
     public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
 }
 
+// Sorted disjoint intervals. Never expand user-supplied ranges into individual addresses.
+public sealed class WbRanges
+{
+    public sealed class Range
+    {
+        public int First, Last;
+        public long Count { get { return (long)Last - First + 1; } }
+    }
+    public readonly List<Range> Groups = new List<Range>();
+    public long Total;
+    public bool Triples;
+    public string Issue;
+    public long Width;
+    private static readonly Regex Syntax = new Regex(@"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$");
+    public WbRanges(object items, string label)
+    {
+        if (items == null) return;
+        IList list = items as IList;
+        if (list == null) { Issue = label + " 应为数组"; return; }
+        foreach (object item in list)
+        {
+            Match m = Syntax.Match(Convert.ToString(item, CultureInfo.InvariantCulture) ?? "");
+            int first, last;
+            if (!m.Success || !int.TryParse(m.Groups[1].Value, out first) ||
+                !int.TryParse(m.Groups[2].Success ? m.Groups[2].Value : m.Groups[1].Value, out last) || last < first)
+            { Issue = label + " 范围无效"; return; }
+            Groups.Add(new Range { First = first, Last = last });
+        }
+        Groups.Sort(delegate(Range a, Range b) { return a.First.CompareTo(b.First); });
+        long end = -1;
+        Triples = Groups.Count > 0;
+        foreach (Range r in Groups)
+        {
+            if (r.First <= end) { Issue = label + " 范围重复或交叠，无法判断是否重复执行"; return; }
+            if (r.First != end + 1 && (r.First % 3 != 0 || (end + 1) % 3 != 0)) Triples = false;
+            end = r.Last;
+            Width = Total == 0 ? r.Count : (Width == r.Count ? Width : 0);
+            Total += r.Count;
+        }
+        if ((end + 1) % 3 != 0) Triples = false;
+    }
+    public int Find(long value)
+    {
+        int lo = 0, hi = Groups.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (value < Groups[mid].First) hi = mid - 1;
+            else if (value > Groups[mid].Last) lo = mid + 1;
+            else return mid;
+        }
+        return -1;
+    }
+}
+
 public static class WbFastSessionParser
 {
     public static void StopAndDispose(PowerShell worker)
@@ -452,15 +550,54 @@ public static class WbFastSessionParser
         }, worker);
     }
 
-    private sealed class Step { public string Key, Folder, Kind; public int Position; }
+    private sealed class Step
+    {
+        public string Key, Folder, Kind, Unit;
+        public int Position, PageStride;
+        public WbRanges Blocks, Pages;
+        public bool TrackPages, Physical;
+    }
     private sealed class Alias { public Step Step; public string How; }
     private sealed class Record
     {
         public int Count;
         public string FirstText, LastText, How, Name;
-        public double FirstProgress, LastProgress;
-        public readonly Dictionary<string, bool> Blocks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        public readonly Dictionary<string, string> BlockFirstTimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public double LastProgress;
+        public int ProgressCheckpoints;
+        private DateTime firstProgressTime, lastProgressTime;
+        private double meanProgress, meanSeconds, progressVariance, progressCovariance;
+
+        public double ProgressRate
+        {
+            get { return progressVariance > 0 ? progressCovariance / progressVariance : 0; }
+        }
+
+        public void AddProgress(double progress, DateTime time)
+        {
+            if (ProgressCheckpoints > 0 && progress == LastProgress) return;
+            // A rollback starts a new sequence. Never mix it with the previous round.
+            if (ProgressCheckpoints == 0 || progress < LastProgress || time < lastProgressTime)
+            {
+                ProgressCheckpoints = 0;
+                firstProgressTime = time;
+                meanProgress = meanSeconds = progressVariance = progressCovariance = 0;
+            }
+            // Fit elapsed seconds against progress using all distinct checkpoints in this sequence.
+            double seconds = (time - firstProgressTime).TotalSeconds;
+            double progressDelta = progress - meanProgress;
+            ProgressCheckpoints++;
+            meanProgress += progressDelta / ProgressCheckpoints;
+            meanSeconds += (seconds - meanSeconds) / ProgressCheckpoints;
+            progressVariance += progressDelta * (progress - meanProgress);
+            progressCovariance += progressDelta * (seconds - meanSeconds);
+            LastProgress = progress;
+            lastProgressTime = time;
+        }
+
+        public string Issue, FirstPoint, LastPoint;
+        public readonly HashSet<long> Points = new HashSet<long>();
+        public readonly HashSet<string> Blocks = new HashSet<string>();
+        public readonly List<string> BlockOrder = new List<string>();
     }
     private sealed class Block
     {
@@ -479,6 +616,7 @@ public static class WbFastSessionParser
 
     private static readonly Regex EventRx = new Regex(@"(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+([^\r\n]*)", RegexOptions.Compiled);
     private static readonly Regex CycleRx = new Regex(@"(?i)<block>[ \t]*(\d+)(?=[ \t]+<cycle>)[ \t]+<cycle>[ \t]*(\d+)(?=[ \t<]|$)", RegexOptions.Compiled);
+    private static readonly Regex PageRx = new Regex(@"(?i)<iPageNum>[ \t]*([^<\s]*)", RegexOptions.Compiled);
     private static readonly Regex BlockTagRx = new Regex(@"(?i)<block>[ \t]*([^<\s]*)", RegexOptions.Compiled);
     private static readonly Regex TagRx = new Regex(@"(?i)<([^>]+)>[ \t]*([^<\s]+)", RegexOptions.Compiled);
 
@@ -505,13 +643,6 @@ public static class WbFastSessionParser
         invalidCount++;
         if (diagnostics.Count < 20) diagnostics.Add("偏移 " + offset.ToString(CultureInfo.InvariantCulture) + " 的 " + field + " 字段无效：" + reason);
     }
-    private static string[] Keys(Dictionary<string, bool> values)
-    {
-        string[] result = new string[values.Count];
-        values.Keys.CopyTo(result, 0);
-        return result;
-    }
-
     public static Hashtable Parse(string text, IEnumerable steps)
     {
         var aliases = new Dictionary<string, List<Alias>>(StringComparer.OrdinalIgnoreCase);
@@ -522,6 +653,12 @@ public static class WbFastSessionParser
             IDictionary dict = item as IDictionary;
             if (dict == null) continue;
             var step = new Step { Key = Get(dict, "Key"), Folder = Get(dict, "Folder"), Kind = Get(dict, "Kind"), Position = position++ };
+            step.Blocks = dict["BlockRanges"] as WbRanges;
+            step.Pages = dict["Pages"] as WbRanges;
+            step.Unit = Get(dict, "WorkUnit");
+            step.TrackPages = true.Equals(dict["TrackPages"]);
+            step.PageStride = step.TrackPages ? (int)dict["PageStride"] : 1;
+            step.Physical = true.Equals(dict["Physical"]);
             string logKey = Get(dict, "LogKey");
             if (logKey.Length == 0) logKey = step.Key;
             List<Alias> candidates;
@@ -624,15 +761,34 @@ public static class WbFastSessionParser
                     }
                     record.Count++;
                     record.LastText = timeText;
-                    if (percent.Success)
+                    if (hasBlock && step.Blocks != null && step.Blocks.Groups.Count != 0)
                     {
-                        if (record.FirstProgress == 0) record.FirstProgress = progressValue;
-                        record.LastProgress = progressValue;
+                        int group = step.Blocks.Find(blockNumber);
+                        if (group < 0) record.Issue = "日志 Block " + blockNumber + " 不在 JSON 计划中";
+                        else if (step.Kind == "Once" && step.Unit.Length != 0)
+                        {
+                            long point = step.Physical ? blockNumber : group;
+                            if (step.TrackPages)
+                            {
+                                long page;
+                                Match pm = PageRx.Match(payload);
+                                if (!pm.Success || !TryNumber(pm.Groups[1].Value, out page) ||
+                                    step.Pages.Find(page) < 0 || page % step.PageStride != 0)
+                                    record.Issue = "日志 iPageNum 缺失或与 JSON 页范围不匹配";
+                                else point = (blockNumber << 32) | page;
+                            }
+                            if (record.Issue == null && record.Points.Add(point))
+                            {
+                                if (record.FirstPoint == null) record.FirstPoint = timeText;
+                                record.LastPoint = timeText;
+                            }
+                        }
                     }
+                    if (percent.Success) record.AddProgress(progressValue, eventTime);
                     if (step.Kind == "Cycle")
                     {
                         string blockName = blockNumber.ToString(CultureInfo.InvariantCulture);
-                        record.Blocks[blockName] = true;
+                        if (record.Blocks.Add(blockName)) record.BlockOrder.Add(blockName);
                         Cycle progress;
                         if (!cycles.TryGetValue(step.Key, out progress))
                         {
@@ -673,8 +829,7 @@ public static class WbFastSessionParser
                     else if (hasBlock)
                     {
                         string blockName = blockNumber.ToString(CultureInfo.InvariantCulture);
-                        record.Blocks[blockName] = true;
-                        if (!record.BlockFirstTimes.ContainsKey(blockName)) record.BlockFirstTimes[blockName] = timeText;
+                        if (record.Blocks.Add(blockName)) record.BlockOrder.Add(blockName);
                     }
                 }
             }
@@ -685,14 +840,14 @@ public static class WbFastSessionParser
         foreach (var pair in records)
         {
             Record value = pair.Value;
-            var blockFirstTimes = new Hashtable(StringComparer.OrdinalIgnoreCase);
-            foreach (var blockPair in value.BlockFirstTimes) blockFirstTimes[blockPair.Key] = blockPair.Value;
             recordOutput[pair.Key] = new Hashtable
             {
                 { "Count", value.Count }, { "FirstText", value.FirstText }, { "LastText", value.LastText },
                 { "First", LogTime(value.FirstText) }, { "Last", LogTime(value.LastText) },
-                { "Blocks", Keys(value.Blocks) }, { "BlockFirstTimes", blockFirstTimes }, { "How", value.How }, { "Name", value.Name },
-                { "FirstProgress", value.FirstProgress }, { "LastProgress", value.LastProgress }
+                { "Blocks", value.BlockOrder.ToArray() }, { "How", value.How }, { "Name", value.Name },
+                { "Points", value.Points }, { "FirstPoint", value.FirstPoint }, { "LastPoint", value.LastPoint },
+                { "Issue", value.Issue }, { "LastProgress", value.LastProgress },
+                { "ProgressCheckpoints", value.ProgressCheckpoints }, { "ProgressRate", value.ProgressRate }
             };
         }
         var cycleOutput = new Hashtable(StringComparer.OrdinalIgnoreCase);
@@ -724,8 +879,51 @@ public static class WbFastSessionParser
 '@
 }
 
-function Get-WbSessionRecords($Session, $Plan) {
-    return [WbFastSessionParser]::Parse($Session.Text, $Plan.Steps)
+function Get-WbSessionRecords($Session, $Plan, [hashtable]$BlockMaps = @{}) {
+    $index = [WbFastSessionParser]::Parse($Session.Text, $Plan.Steps)
+    if (-not $index.Trusted -or -not $Session.Script -or [IO.Path]::GetFileName($Session.Script) -ne $Plan.Name) { return $index }
+    if (-not $BlockMaps.Count) {
+        $mismatch = $false
+        foreach ($record in $index.Records.Values) { if ($record.Issue) { $mismatch = $true; break } }
+        if (-not $mismatch) { return $index }
+    }
+
+    # 同名脚本可能只换了测试块。用两个独立且完整的 MP 步骤核对实际起始地址序列。
+    # 映射限当前续跑链和相同的原块列表，不能污染其他 Die 共用的计划缓存。
+    $candidates = @{}
+    foreach ($step in $Plan.Steps) {
+        if (-not $step.MapAnchor -or $step.WorkIssue) { continue }
+        $r = $index.Records[$step.Key]
+        if (-not $r -or $r.Blocks.Count -ne $step.GroupCount) { continue }
+        $key = $step.Layout
+        $starts = $r.Blocks -join ','
+        if (-not $candidates.ContainsKey($key)) {
+            $candidates[$key] = @{ Starts = $starts; First = $step.LogKey; Mismatch = $r.Issue; Step = $step }
+        } elseif ($candidates[$key].Starts -ne $starts) {
+            $candidates[$key].Conflict = $true
+        } elseif ($step.LogKey -ne $candidates[$key].First) {
+            $candidates[$key].Confirmed = $true
+        }
+    }
+    foreach ($key in $candidates.Keys) {
+        $c = $candidates[$key]
+        if (-not $c.Confirmed -or $c.Conflict -or -not $c.Mismatch -or $BlockMaps.ContainsKey($key)) { continue }
+        $width = $c.Step.BlockRanges.Width
+        $ranges = @(foreach ($start in $c.Starts.Split(',')) { "$start-$([long]$start + $width - 1)" })
+        $actual = [WbRanges]::new($ranges, 'Block')
+        if (-not $actual.Issue -and $actual.Total -eq $c.Step.BlockCount) { $BlockMaps[$key] = $actual }
+    }
+    if (-not $BlockMaps.Count) { return $index }
+    $effective = foreach ($step in $Plan.Steps) {
+        if ($step.Layout -and $BlockMaps.ContainsKey($step.Layout)) {
+            $step = $step.Clone()
+            $step.BlockRanges = $BlockMaps[$step.Layout]
+        }
+        $step
+    }
+    $index = [WbFastSessionParser]::Parse($Session.Text, $effective)
+    $index.Remapped = $true
+    return $index
 }
 
 # 仅当各 Block 的唯一记录数相差超过 1 时，定向补取共同轮次；正常顺序日志用首末点即可。
