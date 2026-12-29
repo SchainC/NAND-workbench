@@ -4969,7 +4969,7 @@ function Get-UiElementsForScope($Scope, [string[]]$Names) {
 function Start-WbPageWarmup {
     if ($env:WB_DISABLE_IDLE_PRELOAD -eq '1' -or $script:PageWarmupTimer -or $script:Closed -or -not $script:ContentRendered) { return }
     $script:PageWarmupQueue = [Collections.Generic.Queue[object]]::new()
-    foreach ($page in @('Todo', 'Nand', 'Links', 'Bake', 'Usage', 'Dppm', 'Settings')) {
+    foreach ($page in @('Todo', 'Nand', 'Bake', 'Settings', 'Links', 'Usage', 'Dppm')) {
         $script:PageWarmupQueue.Enqueue(@('Mount', $page))
         if ($page -eq 'Usage') { $script:PageWarmupQueue.Enqueue(@('Module', $page)) }
         $script:PageWarmupQueue.Enqueue(@('Init', $page))
@@ -5006,6 +5006,42 @@ function Start-WbPageWarmup {
         if ($script:PageWarmupQueue.Count -and -not $script:Closed -and (Test-WbUiVisible)) { $sender.Start() }
     })
     $script:PageWarmupTimer = $timer
+    if (Test-WbUiVisible) {
+        # 首帧后先留出约 0.6 秒纯交互窗口再开始空闲预热，避免窗口刚出现时立即抢占点击。
+        $bootDelay = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        $bootDelay.Interval = [TimeSpan]::FromMilliseconds(600)
+        $bootDelay.Add_Tick({
+            param($sender, $e)
+            $sender.Stop()
+            if (-not $script:Closed -and (Test-WbUiVisible)) { $script:PageWarmupTimer.Start() }
+        })
+        $script:PageWarmupStartTimer = $bootDelay
+        $bootDelay.Start()
+    }
+}
+
+# 首帧后把提醒、托盘通知与后台同步拆开错峰执行；每个回调只做一件事，且用 ApplicationIdle 让出输入优先级。
+function Start-WbStaggeredStartupTasks {
+    $script:StartupTaskQueue = [Collections.Generic.Queue[object]]::new()
+    foreach ($item in @(
+        @{ DueMs = 2500; Name = 'Reminder'; Run = [Action] { try { Update-Reminders; Request-ReminderSchedule } catch { Write-AppLog ('初始化提醒失败：' + $_.Exception.Message) } } },
+        @{ DueMs = 4000; Name = 'TrayNotify'; Run = [Action] { Initialize-Notifications } },
+        @{ DueMs = 5500; Name = 'SyncScan'; Run = [Action] { if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false } catch { } } } }
+    )) { [void]$script:StartupTaskQueue.Enqueue($item) }
+    $script:StartupTaskSw = [Diagnostics.Stopwatch]::StartNew()
+    $timer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $timer.Add_Tick({
+        param($sender, $e)
+        $sender.Stop()
+        if ($script:Closed) { return }
+        if ($script:StartupTaskQueue.Count -gt 0 -and $script:StartupTaskSw.Elapsed.TotalMilliseconds -ge $script:StartupTaskQueue.Peek().DueMs) {
+            $job = $script:StartupTaskQueue.Dequeue()
+            try { $job.Run.Invoke() } catch { Write-AppLog ('启动后任务失败 (' + $job.Name + ')：' + $_.Exception.Message) }
+        }
+        if ($script:StartupTaskQueue.Count -gt 0 -and -not $script:Closed -and (Test-WbUiVisible)) { $sender.Start() }
+    })
+    $script:StartupTaskTimer = $timer
     if (Test-WbUiVisible) { $timer.Start() }
 }
 
@@ -5689,6 +5725,7 @@ try {
             if ($script:Closed) { return }
             $script:Closed = $true
             if ($script:PageWarmupTimer) { $script:PageWarmupTimer.Stop(); $script:PageWarmupQueue.Clear(); $script:TodoDraft = $null }
+            if ($script:PageWarmupStartTimer) { $script:PageWarmupStartTimer.Stop() }
             Stop-WbLaunchAndProbeServices
             Write-Diag 'Closed'
             try { Stop-NandFolderScan } catch { }
@@ -5739,12 +5776,8 @@ try {
             if ($env:WB_PROP1_TEST) { Write-Diag 'Run-Prop1UxTest start'; Run-Prop1UxTest; Write-Diag 'Run-Prop1UxTest done' }
             if ($env:WB_NAND_MULTI_TEST) { Write-Diag 'Run-NandMultiFolderTest start'; Run-NandMultiFolderTest; Write-Diag 'Run-NandMultiFolderTest done' }
             Start-WbPageWarmup
-            # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
-            $script:Window.Dispatcher.BeginInvoke([Action] {
-                    Initialize-Notifications
-                    try { Update-Reminders; Request-ReminderSchedule } catch { Write-AppLog ('初始化提醒失败：' + $_.Exception.Message) }
-                    if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false } catch { } }
-                }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
+            # 到期提醒、托盘通知与统一日志检查在首帧后错峰分步异步执行，不再背靠背阻塞启动后的交互。
+            Start-WbStaggeredStartupTasks
             if ($AutoCloseSeconds -gt 0) {
                 $script:CloseTimer = New-Object System.Windows.Threading.DispatcherTimer
                 $script:CloseTimer.Interval = [TimeSpan]::FromSeconds($AutoCloseSeconds)

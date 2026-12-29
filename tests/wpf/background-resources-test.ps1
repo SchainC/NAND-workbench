@@ -346,7 +346,7 @@ $script:ReminderTimer = New-TestTimer; $script:ReminderRetryAt = $null; $script:
 $originalGetWbLogRoots = ${function:Get-WbLogRoots}
 function Initialize-Notifications { }
 function Get-WbLogRoots($State) { @() }
-$startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Initialize-Notifications' -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
+$startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
 if (-not $startupReminder) { throw 'startup reminder callback not found' }
 $startupText = $startupReminder.Extent.Text
 & ([scriptblock]::Create($startupText.Substring(1, $startupText.Length - 2)))
