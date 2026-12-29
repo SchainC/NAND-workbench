@@ -8,4 +8,7 @@
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Bake\BakePresets.json" />
+  </ItemGroup>
 </Project>
