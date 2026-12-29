@@ -1,0 +1,30 @@
+<Window x:Class="Workbench.Desktop.Features.Notifications.ReminderPopupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="提醒" Width="380"
+        WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize"
+        ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        SizeToContent="Height" WindowStartupLocation="Manual"
+        Background="Transparent" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        FontFamily="{DynamicResource Font.UI}" TextElement.Foreground="{DynamicResource Brush.Text}">
+  <Border x:Name="PopupPanel" Style="{StaticResource Dialog.Floating}" Width="380">
+    <StackPanel>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="PopupHeader" Grid.Column="0" Text="个人工作台 · 到期提醒" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Accent}" FontWeight="Medium"/>
+        <Border Grid.Column="1" Style="{StaticResource Badge.Pill}" Background="{DynamicResource Brush.AccentSoft}" Padding="8,2">
+          <TextBlock x:Name="PopupStatus" Text="到期" FontSize="11" Foreground="{DynamicResource Brush.Accent}"/>
+        </Border>
+      </Grid>
+      <TextBlock x:Name="PopupTitle" Text="" Style="{StaticResource Text.H2}" TextWrapping="Wrap" Margin="0,8,0,6"/>
+      <TextBlock x:Name="PopupDetail" Text="" Style="{StaticResource Text.Wrap}" TextWrapping="Wrap"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <Button x:Name="PopupDismiss" Content="知道了" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,8,0"/>
+        <Button x:Name="PopupLocate" Content="定位任务" Style="{StaticResource Button.Primary}" MinWidth="86"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>

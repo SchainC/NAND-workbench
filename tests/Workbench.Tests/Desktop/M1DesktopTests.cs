@@ -16,7 +16,11 @@ using System.Windows.Media;
 using Workbench.Core.Contracts;
 using Workbench.Desktop;
 using Workbench.Desktop.Dialogs;
+using Workbench.Desktop.Features.Bake;
 using Workbench.Desktop.Features.Links;
+using Workbench.Desktop.Features.Overview;
+using Workbench.Desktop.Features.Settings;
+using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Shell;
 using Xunit;
 
@@ -42,9 +46,11 @@ namespace Workbench.Tests.Desktop
             public FakeLinkLayoutPlanner Planner { get; } = new FakeLinkLayoutPlanner();
             public FakeTaskRowSync TaskSync { get; } = new FakeTaskRowSync();
             public FakeLinkDialogService Dialogs { get; } = new FakeLinkDialogService();
+            public DefaultTaskStateCoordinator TaskCoordinator { get; } = new DefaultTaskStateCoordinator();
 
             public WorkbenchServices Services() => new WorkbenchServices(
-                Preferences, Store, Validator, Launcher, Planner, TaskSync, Dialogs);
+                Preferences, Store, Validator, Launcher, Planner, TaskSync, Dialogs,
+                taskCoordinator: TaskCoordinator);
         }
 
         private static LinksViewModel NewLinksViewModel(TestDeps deps) =>
@@ -192,8 +198,16 @@ namespace Workbench.Tests.Desktop
                         switch (id)
                         {
                             case WorkbenchPageId.Overview:
+                                Assert.IsType<OverviewView>(view);
+                                break;
                             case WorkbenchPageId.Todo:
-                                Assert.IsType<TaskGridPageView>(view);
+                                Assert.IsType<TodoView>(view);
+                                break;
+                            case WorkbenchPageId.Bake:
+                                Assert.IsType<BakeView>(view);
+                                break;
+                            case WorkbenchPageId.Settings:
+                                Assert.IsType<SettingsView>(view);
                                 break;
                             case WorkbenchPageId.Links:
                                 Assert.IsType<LinksView>(view);
@@ -351,18 +365,35 @@ namespace Workbench.Tests.Desktop
                 MainWindow? win = null;
                 try
                 {
+                    DateTimeOffset seedNow = DateTimeOffset.Now;
+                    var nandTasks = new List<TaskModel>();
+                    for (int i = 0; i < 3; i++)
+                    {
+                        nandTasks.Add(deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
+                            "NAND种子任务" + i, seedNow.AddHours(20 + i), TaskKind.NandEta), seedNow));
+                    }
+                    for (int i = 0; i < 2; i++)
+                    {
+                        deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
+                            "个人种子任务" + i, seedNow.AddHours(22 + i), TaskKind.Manual), seedNow);
+                    }
+
+                    var sample = new TaskGridPageView(deps.TaskSync, WorkbenchPageId.Overview);
+                    sample.MutateSampleTick();
+                    Assert.Contains(sample.PrimaryRows, r => r.Id == "sample-extra-1");
+
                     win = new MainWindow(deps.Services()) { NoTray = true };
-                    var ov = Assert.IsType<TaskGridPageView>(win.ActivePageView);
+                    var ov = Assert.IsType<OverviewView>(win.ActivePageView);
                     Assert.IsType<BatchObservableCollection<TaskRowItem>>(ov.PrimaryGrid.ItemsSource);
                     Assert.Same(ov.PrimaryRows, ov.PrimaryGrid.ItemsSource);
                     Assert.Same(ov.SecondaryRows, ov.SecondaryGrid.ItemsSource);
                     Assert.True(ov.PrimaryRows.Count > 0);
                     Assert.True(ov.SecondaryRows.Count > 0);
 
-                    ov.MutateSampleTick();
-                    var extraRow = ov.PrimaryRows.First(r => r.Id == "sample-extra-1");
-                    TaskRowItem extraDesired = ov.PrimaryDesired.First(r => r.Id == "sample-extra-1");
-                    extraDesired.Title = "手动改标题-F5验证";
+                    TaskRowItem extraRow = ov.PrimaryRows.First(r => r.Id == nandTasks[0].Id);
+                    TaskModel nandToEdit = nandTasks[0].Clone();
+                    nandToEdit.Title = "手动改标题-F5验证";
+                    deps.TaskCoordinator.UpdateTask(nandToEdit);
 
                     var primaryActions = new List<NotifyCollectionChangedAction>();
                     var secondaryActions = new List<NotifyCollectionChangedAction>();
@@ -378,7 +409,7 @@ namespace Workbench.Tests.Desktop
                         Assert.Equal(refreshBefore + 1, win.RefreshCount);
                         Assert.Same(ov.PrimaryRows, ov.PrimaryGrid.ItemsSource);
                         Assert.Same(ov.SecondaryRows, ov.SecondaryGrid.ItemsSource);
-                        Assert.Same(extraRow, ov.PrimaryRows.First(r => r.Id == "sample-extra-1"));
+                        Assert.Same(extraRow, ov.PrimaryRows.First(r => r.Id == nandTasks[0].Id));
                         Assert.Equal("手动改标题-F5验证", extraRow.Title);
                         Assert.Equal(TaskRowSyncMode.Incremental, ov.LastSyncResult!.Mode);
                         Assert.True(ov.LastSyncResult.UpdatedItemCount >= 1);
@@ -402,18 +433,21 @@ namespace Workbench.Tests.Desktop
 
                     Assert.True(win.TryHandleShortcut(Key.D4, ModifierKeys.Control));
                     Assert.Equal(WorkbenchPageId.Todo, win.CurrentPageId);
-                    var todo = Assert.IsType<TaskGridPageView>(win.ActivePageView);
-                    Assert.Equal(24, todo.PrimaryRows.Count);
+                    var todo = Assert.IsType<TodoView>(win.ActivePageView);
+                    Assert.Equal(deps.TaskCoordinator.State.Tasks.Count(t => t.Archived != true), todo.PrimaryRows.Count);
+                    Assert.IsType<BatchObservableCollection<TaskRowItem>>(todo.PrimaryGrid.ItemsSource);
                     Assert.Same(todo.PrimaryRows, todo.PrimaryGrid.ItemsSource);
-                    Assert.Same(todo.SecondaryRows, todo.SecondaryGrid.ItemsSource);
 
                     TaskRowItem todoFirstBefore = todo.PrimaryRows[0];
-                    todo.PrimaryDesired[0].Title = "Todo-F5增量标题";
+                    string todoEditId = todoFirstBefore.Id;
+                    TaskModel todoTarget = deps.TaskCoordinator.State.Tasks.First(t => t.Id == todoEditId).Clone();
+                    todoTarget.Title = "Todo-F5增量标题";
+                    deps.TaskCoordinator.UpdateTask(todoTarget);
                     int todoRefreshBefore = todo.RefreshCount;
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
                     Assert.Equal(todoRefreshBefore + 1, todo.RefreshCount);
-                    Assert.Same(todoFirstBefore, todo.PrimaryRows[0]);
-                    Assert.Equal("Todo-F5增量标题", todo.PrimaryRows[0].Title);
+                    Assert.Same(todoFirstBefore, todo.PrimaryRows.First(r => r.Id == todoEditId));
+                    Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);
                     Assert.Equal(TaskRowSyncMode.Incremental, todo.LastSyncResult!.Mode);
 
                     Assert.True(win.TryHandleShortcut(Key.D7, ModifierKeys.Control));
@@ -432,7 +466,8 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal(1, ub.RefreshCount);
                     Assert.Contains("第 1 次", ub.RefreshStatusBlock.Text);
 
-                    string stillHere = todo.PrimaryRows[0].Title;
+                    string stillHere = todo.PrimaryRows[0].Title!;
+                    Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);
                     Assert.False(win.TryHandleShortcut(Key.F5, ModifierKeys.Control));
                     Assert.Equal(stillHere, todo.PrimaryRows[0].Title);
                 }
@@ -463,7 +498,7 @@ namespace Workbench.Tests.Desktop
                     win.Show();
                     StaRunner.PumpLayout();
 
-                    var ov = Assert.IsType<TaskGridPageView>(win.PageCache[WorkbenchPageId.Overview]);
+                    var ov = Assert.IsType<OverviewView>(win.PageCache[WorkbenchPageId.Overview]);
                     win.NavigateTo(WorkbenchPageId.Links);
                     var lv = Assert.IsType<LinksView>(win.ActivePageView);
                     StaRunner.PumpLayout();
@@ -1983,15 +2018,25 @@ namespace Workbench.Tests.Desktop
                 MainWindow? win = null;
                 try
                 {
+                    DateTimeOffset seedNow = DateTimeOffset.Now;
+                    var seeded = new List<TaskModel>();
+                    for (int i = 0; i < 3; i++)
+                    {
+                        seeded.Add(deps.TaskCoordinator.AddTask(deps.TaskCoordinator.CreateTask(
+                            "角标种子任务" + i, seedNow.AddDays(1).AddHours(i), TaskKind.Manual), seedNow));
+                    }
+
                     win = new MainWindow(deps.Services()) { NoTray = true };
-                    int initialTodoCount = TaskGridPageView.CreateSampleDesired(WorkbenchPageId.Todo).Count(r => !r.IsDone);
-                    var overview = Assert.IsType<TaskGridPageView>(win.ActivePageView);
-                    Assert.Equal(18, initialTodoCount);
-                    Assert.NotEqual(overview.UnfinishedCount, initialTodoCount);
+                    int initialTodoCount = 3;
+                    var overview = Assert.IsType<OverviewView>(win.ActivePageView);
+                    Assert.True(overview.UnfinishedCount > 0);
                     Assert.Equal(WorkbenchPageId.Overview, win.CurrentPageId);
                     Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
+
+                    win.RunUiTimerTick(seedNow);
                     Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
                     Assert.Equal(Visibility.Visible, win.NavTodoBadgeControl.Visibility);
+                    Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
 
                     for (int i = 0; i < 3; i++)
                     {
@@ -2001,18 +2046,25 @@ namespace Workbench.Tests.Desktop
                         Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
                     }
 
+                    win.SetTodoBadgeCount(7);
+                    Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                    Assert.Equal("7", win.NavTodoBadgeTextControl.Text);
+                    Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
+
+                    win.RunUiTimerTick(seedNow);
+                    Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
+
                     win.NavigateTo(WorkbenchPageId.Nand);
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
                     Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
 
                     win.NavigateTo(WorkbenchPageId.Todo);
-                    var todo = Assert.IsType<TaskGridPageView>(win.ActivePageView);
+                    var todo = Assert.IsType<TodoView>(win.ActivePageView);
                     Assert.True(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
                     Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
 
-                    todo.PrimaryDesired[0].IsDone = true;
-                    todo.PrimaryDesired[0].Done = true;
+                    deps.TaskCoordinator.SetTaskStatus(seeded[0].Id, TaskStatusNames.Done, seedNow);
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
                     Assert.Equal((initialTodoCount - 1).ToString(), win.NavTodoBadgeTextControl.Text);
                 }
