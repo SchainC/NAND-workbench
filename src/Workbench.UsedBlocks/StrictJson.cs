@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
+using System.Threading;
 using System.Text.RegularExpressions;
 
 namespace Workbench.UsedBlocks
@@ -64,14 +65,17 @@ namespace Workbench.UsedBlocks
         private int _pos;
         private static readonly Regex NumberRegex = new Regex("\\G-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", RegexOptions.CultureInvariant);
 
-        private StrictJsonParser(string text)
+        private readonly CancellationToken _ct;
+
+        private StrictJsonParser(string text, CancellationToken ct)
         {
+            _ct = ct;
             _text = text ?? string.Empty;
         }
 
-        public static object Parse(string text)
+        public static object Parse(string text, CancellationToken ct = default(CancellationToken))
         {
-            StrictJsonParser parser = new StrictJsonParser(text);
+            StrictJsonParser parser = new StrictJsonParser(text, ct);
             parser.SkipWhitespace();
             object value = parser.ParseValue(0);
             parser.SkipWhitespace();
@@ -82,7 +86,7 @@ namespace Workbench.UsedBlocks
             return value;
         }
 
-        public static object ParseUtf8(byte[] raw)
+        public static object ParseUtf8(byte[] raw, CancellationToken ct = default(CancellationToken))
         {
             byte[] bytes = raw ?? new byte[0];
             int offset = 0;
@@ -96,7 +100,7 @@ namespace Workbench.UsedBlocks
             {
                 throw new UsedBlockValidationException("JSON 无法读取，请保存为 UTF-8 并检查语法：" + ex.Message, ex);
             }
-            return Parse(text);
+            return Parse(text, ct);
         }
 
         private UsedBlockValidationException SyntaxError(string detail)
@@ -126,6 +130,7 @@ namespace Workbench.UsedBlocks
 
         private object ParseValue(int depth)
         {
+            _ct.ThrowIfCancellationRequested();
             if (depth > 512) { throw SyntaxError("JSON 嵌套层级过深。"); }
             if (_pos >= _text.Length) { throw SyntaxError("JSON 意外结束，缺少值。"); }
             char c = _text[_pos];

@@ -86,6 +86,7 @@ namespace Workbench.UsedBlocks
                     long totalSize = 0;
                     foreach (ZipArchiveEntry entry in entries)
                     {
+                        ct.ThrowIfCancellationRequested();
                         if (entry.Length < 0 || entry.Length > UblCommon.MaxUnpackedBytes || totalSize > UblCommon.MaxUnpackedBytes - entry.Length)
                         {
                             throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
@@ -98,6 +99,7 @@ namespace Workbench.UsedBlocks
                     }
                     foreach (ZipArchiveEntry entry in entries)
                     {
+                        ct.ThrowIfCancellationRequested();
                         if (parts.ContainsKey(entry.FullName))
                         {
                             throw new UsedBlockValidationException("Excel 包含重复部件，无法安全处理。");
@@ -110,6 +112,7 @@ namespace Workbench.UsedBlocks
                             long written = 0;
                             while ((read = es.Read(chunk, 0, chunk.Length)) > 0)
                             {
+                                ct.ThrowIfCancellationRequested();
                                 written += read;
                                 if (written > UblCommon.MaxUnpackedBytes)
                                 {
@@ -143,6 +146,7 @@ namespace Workbench.UsedBlocks
                 XmlElement sst = UblXml.Load(parts["xl/sharedStrings.xml"]).DocumentElement;
                 foreach (XmlElement si in UblXml.ChildrenNs(sst, "si"))
                 {
+                    ct.ThrowIfCancellationRequested();
                     StringBuilder sb = new StringBuilder();
                     foreach (XmlElement t in UblXml.DescendantsNs(si, "t")) { sb.Append(UblXml.ElementText(t) ?? string.Empty); }
                     strings.Add(sb.ToString());
@@ -276,6 +280,7 @@ namespace Workbench.UsedBlocks
                 XmlElement sheetData = UblXml.FirstChildNs(treeRoot, "sheetData");
                 foreach (XmlElement rowEl in UblXml.ChildrenNs(sheetData, "row"))
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (rowEl.HasAttribute("s") && rowEl.GetAttribute("customFormat") != "0")
                     {
                         rowDefaults[int.Parse(rowEl.GetAttribute("r"), NumberStyles.Integer, CultureInfo.InvariantCulture)] =
@@ -288,6 +293,7 @@ namespace Workbench.UsedBlocks
                 int maxCol = 0;
                 foreach (XmlElement rowEl in UblXml.ChildrenNs(sheetData, "row"))
                 {
+                    ct.ThrowIfCancellationRequested();
                     foreach (XmlElement cell in UblXml.ChildrenNs(rowEl, "c"))
                     {
                         string address = cell.GetAttribute("r");
@@ -317,6 +323,7 @@ namespace Workbench.UsedBlocks
                     List<string> addresses = new List<string>();
                     foreach (XmlElement cell in pair.Value)
                     {
+                        ct.ThrowIfCancellationRequested();
                         string address = cell.GetAttribute("r");
                         int cellCol, rowNum;
                         UblCommon.Position(address, out cellCol, out rowNum);

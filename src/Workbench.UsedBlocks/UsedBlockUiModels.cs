@@ -74,6 +74,11 @@ namespace Workbench.UsedBlocks
     {
         public static List<UsedBlockCaseRow> BuildCaseRows(UsedBlockPlan plan)
         {
+            return BuildCaseRows(plan, System.Threading.CancellationToken.None);
+        }
+
+        internal static List<UsedBlockCaseRow> BuildCaseRows(UsedBlockPlan plan, System.Threading.CancellationToken ct)
+        {
             List<UsedBlockCaseRow> rows = new List<UsedBlockCaseRow>();
             if (plan == null || plan.Jobs == null) { return rows; }
             for (int i = 0; i < plan.Jobs.Count; i++)
@@ -83,6 +88,7 @@ namespace Workbench.UsedBlocks
                 string dies = UblCommon.Compact(job.Dies);
                 foreach (UsedBlockCase item in job.Script.Cases)
                 {
+                    ct.ThrowIfCancellationRequested();
                     List<string> ces = new List<string>();
                     foreach (long ce in item.Ces) { ces.Add("CE" + ce.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
                     rows.Add(new UsedBlockCaseRow

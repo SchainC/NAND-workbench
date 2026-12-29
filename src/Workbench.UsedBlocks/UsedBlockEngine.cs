@@ -8,6 +8,13 @@ using System.Threading.Tasks;
 
 namespace Workbench.UsedBlocks
 {
+    // 后台线程只发布最新阶段，Dispatcher 定时读取，不在线程池执行 PowerShell 回调。
+    public sealed class UsedBlockProgress
+    {
+        private volatile string _message;
+        public string Message { get { return _message; } internal set { _message = value; } }
+    }
+
     public static class UsedBlockEngine
     {
         public const string Version = "1.4.1";
@@ -63,6 +70,12 @@ namespace Workbench.UsedBlocks
         public static UsedBlockPlan AnalyzeMany(string excelPath, List<UsedBlockScriptEntry> entries, List<string> dataPaths,
             bool colorByScript, bool colorByPath, CancellationToken cancellationToken)
         {
+            return AnalyzeCore(excelPath, entries, dataPaths, colorByScript, colorByPath, cancellationToken, null);
+        }
+
+        private static UsedBlockPlan AnalyzeCore(string excelPath, List<UsedBlockScriptEntry> entries, List<string> dataPaths,
+            bool colorByScript, bool colorByPath, CancellationToken cancellationToken, UsedBlockProgress progress)
+        {
             entries = entries != null ? new List<UsedBlockScriptEntry>(entries) : new List<UsedBlockScriptEntry>();
             dataPaths = dataPaths != null ? new List<string>(dataPaths) : new List<string>();
             if (entries.Count == 0 && dataPaths.Count == 0)
@@ -70,22 +83,25 @@ namespace Workbench.UsedBlocks
                 throw new UsedBlockValidationException("请至少添加一个测试数据目录，或添加 JSON 脚本并设置 Die。");
             }
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] excelRaw = UblCommon.ReadFileChecked(excelPath, ".xlsx");
+            if (progress != null) { progress.Message = "正在读取 Excel…"; }
+            byte[] excelRaw = UblCommon.ReadFileChecked(excelPath, ".xlsx", cancellationToken);
             UsedBlockWorkbook workbook = UsedBlockWorkbookReader.ReadWorkbook(excelRaw, cancellationToken);
 
             List<UsedBlockScriptJob> jobs = new List<UsedBlockScriptJob>();
             List<string> problems = new List<string>();
+            long scriptRecords = 0;
             for (int i = 0; i < entries.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int index = i + 1;
+                if (progress != null) { progress.Message = "正在解析脚本 " + index + " / " + entries.Count + "…"; }
                 string jsonPath = entries[i] != null ? entries[i].Path : string.Empty;
                 string dieText = entries[i] != null ? entries[i].DieText : string.Empty;
                 try
                 {
                     long[] dies = UblCommon.ParseDies(dieText);
-                    byte[] jsonRaw = UblCommon.ReadFileChecked(jsonPath, ".json");
-                    UsedBlockScript script = UsedBlockScriptReader.ReadScript(jsonRaw);
+                    byte[] jsonRaw = UblCommon.ReadFileChecked(jsonPath, ".json", cancellationToken);
+                    UsedBlockScript script = UsedBlockScriptReader.ReadScript(jsonRaw, cancellationToken);
                     string fullPath = Path.GetFullPath(jsonPath);
                     jobs.Add(new UsedBlockScriptJob(script, dies, fullPath, UblCommon.Sha256Hex(jsonRaw)));
                 }
@@ -99,6 +115,8 @@ namespace Workbench.UsedBlocks
                     }
                     throw;
                 }
+                foreach (UsedBlockCase item in jobs[jobs.Count - 1].Script.Cases) { scriptRecords += item.Blocks.Count; }
+                UblCommon.CheckBatchSize(scriptRecords);
             }
             if (problems.Count > 0)
             {
@@ -106,8 +124,10 @@ namespace Workbench.UsedBlocks
                 throw new UsedBlockValidationException("以下脚本需要修改，尚未生成合并结果：\n\n" + string.Join("\n\n", problems.GetRange(0, take).ToArray()));
             }
 
+            if (progress != null && dataPaths.Count > 0) { progress.Message = "正在扫描测试数据目录…"; }
             UsedBlockDataScan scan = dataPaths.Count > 0 ? UsedBlockDataScanner.ScanDataSources(dataPaths, cancellationToken) : null;
-            UsedBlockPlan plan = UsedBlockPlanner.MakeMultiPlan(workbook, jobs, scan, colorByScript, colorByPath);
+            if (progress != null) { progress.Message = "正在合并 CE / Die 并分配标色…"; }
+            UsedBlockPlan plan = UsedBlockPlanner.MakeMultiPlan(workbook, jobs, scan, colorByScript, colorByPath, cancellationToken);
             plan.ExcelPath = Path.GetFullPath(excelPath);
             plan.ExcelHash = UblCommon.Sha256Hex(excelRaw);
             if (jobs.Count > 0)
@@ -142,23 +162,63 @@ namespace Workbench.UsedBlocks
         public static Task<UsedBlockPlan> AnalyzeManyAsync(string excelPath, List<UsedBlockScriptEntry> entries, List<string> dataPaths,
             bool colorByScript, bool colorByPath, CancellationToken cancellationToken)
         {
+            return AnalyzeManyAsync(excelPath, entries, dataPaths, colorByScript, colorByPath, cancellationToken, null);
+        }
+
+        public static Task<UsedBlockPlan> AnalyzeManyAsync(string excelPath, List<UsedBlockScriptEntry> entries, List<string> dataPaths,
+            bool colorByScript, bool colorByPath, CancellationToken cancellationToken, UsedBlockProgress progress)
+        {
             string excel = excelPath;
             List<UsedBlockScriptEntry> entriesCopy = entries != null ? new List<UsedBlockScriptEntry>(entries) : new List<UsedBlockScriptEntry>();
             List<string> dataCopy = dataPaths != null ? new List<string>(dataPaths) : new List<string>();
             return Task.Factory.StartNew<UsedBlockPlan>(delegate()
             {
-                return AnalyzeMany(excel, entriesCopy, dataCopy, colorByScript, colorByPath, cancellationToken);
+                UsedBlockPlan plan = AnalyzeCore(excel, entriesCopy, dataCopy, colorByScript, colorByPath, cancellationToken, progress);
+                if (progress != null) { progress.Message = "正在生成预览明细…"; }
+                plan.CaseRows = UsedBlockUiBuilder.BuildCaseRows(plan, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                return plan;
             }, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         }
 
         public static Task<string> ExportPlanAsync(UsedBlockPlan plan, string destination, CancellationToken cancellationToken)
         {
+            return ExportPlanAsync(plan, destination, cancellationToken, null);
+        }
+
+        public static Task<string> ExportPlanAsync(UsedBlockPlan plan, string destination, CancellationToken cancellationToken, UsedBlockProgress progress)
+        {
             string dest = destination;
             return Task.Factory.StartNew<string>(delegate()
             {
-                UsedBlockExporter.ExportPlan(plan, dest, cancellationToken);
+                UsedBlockExporter.ExportPlan(plan, dest, cancellationToken, progress);
                 return Path.GetFullPath(dest);
             }, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+        }
+
+        public static Task<string[]> FilterDropAsync(string[] paths, string kind, CancellationToken ct)
+        {
+            string[] copy = (string[])paths.Clone();
+            return Task.Factory.StartNew<string[]>(delegate()
+            {
+                List<string> valid = new List<string>();
+                foreach (string path in copy)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(path)) { continue; }
+                    if (kind == "dropData")
+                    {
+                        if (Directory.Exists(path)) { valid.Add(path); }
+                    }
+                    else if (path.EndsWith(kind == "dropExcel" ? ".xlsx" : ".json", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                    {
+                        valid.Add(path);
+                        if (kind == "dropExcel") { break; }
+                    }
+                }
+                ct.ThrowIfCancellationRequested();
+                return valid.ToArray();
+            }, ct, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         }
 
         public static string GetHelpText()
@@ -175,6 +235,7 @@ namespace Workbench.UsedBlocks
             sb.AppendLine("• 字段存在但为空或格式错误时停止处理，不将空数组推断为全部 block 或全部 CE。");
             sb.AppendLine("• 每个脚本单独设置 Die，该范围应用于这个脚本的全部有效 case 和 CE。");
             sb.AppendLine("• 多选或全选脚本后填写 Die，可一次设置相同范围。相同 CE / Die / Block 跨脚本只计一次。");
+            sb.AppendLine("• 脚本展开、目录来源记录、合并请求及更新列结果分别以 1,048,575 条为上限，超量请分批处理。");
             sb.AppendLine("• 任意脚本报错时，整个批次都不能导出。");
             sb.AppendLine("• 对参与更新的列合并、去重并按数字升序排列；其他列的编号内容保留。");
             sb.AppendLine("• 数据目录与 JSON 脚本可分别启用单独标色。关闭的来源共用本批颜色，打开的来源按列表逐个分色。");

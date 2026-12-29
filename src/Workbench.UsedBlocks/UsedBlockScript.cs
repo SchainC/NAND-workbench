@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 
 namespace Workbench.UsedBlocks
 {
@@ -44,18 +45,28 @@ namespace Workbench.UsedBlocks
 
         public Dictionary<long, HashSet<long>> ByCe()
         {
+            return ByCe(CancellationToken.None);
+        }
+
+        internal Dictionary<long, HashSet<long>> ByCe(CancellationToken ct)
+        {
             Dictionary<long, HashSet<long>> result = new Dictionary<long, HashSet<long>>();
+            long indexed = 0;
             foreach (UsedBlockCase item in Cases)
             {
                 foreach (long ce in item.Ces)
                 {
+                    ct.ThrowIfCancellationRequested();
                     HashSet<long> set;
                     if (!result.TryGetValue(ce, out set))
                     {
                         set = new HashSet<long>();
                         result[ce] = set;
                     }
+                    int previous = set.Count;
                     set.UnionWith(item.Blocks);
+                    indexed += set.Count - previous;
+                    UblCommon.CheckBatchSize(indexed);
                 }
             }
             return result;
@@ -97,13 +108,14 @@ namespace Workbench.UsedBlocks
 
     internal static class UsedBlockScriptReader
     {
-        internal static UsedBlockScript ReadScript(byte[] raw)
+        internal static UsedBlockScript ReadScript(byte[] raw, CancellationToken ct = default(CancellationToken))
         {
             object parsed;
             try
             {
-                parsed = StrictJsonParser.ParseUtf8(raw);
+                parsed = StrictJsonParser.ParseUtf8(raw, ct);
             }
+            catch (OperationCanceledException) { throw; }
             catch (UsedBlockValidationException)
             {
                 throw;
@@ -129,8 +141,10 @@ namespace Workbench.UsedBlocks
 
             List<UsedBlockCase> cases = new List<UsedBlockCase>();
             List<UsedBlockIgnoredItem> ignored = new List<UsedBlockIgnoredItem>();
+            long expandedCount = 0;
             for (int i = 0; i < container.Keys.Count; i++)
             {
+                ct.ThrowIfCancellationRequested();
                 string name = container.Keys[i];
                 JsonObject entry = container.Values[i] as JsonObject;
                 if (entry == null)
@@ -166,6 +180,7 @@ namespace Workbench.UsedBlocks
                 HashSet<long> expanded = new HashSet<long>();
                 for (int j = 0; j < blocks.Count; j++)
                 {
+                    ct.ThrowIfCancellationRequested();
                     string label = string.Format(CultureInfo.InvariantCulture, "case {0} / specifiedblock 第 {1} 项", name, j + 1);
                     foreach (long b in UblCommon.ExpandToken(blocks[j], label)) { expanded.Add(b); }
                     if (expanded.Count > UblCommon.MaxItems)
@@ -173,6 +188,8 @@ namespace Workbench.UsedBlocks
                         throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "case {0}：block 总数过多，请检查范围。", name));
                     }
                 }
+                expandedCount += expanded.Count;
+                UblCommon.CheckBatchSize(expandedCount);
                 cases.Add(new UsedBlockCase(name, ceList.ToArray(), expanded));
             }
             if (cases.Count == 0)

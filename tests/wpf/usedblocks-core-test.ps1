@@ -2,7 +2,8 @@
 # 离线运行，无需 Python / Excel；仅使用系统临时目录，不触碰真实工作台数据。
 param(
     [string]$Repo = '',
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [switch]$Stress
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
@@ -296,6 +297,11 @@ function Invoke-UblPlan([object]$Wb, [object[]]$Jobs, [bool]$Cs = $false, [bool]
     return $engine::MakeMultiPlan($Wb, (New-UblJobList $Jobs), $Scan, $Cs, $Cp)
 }
 
+# 总量预算覆盖多个有效 Die，单列未超 Excel 上限。
+$largeJob = Get-UblJob '{"read":{"CE":[0],"specifiedblock":["1-524288"]}}' @(1,2)
+Assert-ValidationError { Invoke-UblPlan $wb @($largeJob) } '两个 Die 展开超整批预算应提前拒绝' '分批处理'
+$largeJob = $null
+
 function Get-UblXfCount([byte[]]$Raw, [string]$NodeName) {
     [xml]$doc = [Text.Encoding]::UTF8.GetString((Expand-UblParts $Raw)['xl/styles.xml'])
     $nsm = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
@@ -493,10 +499,23 @@ Write-Bytes $ioExcel (New-UblRawBook)
 $ioInputOrigBytes = [IO.File]::ReadAllBytes($ioExcel)
 Write-Utf8NoBom $ioScript '{"root":{"read":{"CE":[0],"specifiedblock":["60-63"]}}}'
 $pIo = $engine::AnalyzeMany($ioExcel, (New-UblEntryList ([string[]]@($ioScript, '1'))), (New-UblStrList @()))
+Assert-True ($pIo.Changes[0].OverlapText -eq '60, 62' -and $pIo.Changes[0].OverlapCount -eq 2) '已有记录明细与数量一致'
 Assert-ValidationError { Invoke-UblExportPlan $pIo $ioExcel } '禁止覆盖原始 Excel 输入' '不能覆盖'
 Invoke-UblExportPlan $pIo $ioOut
 Assert-True ((Read-UblWb ([IO.File]::ReadAllBytes($ioOut))).Sheets[0].ColumnsByDie[1].Blocks.SetEquals([long[]]@(60, 61, 62, 63))) '导出落盘数据正确'
 Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($ioExcel)) -eq [Convert]::ToBase64String($ioInputOrigBytes)) '原始 Excel 字节未被改动'
+# 允许普通复制写入、禁止删除和替换，专门覆盖旧版 File.Copy 降级路径。
+$lockedPath = Join-Path $ioDir 'locked.xlsx'
+Write-Bytes $lockedPath $ioInputOrigBytes
+$held = [IO.File]::Open($lockedPath, 'Open', 'Read', 'ReadWrite')
+try {
+    $blocked = $false
+    try { Invoke-UblExportPlan $pIo $lockedPath } catch { $blocked = ($_.Exception.GetBaseException() -is [IO.IOException]) }
+    Assert-True ($blocked -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($lockedPath)) -ceq [Convert]::ToBase64String($ioInputOrigBytes)) '替换失败保留旧文件，禁止覆盖式降级'
+} finally { $held.Dispose() }
+Assert-True (@(Get-ChildItem -LiteralPath $ioDir -Filter '.used_blocks_*.tmp').Count -eq 0) '替换失败清理临时文件'
+Invoke-UblExportPlan $pIo $lockedPath
+Assert-True ((Read-UblWb ([IO.File]::ReadAllBytes($lockedPath))).Sheets[0].ColumnsByDie[1].Blocks.Count -eq 4) '解锁后可以原子替换已有文件'
 $firstOutHash = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ioOut))
 Write-Utf8NoBom $ioScript '{"root":{}}'
 Assert-ValidationError { Invoke-UblExportPlan $pIo $ioOut } '预览后脚本修改拒绝导出' '预览后已修改'
@@ -581,6 +600,8 @@ $pSame = Invoke-UblPlan $wbm @((Get-UblJob '{"read":{"CE":[0],"specifiedblock":[
 Assert-True ($pSame.TotalAdded -eq 10 -and $pSame.Script.Cases.Count -eq 2) '相同 Die 范围跨脚本并集'
 $pPart = Invoke-UblPlan $wbm @((Get-UblJob '{"read":{"CE":[0],"specifiedblock":["1-3"]}}' ([long[]]@(1, 2)) 'A'), (Get-UblJob '{"read":{"CE":[0],"specifiedblock":["3-5"]}}' ([long[]]@(2)) 'B'))
 Assert-True ($pPart.Changes.Count -eq 2 -and ($pPart.Changes[0].Requested -join ',') -match '1,2,3') '部分重叠 Die 范围合并'
+Assert-True (($pPart.GetSourceJobs(0,1) -join ',') -eq '0' -and ($pPart.GetSourceJobs(0,2) -join ',') -eq '0,1' -and @($pPart.GetSourceJobs(1,1)).Count -eq 0) '来源索引保持脚本顺序并过滤 CE 和 Die'
+Assert-True ($engine::Compact([long[]]@(3,1,2,1,3,5)) -eq '1-3, 5') '压缩范围支持无序重复输入'
 $jDupScript = Get-UblJob '{"read":{"CE":[0],"specifiedblock":["1-3"]}}' ([long[]]@(1)) 'A'
 $pDupScript = Invoke-UblPlan $wbm @($jDupScript, $jDupScript, $jDupScript)
 Assert-True ($pDupScript.Changes.Count -eq 1 -and $pDupScript.Changes[0].Added.Count -eq 3) '重复添加同一脚本按组合去重'
@@ -754,7 +775,8 @@ Assert-True ($taskA.Status -eq [System.Threading.Tasks.TaskStatus]::RanToComplet
 $asyncOut = Join-Path $run 'async_out.xlsx'
 $taskE = $engine::ExportPlanAsync($taskA.Result, $asyncOut, $ctsAsync.Token)
 [void]$taskE.Wait(20000)
-Assert-True ($taskE.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and [IO.File]::Exists($asyncOut) -and $taskE.Result -eq $asyncOut) 'ExportPlanAsync 后台导出成功'
+Assert-True ($taskE.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and [IO.File]::Exists($asyncOut) -and $taskE.Result -eq [IO.Path]::GetFullPath($asyncOut)) 'ExportPlanAsync 后台导出成功'
+Assert-True ($taskA.Result.CaseRows.Count -eq 1 -and $taskA.Result.CaseRows[0].Blocks -eq '1') '后台任务已生成预览 case 行'
 $ctsAsync.Dispose()
 
 $ctsCancel = New-Object System.Threading.CancellationTokenSource
@@ -765,6 +787,9 @@ try { $engine::ScanDataSources((New-UblStrList @($validSub)), $ctsCancel.Token) 
     if ($ex -is [System.OperationCanceledException]) { $cancelThrew = $true }
 }
 Assert-True $cancelThrew '预取消 CancellationToken 立即中止目录扫描'
+$cancelledAnalyze = $engine::AnalyzeManyAsync($asyncExcel, (New-UblEntryList ([string[]]@($asyncScript, '1'))), (New-UblStrList @()), $false, $false, $ctsCancel.Token)
+$cancelledDrop = $engine::FilterDropAsync([string[]]@($asyncExcel), 'dropExcel', $ctsCancel.Token)
+Assert-True ($cancelledAnalyze.IsCanceled -and $cancelledDrop.IsCanceled) '预取消阻止分析与拖入检查'
 $ctsCancel.Dispose()
 
 # COM 多选目录对话框配置（flags + SetTitle + SetFolder）在 STA 与非 STA 均不崩溃且选项包含多选文件夹标志
@@ -772,6 +797,49 @@ $dlgFlagsDefault = [Workbench.UsedBlocks.UsedBlockFolderPicker]::VerifyDialogCon
 Assert-True (($dlgFlagsDefault -band 0x268) -eq 0x268) 'FolderDialog 在当前进程 COM 槽位与标志配置自检'
 $dlgFlagsSta = [Workbench.UsedBlocks.UsedBlockFolderPicker]::VerifyDialogConfigurationSta($validSub)
 Assert-True (($dlgFlagsSta -band 0x268) -eq 0x268) 'FolderDialog 在专用 STA 线程套间 COM 配置自检'
+
+if ($Stress) {
+    # 大批量只测计划和正在生成工作表时的取消，另用较小批次完整写入并回读。
+    $budgetJson = Join-Path $run 'budget.json'
+    Write-Utf8NoBom $budgetJson '{"read":{"CE":[0],"specifiedblock":["1-524288"]}}'
+    $duplicateEntries = New-UblEntryList ([string[]]@($budgetJson, '1', $budgetJson, '1'))
+    Assert-ValidationError { $engine::AnalyzeMany($asyncExcel, $duplicateEntries, (New-UblStrList @())) } '跨脚本展开总量受限，即使请求重复' '分批处理'
+    $mergedLimit = Get-UblJob '{"read":{"CE":[0],"specifiedblock":["101-524387"]}}' @(1,2)
+    Assert-ValidationError { Invoke-UblPlan $wbm @($mergedLimit) } '请求未超量但合入已有 Block 后超过预算' '分批处理'
+    $mergedLimit = $null
+    $stressDir = Join-Path $run 'stress'
+    foreach ($die in 1..32) { Write-Bytes (Join-Path $stressDir "Die_$die\CE_0 B_1.csv") ([byte[]]@()) }
+    $stressJson = Join-Path $stressDir 'input.json'
+    Write-Utf8NoBom $stressJson '{"read":{"CE":[0],"specifiedblock":["1-20000"]}}'
+    $entries = New-UblEntryList ([string[]]@($stressJson, '1-32'))
+    $paths = New-UblStrList @($stressDir)
+    $heap = [GC]::GetTotalMemory($true)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $large = $engine::AnalyzeMany($asyncExcel, $entries, $paths)
+    $timer.Stop()
+    $delta = [Math]::Round(([GC]::GetTotalMemory($true) - $heap) / 1MB, 2)
+    Write-Output "Stress plan: 32 x 20000, elapsedMs=$($timer.ElapsedMilliseconds) retainedMiB=$delta"
+    Assert-True ($large.Changes.Count -eq 32 -and $large.TotalAdded -eq 639997 -and $large.TotalOverlap -eq 3 -and $large.ColorGroups[0].Count -eq 639997) '64 万条合并与去重标色一致'
+    $stressOut = Join-Path $stressDir 'out.xlsx'
+    Write-Bytes $stressOut $ioInputOrigBytes
+    $cancel = [Threading.CancellationTokenSource]::new()
+    $progress = [Workbench.UsedBlocks.UsedBlockProgress]::new()
+    try {
+        $writing = $engine::ExportPlanAsync($large, $stressOut, $cancel.Token, $progress)
+        $deadline = [datetime]::UtcNow.AddSeconds(30)
+        while (-not $writing.IsCompleted -and $progress.Message -notlike '*工作表*' -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 5 }
+        $stage = $progress.Message
+        $cancel.Cancel()
+        try { [void]$writing.Wait(30000) } catch { if (-not $writing.IsCanceled) { throw } }
+        Assert-True ($stage -like '*工作表*' -and $writing.IsCanceled) '工作表生成期间响应取消' $stage
+        Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stressOut)) -ceq [Convert]::ToBase64String($ioInputOrigBytes) -and @(Get-ChildItem -LiteralPath $stressDir -Filter '.used_blocks_*.tmp').Count -eq 0) '中途取消保留旧目标且无临时文件'
+    } finally { $cancel.Dispose() }
+    Write-Utf8NoBom $stressJson '{"read":{"CE":[0],"specifiedblock":["1-2000"]}}'
+    $small = $engine::AnalyzeMany($asyncExcel, (New-UblEntryList ([string[]]@($stressJson,'1-4'))), (New-UblStrList @($stressDir)), $true, $true)
+    Invoke-UblExportPlan $small $stressOut
+    $roundTrip = Read-UblWb ([IO.File]::ReadAllBytes($stressOut))
+    Assert-True ($roundTrip.Sheets[0].ColumnsByDie[4].Blocks.Count -eq 2000 -and $roundTrip.Sheets[0].ColumnsByDie[32].Blocks.Count -eq 1 -and $small.TotalAdded -eq 8025) '取消后重试可完整导出多来源并回读'
+}
 
 $summary = @($script:Failures | ForEach-Object { $_ })
 [IO.File]::WriteAllText((Join-Path $run 'results.json'), (@{ Pass = $script:Pass; Fail = $script:Fail; Failures = $summary } | ConvertTo-Json -Depth 4), $utf8NoBom)

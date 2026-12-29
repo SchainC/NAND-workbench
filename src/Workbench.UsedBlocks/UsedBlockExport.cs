@@ -23,7 +23,7 @@ namespace Workbench.UsedBlocks
             internal Dictionary<string, int> FillIds;
         }
 
-        internal static byte[] ExportBytes(UsedBlockPlan plan, CancellationToken ct)
+        internal static byte[] ExportBytes(UsedBlockPlan plan, CancellationToken ct, UsedBlockProgress progress = null)
         {
             if (plan == null) { throw new ArgumentNullException("plan"); }
             UsedBlockWorkbook wb = plan.Workbook;
@@ -80,6 +80,7 @@ namespace Workbench.UsedBlocks
             Dictionary<CeDieKey, Dictionary<long, string>> colorLookup = new Dictionary<CeDieKey, Dictionary<long, string>>();
             foreach (UsedBlockColorGroup group in plan.ColorGroups)
             {
+                ct.ThrowIfCancellationRequested();
                 foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in group.Blocks)
                 {
                     Dictionary<long, string> byBlock;
@@ -107,9 +108,12 @@ namespace Workbench.UsedBlocks
                 foreach (KeyValuePair<long, UsedBlockSheet> kv in created) { sheets[kv.Key] = kv.Value; }
             }
 
+            int sheetIndex = 0;
             foreach (long ce in ceOrder)
             {
                 ct.ThrowIfCancellationRequested();
+                sheetIndex++;
+                if (progress != null) { progress.Message = "正在生成工作表 " + sheetIndex + " / " + ceOrder.Count + "（CE" + ce + "）…"; }
                 List<UsedBlockChange> changes = byCe[ce];
                 UsedBlockSheet sheet = sheets[ce];
                 XmlDocument tree = (XmlDocument)sheet.Tree.CloneNode(true);
@@ -163,6 +167,7 @@ namespace Workbench.UsedBlocks
                 foreach (UsedBlockChange c in changes) { targetCols.Add(cols[c.Die].Col); }
                 foreach (KeyValuePair<int, XmlElement> rowKv in rows)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (rowKv.Key == 1) { continue; }
                     foreach (XmlElement cell in UblXml.ChildrenNs(rowKv.Value, "c"))
                     {
@@ -181,6 +186,7 @@ namespace Workbench.UsedBlocks
                     if (!colorLookup.TryGetValue(new CeDieKey(ce, change.Die), out colors)) { colors = null; }
                     for (int idx = 0; idx < change.After.Length; idx++)
                     {
+                        ct.ThrowIfCancellationRequested();
                         int rowNum = idx + 2;
                         XmlElement rowEl;
                         if (!rows.TryGetValue(rowNum, out rowEl))
@@ -208,6 +214,7 @@ namespace Workbench.UsedBlocks
                 sortedRowNums.Sort();
                 foreach (int rowNum in sortedRowNums)
                 {
+                    ct.ThrowIfCancellationRequested();
                     XmlElement rowEl = rows[rowNum];
                     List<XmlElement> childElements = UblXml.Children(rowEl);
                     List<XmlElement> sortedCells = childElements.OrderBy(delegate(XmlElement el)
@@ -239,6 +246,7 @@ namespace Workbench.UsedBlocks
                         dimension.SetAttribute("ref", string.Format(CultureInfo.InvariantCulture, "A1:{0}{1}", UblCommon.ColumnName(maxCol), maxRow));
                     }
                 }
+                ct.ThrowIfCancellationRequested();
                 parts[sheet.Path] = UblXml.Serialize(tree);
             }
 
@@ -253,7 +261,8 @@ namespace Workbench.UsedBlocks
                 UpdateStyleProperty(parts, wb.CustomPath, sc.Mapping, lastSix);
             }
 
-            return WriteZip(wb.Raw, parts);
+            if (progress != null) { progress.Message = "正在压缩工作簿…"; }
+            return WriteZip(wb.Raw, parts, ct);
         }
 
         private static int NonNamespaceAttributeCount(XmlElement el)
@@ -547,7 +556,19 @@ namespace Workbench.UsedBlocks
             return sb.ToString();
         }
 
-        private static byte[] WriteZip(byte[] originalRaw, Dictionary<string, byte[]> parts)
+        private static void WriteChunks(Stream stream, byte[] content, CancellationToken ct)
+        {
+            int offset = 0;
+            while (offset < content.Length)
+            {
+                ct.ThrowIfCancellationRequested();
+                int count = Math.Min(65536, content.Length - offset);
+                stream.Write(content, offset, count);
+                offset += count;
+            }
+        }
+
+        private static byte[] WriteZip(byte[] originalRaw, Dictionary<string, byte[]> parts, CancellationToken ct)
         {
             using (MemoryStream output = new MemoryStream())
             {
@@ -561,7 +582,7 @@ namespace Workbench.UsedBlocks
                         ZipArchiveEntry entry = zip.CreateEntry(info.FullName, CompressionLevel.Optimal);
                         try { entry.LastWriteTime = info.LastWriteTime; } catch (Exception) { }
                         byte[] content = parts[info.FullName];
-                        using (Stream es = entry.Open()) { es.Write(content, 0, content.Length); }
+                        using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
                         existing.Add(info.FullName);
                     }
                     List<string> extra = new List<string>();
@@ -571,7 +592,7 @@ namespace Workbench.UsedBlocks
                     {
                         ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
                         byte[] content = parts[name];
-                        using (Stream es = entry.Open()) { es.Write(content, 0, content.Length); }
+                        using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
                     }
                 }
                 return output.ToArray();
@@ -586,10 +607,12 @@ namespace Workbench.UsedBlocks
             if (plan.Jobs.Count == 0) { sources.Add(new KeyValuePair<string, string>(plan.JsonPath, plan.JsonHash)); }
             foreach (KeyValuePair<string, string> pair in sources)
             {
+                ct.ThrowIfCancellationRequested();
                 string path = pair.Key;
                 if (string.IsNullOrEmpty(path)) { continue; }
                 string current;
-                try { current = UblCommon.Sha256File(path); }
+                try { current = UblCommon.Sha256File(path, ct); }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "输入文件 {0} 已无法读取，请修改文件选择后重新解析。", Path.GetFileName(path)), ex);
@@ -615,7 +638,7 @@ namespace Workbench.UsedBlocks
             }
         }
 
-        internal static void ExportPlan(UsedBlockPlan plan, string destination, CancellationToken ct)
+        internal static void ExportPlan(UsedBlockPlan plan, string destination, CancellationToken ct, UsedBlockProgress progress = null)
         {
             if (string.IsNullOrEmpty(destination)) { throw new UsedBlockValidationException("导出文件的扩展名必须是 .xlsx。"); }
             string output = Path.GetFullPath(destination);
@@ -623,6 +646,7 @@ namespace Workbench.UsedBlocks
             {
                 throw new UsedBlockValidationException("导出文件的扩展名必须是 .xlsx。");
             }
+            if (progress != null) { progress.Message = "正在复核输入文件和目录…"; }
             VerifySources(plan, ct);
 
             List<string> sourcesToCheck = new List<string>();
@@ -640,7 +664,9 @@ namespace Workbench.UsedBlocks
                 }
             }
 
-            byte[] data = ExportBytes(plan, ct);
+            ct.ThrowIfCancellationRequested();
+            byte[] data = ExportBytes(plan, ct, progress);
+            if (progress != null) { progress.Message = "正在回读并校验导出结果…"; }
             UsedBlockWorkbook actual = UsedBlockWorkbookReader.ReadWorkbook(data, ct);
 
             Dictionary<CeDieKey, HashSet<long>> expected = new Dictionary<CeDieKey, HashSet<long>>();
@@ -655,6 +681,7 @@ namespace Workbench.UsedBlocks
 
             foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in expected)
             {
+                ct.ThrowIfCancellationRequested();
                 UsedBlockSheet sheet;
                 UsedBlockDieColumn col = null;
                 if (actual.Sheets.TryGetValue(kv.Key.Ce, out sheet)) { sheet.ColumnsByDie.TryGetValue(kv.Key.Die, out col); }
@@ -682,6 +709,7 @@ namespace Workbench.UsedBlocks
 
             foreach (UsedBlockColorGroup group in plan.ColorGroups)
             {
+                ct.ThrowIfCancellationRequested();
                 string colorSix = group.Color.Substring(group.Color.Length - 6);
                 foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in group.Blocks)
                 {
@@ -697,6 +725,8 @@ namespace Workbench.UsedBlocks
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
+            if (progress != null) { progress.Message = "正在保存 Excel…"; }
             string parent = Path.GetDirectoryName(output);
             if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
             {
@@ -707,23 +737,13 @@ namespace Workbench.UsedBlocks
             {
                 using (FileStream fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    fs.Write(data, 0, data.Length);
+                    WriteChunks(fs, data, ct);
                     fs.Flush(true);
                 }
                 ct.ThrowIfCancellationRequested();
-                try
-                {
-                    if (File.Exists(output)) { File.Replace(temp, output, null); }
-                    else { File.Move(temp, output); }
-                }
-                catch (Exception replaceEx)
-                {
-                    if (replaceEx is IOException || replaceEx is PlatformNotSupportedException || replaceEx is UnauthorizedAccessException)
-                    {
-                        File.Copy(temp, output, true);
-                    }
-                    else { throw; }
-                }
+                // 目标被占用或文件系统不支持原子替换时直接失败，不能退回覆盖复制。
+                if (File.Exists(output)) { File.Replace(temp, output, null); }
+                else { File.Move(temp, output); }
             }
             finally
             {

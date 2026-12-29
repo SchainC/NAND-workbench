@@ -119,7 +119,7 @@ namespace Workbench.UsedBlocks
                 CheckHr(setOptions(dialogPtr, options | FosNoChangeDir | FosPickFolders | FosForceFileSystem | FosAllowMultiSelect));
                 CheckHr(setTitle(dialogPtr, "选择测试数据目录（可多选）"));
 
-                if (!string.IsNullOrEmpty(initialFolder) && System.IO.Directory.Exists(initialFolder))
+                if (!string.IsNullOrEmpty(initialFolder))
                 {
                     Guid itemIid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
                     int shr = SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref itemIid, out folderPtr);
@@ -186,7 +186,7 @@ namespace Workbench.UsedBlocks
                 CheckHr(getOptions(dialogPtr, out options));
                 CheckHr(setOptions(dialogPtr, options | FosNoChangeDir | FosPickFolders | FosForceFileSystem | FosAllowMultiSelect));
                 CheckHr(setTitle(dialogPtr, "选择测试数据目录（可多选）"));
-                if (!string.IsNullOrEmpty(initialFolder) && System.IO.Directory.Exists(initialFolder))
+                if (!string.IsNullOrEmpty(initialFolder))
                 {
                     Guid itemIid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
                     if (SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref itemIid, out folderPtr) >= 0 && folderPtr != IntPtr.Zero)

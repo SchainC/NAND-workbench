@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
+using System.Threading;
 
 namespace Workbench.UsedBlocks
 {
@@ -148,6 +149,15 @@ namespace Workbench.UsedBlocks
         internal const long MaxInteger = 9007199254740991L;
         internal const int MaxExcelDataRows = 1048575;
 
+        // 将单列 Excel 上限同时作为整批预算，限制分配规模。
+        internal static void CheckBatchSize(long count)
+        {
+            if (count > MaxExcelDataRows)
+            {
+                throw new UsedBlockValidationException("本批 Block 记录超过 1,048,575 条，请减少范围或按 CE / Die 分批处理。");
+            }
+        }
+
         internal static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static readonly BigInteger MaxIntegerBig = new BigInteger(MaxInteger);
         private static readonly Regex AsciiDigitsRegex = new Regex("^[0-9]+$", RegexOptions.CultureInvariant);
@@ -263,12 +273,7 @@ namespace Workbench.UsedBlocks
         internal static string Compact(IEnumerable<long> values)
         {
             if (values == null) { return "—"; }
-            List<long> ordered = new List<long>();
-            HashSet<long> seen = new HashSet<long>();
-            foreach (long v in values)
-            {
-                if (seen.Add(v)) { ordered.Add(v); }
-            }
+            List<long> ordered = new List<long>(values);
             if (ordered.Count == 0) { return "—"; }
             ordered.Sort();
             List<string> parts = new List<string>();
@@ -276,6 +281,7 @@ namespace Workbench.UsedBlocks
             for (int i = 1; i < ordered.Count; i++)
             {
                 long n = ordered[i];
+                if (n == last) { continue; }
                 if (n == last + 1)
                 {
                     last = n;
@@ -375,7 +381,7 @@ namespace Workbench.UsedBlocks
             return path;
         }
 
-        internal static byte[] ReadFileChecked(string path, string extension)
+        internal static byte[] ReadFileChecked(string path, string extension, CancellationToken ct)
         {
             FileInfo info = null;
             try
@@ -399,17 +405,17 @@ namespace Workbench.UsedBlocks
             {
                 using (FileStream fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    return ReadAllBytes(fs);
+                    return ReadAllBytes(fs, ct);
                 }
             }
             catch (Exception ex)
             {
-                if (ex is OutOfMemoryException) { throw; }
+                if (ex is OperationCanceledException || ex is OutOfMemoryException) { throw; }
                 throw new UsedBlockValidationException(Format("无法读取 {0}：{1}", info.Name, ex.Message), ex);
             }
         }
 
-        internal static byte[] ReadAllBytes(Stream stream)
+        private static byte[] ReadAllBytes(Stream stream, CancellationToken ct)
         {
             using (MemoryStream ms = new MemoryStream())
             {
@@ -417,6 +423,7 @@ namespace Workbench.UsedBlocks
                 int read;
                 while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    ct.ThrowIfCancellationRequested();
                     ms.Write(buffer, 0, read);
                 }
                 return ms.ToArray();
@@ -434,12 +441,20 @@ namespace Workbench.UsedBlocks
             }
         }
 
-        internal static string Sha256File(string path)
+        internal static string Sha256File(string path, CancellationToken ct)
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (SHA256 sha = SHA256.Create())
             {
-                byte[] hash = sha.ComputeHash(fs);
+                byte[] buffer = new byte[65536];
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                }
+                sha.TransformFinalBlock(buffer, 0, 0);
+                byte[] hash = sha.Hash;
                 StringBuilder sb = new StringBuilder(hash.Length * 2);
                 foreach (byte b in hash) { sb.Append(b.ToString("x2", Inv)); }
                 return sb.ToString();

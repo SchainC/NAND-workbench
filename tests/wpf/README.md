@@ -21,6 +21,8 @@ powershell.exe -NoProfile -STA -File (Join-Path $repo 'tests\wpf\dppm-ui-test.ps
 # Block 清单（Used Block List 1.4.1 内置引擎）：核心规则/OOXML 保留/标色/扫描/防护，以及真实窗口 UI 回归
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usedblocks-core-test.ps1') -Repo $repo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tests\wpf\usedblocks-ui-test.ps1') -Repo $repo
+# 可选压力回归。分析 32 个 Die × 20,000 个 Block，记录耗时和托管堆增量，验证导出中途取消、旧文件保留及较小批次重试回读
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $repo 'tests\wpf\usedblocks-core-test.ps1') -Repo $repo -Stress
 
 # AI 用量 Claude JSONL 增量解析、本地 SQLite 存储和 WPF 呈现
 powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\usage-claude-test.ps1')

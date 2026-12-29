@@ -1113,10 +1113,16 @@ function Invoke-WbUsedBlocksSmokeTest {
     [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\bad name.csv'), [byte[]]@(1))
     [System.IO.File]::WriteAllBytes((Join-Path $d2 'Die_41\CE_1 B_60.csv'), [byte[]]@(3))
 
-    Set-WbUsedBlocksExcelPath $inXlsx
-    Add-WbUsedBlocksDataPaths ([string[]]@($d1, $d2, $d1))
-    $r.DataDedupOk = ($s.DataItems.Count -eq 2)
-    Add-WbUsedBlocksScriptFiles ([string[]]@($scriptA, $scriptB))
+    $missing = Join-Path $dir 'missing.json'
+    Start-WbUsedBlocksDrop 'dropExcel' @($scriptA, $inXlsx)
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    Start-WbUsedBlocksDrop 'dropData' @($d1, $inXlsx, $d2, $d1)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.DataDedupOk = ($s.DataItems.Count -eq 2 -and $u.DataGrid.SelectedItems.Count -eq 2)
+    Start-WbUsedBlocksDrop 'dropJson' @($missing, $scriptA, $inXlsx, $scriptB)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.DropFilterOk = ($u.ExcelPath.Text -eq $inXlsx -and $s.Jobs.Count -eq 2 -and $s.Jobs[0].Path -eq $scriptA -and $s.Jobs[1].Path -eq $scriptB)
     $r.ScriptMultiSelectAndEditorOnAdd = ($s.Jobs.Count -eq 2 -and $u.JobGrid.SelectedItems.Count -eq 2 -and $u.DieEditor.IsEnabled)
 
     $u.DieEditor.Text = '2'
@@ -1138,6 +1144,11 @@ function Invoke-WbUsedBlocksSmokeTest {
         $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 4 -and $s.Plan.TotalAdded -eq 6 -and $s.Plan.TotalOverlap -eq 0)
         $r.KpiAndTabUpdated = ($u.KpiSource.Text -eq '2 / 2' -and $u.KpiAdded.Text -eq '6' -and $u.TabChanges.IsChecked -and $u.PanelChanges.Visibility -eq 'Visible' -and $u.Export.IsEnabled)
         $r.GridPopulationOk = ($u.ChangeGrid.Items.Count -eq 4 -and $u.CaseGrid.Items.Count -eq 2 -and $u.LegendGrid.Items.Count -eq 3 -and $u.Detail.Text -match '新增（3）：1-3')
+        $u.ChangeGrid.SelectedIndex = 2
+        $u.LegendGrid.SelectedIndex = 1
+        $r.DetailSelectionOk = ($u.ChangeDetail.Text -match '脚本 2. scriptB.json' -and $u.ChangeDetail.Text -notmatch 'scriptA' -and $u.LegendDetail.Text -match 'scriptB.json')
+        $u.ChangeGrid.SelectedIndex = 0
+        $u.LegendGrid.SelectedIndex = 0
         $r.ScanSkipReported = ($u.DataSummary.Text -match '跳过 1 个' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '跳过的 CSV 示例')
         $r.JobStatusUpdated = ($s.Jobs[0].State -eq '1 个 case · 通过' -and $s.Jobs[1].State -eq '1 个 case · 通过')
     }
@@ -1148,6 +1159,21 @@ function Invoke-WbUsedBlocksSmokeTest {
     $darkOk = ([object]::ReferenceEquals($s.Plan, $planRef) -and [object]::ReferenceEquals($u.ChangeGrid.ItemsSource, $itemsRef))
     Set-ThemeAndRefresh 'Light'
     $r.ThemeZeroRebuildOk = ($darkOk -and $script:Theme -eq 'Light' -and [object]::ReferenceEquals($u.ChangeGrid.ItemsSource, $itemsRef))
+
+    Start-WbUsedBlocksDrop 'dropJson' @($missing, $inXlsx)
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.InvalidDropPreservesPlan = ($u.StatusText.Text -match '没有符合要求' -and $s.Jobs.Count -eq 2 -and [object]::ReferenceEquals($planRef, $s.Plan) -and $u.Export.IsEnabled)
+
+    # 控制完成时机，确保取消发生在任务运行中，避免依赖磁盘速度。
+    $pending = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
+    Start-WbUsedBlocksTask 'export' '正在测试取消…' { $pending.Task }
+    $enabled = ($u.Cancel.Visibility -eq 'Visible' -and $u.Cancel.IsEnabled -and -not $u.Analyze.IsEnabled)
+    $u.Cancel.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    $requested = ($s.Cts.IsCancellationRequested -and -not $u.Cancel.IsEnabled -and $s.Busy)
+    $pending.SetCanceled()
+    Update-WbUsedBlocksPoll
+    $r.CancelExportOk = ($enabled -and $requested -and -not $s.Busy -and -not $s.PollTimer.IsEnabled -and $u.Cancel.Visibility -eq 'Collapsed' -and $u.StatusText.Text -match '已取消' -and $u.Export.IsEnabled -and [object]::ReferenceEquals($planRef, $s.Plan))
 
     $outFile = Join-Path $dir 'exported.xlsx'
     $inBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($inXlsx))

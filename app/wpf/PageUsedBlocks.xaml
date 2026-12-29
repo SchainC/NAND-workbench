@@ -343,6 +343,8 @@
                Text="选择原始 Excel，再添加测试数据目录或 JSON 脚本。"
                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+      <Button x:Name="UsedBlocksCancel" Content="取消" Style="{StaticResource Button.Base}" Visibility="Collapsed"
+              Margin="0,0,8,0" AutomationProperties.Name="取消本次处理"/>
       <Button x:Name="UsedBlocksOpenOutput" Content="打开导出位置" Style="{StaticResource Button.Base}" IsEnabled="False"
               Margin="0,0,8,0" AutomationProperties.Name="打开导出位置"/>
       <Button x:Name="UsedBlocksAnalyze" Content="解析并预览" Style="{StaticResource Button.Base}" FontWeight="Medium"

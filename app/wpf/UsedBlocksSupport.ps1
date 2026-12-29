@@ -47,7 +47,7 @@ function script:Initialize-WbUsedBlocksView($Root) {
         'UsedBlocksJobGrid', 'UsedBlocksJobsEmpty', 'UsedBlocksDieEditor', 'UsedBlocksSelectionHint', 'UsedBlocksSourceHint',
         'UsedBlocksPanelChanges', 'UsedBlocksColorKey', 'UsedBlocksColorSwatch', 'UsedBlocksShowLegend', 'UsedBlocksChangeGrid', 'UsedBlocksChangeDetail',
         'UsedBlocksCaseGrid', 'UsedBlocksNotes', 'UsedBlocksPanelLegend', 'UsedBlocksLegendGrid', 'UsedBlocksLegendDetail',
-        'UsedBlocksStatusText', 'UsedBlocksOpenOutput', 'UsedBlocksAnalyze', 'UsedBlocksExport'
+        'UsedBlocksStatusText', 'UsedBlocksCancel', 'UsedBlocksOpenOutput', 'UsedBlocksAnalyze', 'UsedBlocksExport'
     )
     $ui = Get-WbUsedBlocksUiControl $Root $names
     foreach ($n in $names) { $script:Ui[$n] = $ui[$n] }
@@ -67,7 +67,7 @@ function script:Initialize-WbUsedBlocksView($Root) {
         ShowLegend = 'UsedBlocksShowLegend'; ChangeGrid = 'UsedBlocksChangeGrid'; Detail = 'UsedBlocksChangeDetail'; ChangeDetail = 'UsedBlocksChangeDetail'
         CaseGrid = 'UsedBlocksCaseGrid'; Notes = 'UsedBlocksNotes'; PanelLegend = 'UsedBlocksPanelLegend'
         LegendGrid = 'UsedBlocksLegendGrid'; LegendDetail = 'UsedBlocksLegendDetail'
-        StatusText = 'UsedBlocksStatusText'; OpenOutput = 'UsedBlocksOpenOutput'; Analyze = 'UsedBlocksAnalyze'; Export = 'UsedBlocksExport'
+        StatusText = 'UsedBlocksStatusText'; Cancel = 'UsedBlocksCancel'; OpenOutput = 'UsedBlocksOpenOutput'; Analyze = 'UsedBlocksAnalyze'; Export = 'UsedBlocksExport'
     }
     foreach ($shortKey in $aliasMap.Keys) { $ui[$shortKey] = $ui[$aliasMap[$shortKey]] }
 
@@ -86,6 +86,7 @@ function script:Initialize-WbUsedBlocksView($Root) {
         ActiveTask         = $null
         ActiveKind         = ''
         Cts                = $null
+        Progress           = $null
         PollTimer          = $pollTimer
         OutputPath         = ''
         LastExportSummary  = ''
@@ -110,8 +111,7 @@ function script:Set-WbUsedBlocksDynamicColor($Border, [string]$Hex) {
 
 function script:Compact-WbUsedBlocksValues($Values) {
     if ($null -eq $Values) { return '—' }
-    $arr = [long[]]@($Values)
-    return [Workbench.UsedBlocks.UsedBlockEngine]::Compact($arr)
+    return [Workbench.UsedBlocks.UsedBlockEngine]::Compact($Values)
 }
 
 function script:Update-WbUsedBlocksMainTabs {
@@ -148,6 +148,8 @@ function script:Set-WbUsedBlocksBusy([bool]$Busy) {
         $c.IsEnabled = $enableInput
     }
     $u.BusyBadge.Visibility = $(if ($Busy) { 'Visible' } else { 'Collapsed' })
+    $u.Cancel.Visibility = $u.BusyBadge.Visibility
+    $u.Cancel.IsEnabled = $Busy
     $u.Export.IsEnabled = ($enableInput -and $null -ne $s.Plan)
     $u.OpenOutput.IsEnabled = (-not [string]::IsNullOrEmpty($s.OutputPath))
     if ($Busy) {
@@ -227,7 +229,7 @@ function script:Add-WbUsedBlocksDataPaths([string[]]$Paths) {
     $map = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($existing in $s.DataItems) { $map[[string]$existing] = [string]$existing }
     $addedCount = 0
-    $toSelect = New-Object 'System.Collections.Generic.List[string]'
+    $toSelect = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in $Paths) {
         if ([string]::IsNullOrWhiteSpace($p)) { continue }
         $clean = $p.Trim().Trim('"')
@@ -243,9 +245,7 @@ function script:Add-WbUsedBlocksDataPaths([string[]]$Paths) {
     }
     $u = $s.Ui
     $u.DataGrid.SelectedItems.Clear()
-    foreach ($item in $toSelect) {
-        foreach ($d in $s.DataItems) { if ([string]::Equals([string]$d, $item, [System.StringComparison]::OrdinalIgnoreCase)) { [void]$u.DataGrid.SelectedItems.Add($d); break } }
-    }
+    foreach ($item in $toSelect) { [void]$u.DataGrid.SelectedItems.Add($item) }
     Update-WbUsedBlocksSourceTabs
     if ($addedCount -gt 0) { Reset-WbUsedBlocksPreview }
 }
@@ -318,13 +318,9 @@ function script:Show-WbUsedBlocksChangeDetail {
     if ($null -eq $s.Plan -or $null -eq $c) { return }
     $ce = [long]$c.Ce
     $die = [long]$c.Die
-    $overlap = New-Object 'System.Collections.Generic.List[long]'
-    foreach ($b in $c.Requested) { if ($c.Before.Contains($b)) { $overlap.Add($b) } }
     $sources = New-Object 'System.Collections.Generic.List[string]'
-    for ($i = 0; $i -lt $s.Plan.Jobs.Count; $i++) {
-        $job = $s.Plan.Jobs[$i]
-        $byCe = $job.Script.ByCe()
-        if ($job.Dies.Contains($die) -and $byCe.ContainsKey($ce)) { [void]$sources.Add("脚本 $($i + 1). $($job.Label)") }
+    foreach ($i in $s.Plan.GetSourceJobs($ce, $die)) {
+        [void]$sources.Add("脚本 $($i + 1). $($s.Plan.Jobs[$i].Label)")
     }
     if ($null -ne $s.Plan.DataScan) {
         $key = New-Object Workbench.UsedBlocks.CeDieKey($ce, $die)
@@ -337,7 +333,7 @@ function script:Show-WbUsedBlocksChangeDetail {
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine("CE$ce / Die $die")
     [void]$sb.AppendLine("新增（$($c.Added.Count)）：$(Compact-WbUsedBlocksValues $c.Added)")
-    [void]$sb.AppendLine("本次已存在（$($overlap.Count)）：$(Compact-WbUsedBlocksValues $overlap)")
+    [void]$sb.AppendLine("本次已存在（$($c.OverlapCount)）：$($c.OverlapText)")
     [void]$sb.AppendLine("更新后（$($c.After.Length)）：$(Compact-WbUsedBlocksValues $c.After)")
     [void]$sb.Append("来源：" + $srcText)
     if ($c.Added.Count -gt 0) {
@@ -405,16 +401,15 @@ function script:Show-WbUsedBlocksPlan($Plan) {
     $u.ChangeGrid.ItemsSource = $Plan.Changes
     if ($Plan.Changes.Count -gt 0) {
         $u.ChangeGrid.SelectedIndex = 0
-        Show-WbUsedBlocksChangeDetail
     } else {
         $u.ChangeDetail.Text = '本次没有涉及需要更新的 CE / Die 组合。'
     }
 
-    $u.CaseGrid.ItemsSource = [Workbench.UsedBlocks.UsedBlockUiBuilder]::BuildCaseRows($Plan)
+    if ($null -ne $Plan.CaseRows) { $u.CaseGrid.ItemsSource = $Plan.CaseRows }
+    else { $u.CaseGrid.ItemsSource = [Workbench.UsedBlocks.UsedBlockUiBuilder]::BuildCaseRows($Plan) }
     $u.LegendGrid.ItemsSource = $Plan.ColorGroups
     if ($Plan.ColorGroups.Count -gt 0) {
         $u.LegendGrid.SelectedIndex = 0
-        Show-WbUsedBlocksLegendDetail
     } else {
         $u.LegendDetail.Text = '本批没有新增 Block。'
     }
@@ -482,43 +477,60 @@ function script:Start-WbUsedBlocksAnalyze {
     $dataPaths = New-Object 'System.Collections.Generic.List[string]'
     foreach ($p in $s.DataItems) { $dataPaths.Add([string]$p) }
 
-    $cts = New-Object System.Threading.CancellationTokenSource
-    $s.Cts = $cts
-    try {
-        $task = [Workbench.UsedBlocks.UsedBlockEngine]::AnalyzeManyAsync($u.ExcelPath.Text, $entries, $dataPaths,
-            [bool]$u.ColorByScript.IsChecked, [bool]$u.ColorByPath.IsChecked, $cts.Token)
-        $s.ActiveTask = $task
-        $s.ActiveKind = 'analyze'
-        Set-WbUsedBlocksBusy $true
-        $u.StatusText.Text = '正在读取输入并校验 CE / Die…'
-        $s.PollTimer.Start()
-    } catch {
-        try { $cts.Dispose() } catch { }
-        $s.Cts = $null
-        Set-WbUsedBlocksBusy $false
-        throw
+    Start-WbUsedBlocksTask 'analyze' '正在读取输入并校验 CE / Die…' {
+        [Workbench.UsedBlocks.UsedBlockEngine]::AnalyzeManyAsync($u.ExcelPath.Text, $entries, $dataPaths,
+            [bool]$u.ColorByScript.IsChecked, [bool]$u.ColorByPath.IsChecked, $s.Cts.Token, $s.Progress)
     }
 }
 
 function script:Start-WbUsedBlocksExportTo([string]$Destination) {
     $s = $script:UsedBlocks
     if (-not $s -or $s.Busy -or $null -eq $s.Plan) { return }
-    $u = $s.Ui
-    $cts = New-Object System.Threading.CancellationTokenSource
-    $s.Cts = $cts
+    Start-WbUsedBlocksTask 'export' '正在生成 Excel 并校验导出结果…' {
+        [Workbench.UsedBlocks.UsedBlockEngine]::ExportPlanAsync($s.Plan, $Destination, $s.Cts.Token, $s.Progress)
+    }
+}
+
+function script:Start-WbUsedBlocksDrop([ValidateSet('dropData','dropExcel','dropJson')][string]$Kind, [string[]]$Paths) {
+    if (-not $Paths) { return }
+    Start-WbUsedBlocksTask $Kind '正在检查拖入的路径…' {
+        [Workbench.UsedBlocks.UsedBlockEngine]::FilterDropAsync($Paths, $Kind, $s.Cts.Token)
+    }
+}
+
+function script:Start-WbUsedBlocksTask([string]$Kind, [string]$Message, [scriptblock]$CreateTask) {
+    $s = $script:UsedBlocks
+    if (-not $s -or $s.Busy) { return }
+    $s.Cts = New-Object System.Threading.CancellationTokenSource
+    $s.Progress = New-Object Workbench.UsedBlocks.UsedBlockProgress
+    $s.LastStatusError = ''
     try {
-        $task = [Workbench.UsedBlocks.UsedBlockEngine]::ExportPlanAsync($s.Plan, $Destination, $cts.Token)
-        $s.ActiveTask = $task
-        $s.ActiveKind = 'export'
+        $s.ActiveTask = & $CreateTask
+        $s.ActiveKind = $Kind
         Set-WbUsedBlocksBusy $true
-        $u.StatusText.Text = '正在生成 Excel 并校验导出结果…'
+        $s.Ui.StatusText.Text = $Message
+        $s.Ui.StatusText.ToolTip = $Message
         $s.PollTimer.Start()
     } catch {
-        try { $cts.Dispose() } catch { }
+        $s.Cts.Cancel()
+        $s.Cts.Dispose()
         $s.Cts = $null
+        $s.Progress = $null
+        $s.ActiveKind = ''
+        $s.ActiveTask = $null
         Set-WbUsedBlocksBusy $false
         throw
     }
+}
+
+function script:Cancel-WbUsedBlocksTask {
+    $s = $script:UsedBlocks
+    if (-not $s -or -not $s.Busy -or -not $s.Cts) { return }
+    if ($s.ActiveTask.IsCompleted) { Update-WbUsedBlocksPoll; return }
+    $s.Cts.Cancel()
+    $s.Ui.Cancel.IsEnabled = $false
+    $s.Ui.StatusText.Text = '正在取消，请稍候…'
+    $s.Ui.StatusText.ToolTip = $s.Ui.StatusText.Text
 }
 
 function script:Start-WbUsedBlocksExport {
@@ -534,7 +546,7 @@ function script:Start-WbUsedBlocksExport {
     $dir = [System.IO.Path]::GetDirectoryName($src)
     $stem = [System.IO.Path]::GetFileNameWithoutExtension($src)
     $dlg.FileName = $stem + '_updated_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.xlsx'
-    if ($dir -and [System.IO.Directory]::Exists($dir)) { $dlg.InitialDirectory = $dir }
+    if ($dir) { $dlg.InitialDirectory = $dir }
     $ok = $dlg.ShowDialog($script:Window)
     if ($ok -eq $true) { Start-WbUsedBlocksExportTo $dlg.FileName }
 }
@@ -544,7 +556,7 @@ function script:Open-WbUsedBlocksOutput {
     if (-not $s -or [string]::IsNullOrEmpty($s.OutputPath)) { return }
     try {
         $folder = [System.IO.Path]::GetDirectoryName($s.OutputPath)
-        if ($folder -and [System.IO.Directory]::Exists($folder)) {
+        if ($folder) {
             Start-Process -FilePath 'explorer.exe' -ArgumentList @($folder) -ErrorAction Stop | Out-Null
         }
     } catch {
@@ -572,7 +584,15 @@ function script:Update-WbUsedBlocksPoll {
     if (-not $s) { return }
     if ($null -eq $s.ActiveTask) { $s.PollTimer.Stop(); return }
     $task = $s.ActiveTask
-    if (-not $task.IsCompleted) { return }
+    if (-not $task.IsCompleted) {
+        $message = $s.Progress.Message
+        if ($message -and -not $s.Cts.IsCancellationRequested -and $message -ne $s.Ui.StatusText.Text) {
+            $s.Ui.StatusText.Text = $message
+            $s.Ui.StatusText.ToolTip = $message
+        }
+        return
+    }
+    $s.Progress = $null
     $kind = $s.ActiveKind
     $s.ActiveTask = $null
     $s.ActiveKind = ''
@@ -581,13 +601,24 @@ function script:Update-WbUsedBlocksPoll {
     Set-WbUsedBlocksBusy $false
 
     if ($task.IsCanceled) {
-        $s.Ui.StatusText.Text = '已取消本次处理。'
+        $s.Ui.StatusText.Text = '已取消本次处理。'; $s.Ui.StatusText.ToolTip = $s.Ui.StatusText.Text
         return
     }
     try {
         $awaiter = $task.GetAwaiter()
         $result = $awaiter.GetResult()
-        if ($kind -eq 'analyze') {
+        if ($kind -like 'drop*') {
+            $s.Ui.StatusText.Text = '拖入的路径中没有符合要求的可用项目。'
+            if ($result) {
+                $s.Ui.StatusText.Text = '已检查拖入的路径。'
+                switch ($kind) {
+                    'dropData' { Add-WbUsedBlocksDataPaths $result }
+                    'dropExcel' { Set-WbUsedBlocksExcelPath $result[0] }
+                    'dropJson' { Add-WbUsedBlocksScriptFiles $result }
+                }
+            }
+            $s.Ui.StatusText.ToolTip = $s.Ui.StatusText.Text
+        } elseif ($kind -eq 'analyze') {
             Show-WbUsedBlocksPlan $result
         } elseif ($kind -eq 'export') {
             $s.OutputPath = [string]$result
@@ -611,19 +642,20 @@ function script:Update-WbUsedBlocksPoll {
     } catch {
         $ex = Get-WbUsedBlocksInnerError $_
         if ($task.IsCanceled -or ($ex -is [System.OperationCanceledException])) {
-            $s.Ui.StatusText.Text = '已取消本次处理。'
+            $s.Ui.StatusText.Text = '已取消本次处理。'; $s.Ui.StatusText.ToolTip = $s.Ui.StatusText.Text
             return
         }
         $msg = $(if ($ex) { $ex.Message } else { $_.Exception.Message })
         if (-not $msg) { $msg = [string]$_ }
         if ($kind -eq 'export' -and $ex -and ($ex -is [System.IO.IOException] -or $ex -is [System.UnauthorizedAccessException])) {
-            $msg = "无法写入或读取文件。请关闭 Excel 中打开的文件，并检查文件夹权限。`r`n`r`n" + $msg
+            $msg = "无法写入或读取文件。请关闭占用文件的程序、检查文件夹权限，或换用新文件名重试。`r`n`r`n" + $msg
         }
         $s.LastStatusError = $msg
         if ($kind -eq 'analyze' -or ($ex -and $ex -is [Workbench.UsedBlocks.UsedBlockValidationException])) {
             Reset-WbUsedBlocksPreview
         }
         $s.Ui.StatusText.Text = '处理未完成，请按提示修改后重试。'
+        $s.Ui.StatusText.ToolTip = $msg
         $s.Ui.Notes.Text = "处理未完成`r`n`r`n$msg`r`n`r`n" + [Workbench.UsedBlocks.UsedBlockEngine]::GetHelpText()
         $s.Ui.TabNotes.IsChecked = $true
         Update-WbUsedBlocksMainTabs
@@ -659,7 +691,7 @@ function script:Initialize-WbUsedBlocksSupport($Root) {
         $cur = $s.Ui.ExcelPath.Text
         if ($cur) {
             $dir = [System.IO.Path]::GetDirectoryName($cur)
-            if ($dir -and [System.IO.Directory]::Exists($dir)) { $dlg.InitialDirectory = $dir }
+            if ($dir) { $dlg.InitialDirectory = $dir }
         }
         $ok = $dlg.ShowDialog($script:Window)
         if ($ok -eq $true) { Set-WbUsedBlocksExcelPath $dlg.FileName }
@@ -744,9 +776,7 @@ function script:Initialize-WbUsedBlocksSupport($Root) {
         param($sender, $e)
         $e.Handled = $true
         if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
-        $items = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
-        $dirs = @($items | Where-Object { $_ -and [System.IO.Directory]::Exists([string]$_) })
-        if ($dirs.Count -gt 0) { Add-WbUsedBlocksDataPaths ([string[]]$dirs) }
+        Start-WbUsedBlocksDrop 'dropData' ($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
     })
     foreach ($target in @($u.ExcelCard, $u.ExcelPath)) {
         $target.Add_DragOver($dragOverCopy)
@@ -754,8 +784,7 @@ function script:Initialize-WbUsedBlocksSupport($Root) {
             param($sender, $e)
             $e.Handled = $true
             if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
-            $items = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop) | Where-Object { $_ -and ([string]$_).ToLowerInvariant().EndsWith('.xlsx') -and [System.IO.File]::Exists([string]$_) })
-            if ($items.Count -gt 0) { Set-WbUsedBlocksExcelPath ([string]$items[0]) }
+            Start-WbUsedBlocksDrop 'dropExcel' ($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
         })
     }
     $u.JobGrid.Add_DragOver($dragOverCopy)
@@ -763,8 +792,7 @@ function script:Initialize-WbUsedBlocksSupport($Root) {
         param($sender, $e)
         $e.Handled = $true
         if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
-        $items = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop) | Where-Object { $_ -and ([string]$_).ToLowerInvariant().EndsWith('.json') -and [System.IO.File]::Exists([string]$_) })
-        if ($items.Count -gt 0) { Add-WbUsedBlocksScriptFiles ([string[]]$items) }
+        Start-WbUsedBlocksDrop 'dropJson' ($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
     })
 
     # 右键菜单（共享 Menu.Base / MenuItem.Base 主题样式）
@@ -799,6 +827,7 @@ function script:Initialize-WbUsedBlocksSupport($Root) {
     $u.ChangeGrid.Add_SelectionChanged({ Show-WbUsedBlocksChangeDetail })
     $u.LegendGrid.Add_SelectionChanged({ Show-WbUsedBlocksLegendDetail })
     $u.ShowLegend.Add_Click({ $s = $script:UsedBlocks; if (-not $s) { return }; $s.Ui.TabLegend.IsChecked = $true; Update-WbUsedBlocksMainTabs })
+    $u.Cancel.Add_Click({ Cancel-WbUsedBlocksTask })
     $u.Analyze.Add_Click({ Start-WbUsedBlocksAnalyze })
     $u.Export.Add_Click({ Start-WbUsedBlocksExport })
     $u.OpenOutput.Add_Click({ Open-WbUsedBlocksOutput })

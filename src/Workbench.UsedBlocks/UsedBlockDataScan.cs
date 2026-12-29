@@ -91,6 +91,7 @@ namespace Workbench.UsedBlocks
             {
                 foreach (string path in paths)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrEmpty(path))
                     {
                         throw new UsedBlockValidationException("测试数据目录路径为空。");
@@ -143,7 +144,7 @@ namespace Workbench.UsedBlocks
             List<Dictionary<CeDieKey, HashSet<long>>> perSource = new List<Dictionary<CeDieKey, HashSet<long>>>();
             for (int i = 0; i < selected.Count; i++) { perSource.Add(new Dictionary<CeDieKey, HashSet<long>>()); }
             List<string> examples = new List<string>();
-            long csvCount = 0, matchedCount = 0;
+            long csvCount = 0, matchedCount = 0, sourceRecords = 0;
 
             foreach (string root in roots)
             {
@@ -177,6 +178,7 @@ namespace Workbench.UsedBlocks
                         DirectoryInfo directoryInfo = new DirectoryInfo(frame.Directory);
                         foreach (FileSystemInfo entry in directoryInfo.EnumerateFileSystemInfos())
                         {
+                            ct.ThrowIfCancellationRequested();
                             FileAttributes attrs = entry.Attributes;
                             bool isDir = (attrs & FileAttributes.Directory) != 0;
                             bool isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
@@ -193,7 +195,6 @@ namespace Workbench.UsedBlocks
                             else if (!isReparse && entry.Name.ToLowerInvariant().EndsWith(".csv", StringComparison.Ordinal))
                             {
                                 csvCount++;
-                                if ((csvCount & 1023L) == 0) { ct.ThrowIfCancellationRequested(); }
                                 long ce, block;
                                 try
                                 {
@@ -215,7 +216,7 @@ namespace Workbench.UsedBlocks
                                     targetSet = new HashSet<long>();
                                     blocksInSource[key] = targetSet;
                                 }
-                                targetSet.Add(block);
+                                if (targetSet.Add(block)) { UblCommon.CheckBatchSize(++sourceRecords); }
                                 matchedCount++;
                             }
                         }

@@ -28,9 +28,9 @@ try {
         throw "Unexpected WPF marker: $($marker.SmokeError) $($marker.ErrorLog)"
     }
     $required = @(
-        'DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DataDedupOk', 'ScriptMultiSelectAndEditorOnAdd',
+        'DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DropFilterOk', 'InvalidDropPreservesPlan', 'DataDedupOk', 'CancelExportOk', 'ScriptMultiSelectAndEditorOnAdd',
         'BatchDieWriteOk', 'SingleSelectionSync', 'PerScriptIsolationOk', 'MixedScopeBlankOk', 'SwitchInvalidatesPreview',
-        'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'ScanSkipReported', 'JobStatusUpdated',
+        'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'DetailSelectionOk', 'ScanSkipReported', 'JobStatusUpdated',
         'ThemeZeroRebuildOk', 'AsyncExportCompleted', 'ExportedValuesOk', 'InputUntouchedAndAtomicOk', 'ExportedHighlightsAndCursorOk',
         'EditInvalidatesPlan', 'ValidationErrorHandled'
     )
