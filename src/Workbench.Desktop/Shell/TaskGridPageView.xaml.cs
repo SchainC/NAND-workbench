@@ -13,7 +13,7 @@ namespace Workbench.Desktop.Shell
         private int _mutationTick;
 
         public TaskGridPageView()
-            : this(new DefaultTaskRowSync(), WorkbenchPageId.Overview)
+            : this(new Workbench.Core.TaskGrid.TaskRowSync(), WorkbenchPageId.Overview)
         {
         }
 

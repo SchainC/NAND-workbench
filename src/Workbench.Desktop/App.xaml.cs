@@ -18,6 +18,7 @@ namespace Workbench.Desktop
     {
         public PrototypeRenderMode RenderMode { get; init; } = PrototypeRenderMode.SoftwareOnly;
         public PrototypeTheme InitialTheme { get; init; } = PrototypeTheme.Light;
+        public bool ThemeExplicit { get; init; }
         public string StateDir { get; init; } = string.Empty;
         public string? BenchOutPath { get; init; }
         public int AutoCloseMs { get; init; }
@@ -28,6 +29,7 @@ namespace Workbench.Desktop
         {
             PrototypeRenderMode renderMode = PrototypeRenderMode.SoftwareOnly;
             PrototypeTheme theme = PrototypeTheme.Light;
+            bool themeExplicit = false;
             string? stateDir = Environment.GetEnvironmentVariable("PERSONAL_WORKBENCH_STATE_DIR");
             string? benchOut = null;
             int autoCloseMs = 0;
@@ -49,6 +51,7 @@ namespace Workbench.Desktop
                     if (Enum.TryParse(args[++i], ignoreCase: true, out PrototypeTheme parsedTheme))
                     {
                         theme = parsedTheme;
+                        themeExplicit = true;
                     }
                 }
                 else if (string.Equals(a, "--state-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
@@ -86,6 +89,7 @@ namespace Workbench.Desktop
             {
                 RenderMode = renderMode,
                 InitialTheme = theme,
+                ThemeExplicit = themeExplicit,
                 StateDir = Path.GetFullPath(stateDir),
                 BenchOutPath = benchOut,
                 AutoCloseMs = autoCloseMs,
@@ -171,7 +175,8 @@ namespace Workbench.Desktop
             AppInitMs = Math.Round(_startupWatch.Elapsed.TotalMilliseconds, 2);
 
             double tBeforeWindow = _startupWatch.Elapsed.TotalMilliseconds;
-            var mainWindow = new MainWindow(this, Services ?? WorkbenchServices.CreateDefault(Options.StateDir));
+            Services ??= WorkbenchServices.CreateDefault(Options.StateDir);
+            var mainWindow = new MainWindow(this, Services);
             MainWindowBamlMs = Math.Round(_startupWatch.Elapsed.TotalMilliseconds - tBeforeWindow, 2);
             MainWindow = mainWindow;
             mainWindow.Show();
@@ -191,6 +196,7 @@ namespace Workbench.Desktop
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try { Services?.LinkLauncher.Dispose(); } catch { }
             try { _dirLock?.Dispose(); } catch { }
             _dirLock = null;
 

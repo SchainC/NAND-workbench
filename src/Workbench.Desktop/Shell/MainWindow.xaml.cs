@@ -1,14 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Workbench.Core.Common;
 using Workbench.Core.Contracts;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Links;
@@ -32,6 +35,9 @@ namespace Workbench.Desktop.Shell
         private bool _closingForExit;
         private bool _closePromptActive;
         private bool _syncingNav;
+        private bool _contentRenderedHandled;
+        private double _firstFrameMs;
+        private double _totalStartupMs;
 
         public MainWindow()
             : this((App?)null, WorkbenchServices.CreateDefault())
@@ -95,10 +101,17 @@ namespace Workbench.Desktop.Shell
 
             UserPreferences prefs = LoadPreferencesSafe();
             SetSidebarCollapsed(prefs.SidebarCollapsed, persist: false);
-            ApplyTheme(prefs.Theme, persist: false);
+            WorkbenchTheme startupTheme = (app != null && app.Options.ThemeExplicit)
+                ? (app.Options.InitialTheme == Workbench.Core.Domain.PrototypeTheme.Dark ? WorkbenchTheme.Dark : WorkbenchTheme.Light)
+                : prefs.Theme;
+            ApplyTheme(startupTheme, persist: false);
             SetTodoBadgeCount(TaskGridPageView.CreateSampleDesired(WorkbenchPageId.Todo).Count(r => !r.IsDone));
 
             NavigateTo(WorkbenchPageId.Overview);
+            if (_app != null)
+            {
+                ContentRendered += OnMainWindowContentRendered;
+            }
         }
 
         public WorkbenchPageId CurrentPageId { get; private set; } = WorkbenchPageId.Overview;
@@ -499,6 +512,207 @@ namespace Workbench.Desktop.Shell
             _pageCache.Clear();
 
             base.OnClosed(e);
+            if (_closingForExit && _app != null)
+            {
+                _app.Shutdown();
+            }
+        }
+
+        private async void OnMainWindowContentRendered(object? sender, EventArgs e)
+        {
+            if (_contentRenderedHandled || _app == null) return;
+            _contentRenderedHandled = true;
+
+            double totalMs = _app.StartupWatch.Elapsed.TotalMilliseconds;
+            _firstFrameMs = Math.Round(Math.Max(0.0, totalMs - _app.AppInitMs - _app.MainWindowBamlMs), 2);
+            _totalStartupMs = Math.Round(totalMs, 2);
+
+            if (!string.IsNullOrWhiteSpace(_app.Options.BenchOutPath))
+            {
+                await WaitNextRenderFrameAsync();
+                PrototypeBenchmarkReport report = await RunSelfVerificationAsync();
+                report.WriteToFile(_app.Options.BenchOutPath!);
+                ForceClose();
+                _app.Shutdown(0);
+                return;
+            }
+
+            if (_app.Options.SmokeMode)
+            {
+                await WaitNextRenderFrameAsync();
+                ForceClose();
+                _app.Shutdown(0);
+                return;
+            }
+
+            if (_app.Options.AutoCloseMs > 0)
+            {
+                await Task.Delay(_app.Options.AutoCloseMs);
+                ForceClose();
+                _app.Shutdown(0);
+            }
+        }
+
+        private async Task<PrototypeBenchmarkReport> RunSelfVerificationAsync()
+        {
+            var errors = new List<string>();
+            DpiScale dpi = VisualTreeHelper.GetDpi(this);
+            int tier = RenderCapability.Tier >> 16;
+
+            (bool medOk, string medName) = VerifyDrawnFont(AppTitleText, 500);
+            (bool regOk, string regName) = VerifyDrawnFont(StatusText, 400);
+            if (!medOk) errors.Add($"Medium(500) 字体未命中 HarmonyOS Sans SC: {medName}");
+            if (!regOk) errors.Add($"Regular(400) 字体未命中 HarmonyOS Sans SC: {regName}");
+
+            var leakCounts = new List<int>(5);
+            for (int i = 0; i < 5; i++)
+            {
+                int fired = 0;
+                var tcs = new TaskCompletionSource<bool>();
+                EventHandler? handler = null;
+                handler = (_, _) =>
+                {
+                    fired++;
+                    CompositionTarget.Rendering -= handler;
+                    tcs.TrySetResult(true);
+                };
+                CompositionTarget.Rendering += handler;
+                InvalidateVisual();
+                await tcs.Task;
+                leakCounts.Add(fired);
+            }
+            bool leakFree = leakCounts.All(c => c == 1);
+            if (!leakFree) errors.Add("CompositionTarget.Rendering 退订计数异常: " + string.Join(",", leakCounts));
+
+            if (ActivePageView is not TaskGridPageView overview)
+            {
+                NavigateTo(WorkbenchPageId.Overview);
+                await WaitNextRenderFrameAsync();
+                overview = ActivePageView as TaskGridPageView ?? throw new InvalidOperationException("Overview page is not TaskGridPageView.");
+            }
+
+            object? sourceBefore = overview.PrimaryGrid.ItemsSource;
+            bool zeroSourceSwap = true;
+            var themeSamples = new List<double>(10);
+            var sw = new Stopwatch();
+            for (int i = 0; i < 12; i++)
+            {
+                WorkbenchTheme next = CurrentTheme == WorkbenchTheme.Light ? WorkbenchTheme.Dark : WorkbenchTheme.Light;
+                sw.Restart();
+                ApplyTheme(next, persist: false);
+                await WaitNextRenderFrameAsync();
+                sw.Stop();
+                if (!ReferenceEquals(sourceBefore, overview.PrimaryGrid.ItemsSource)) zeroSourceSwap = false;
+                if (i >= 2) themeSamples.Add(sw.Elapsed.TotalMilliseconds);
+            }
+            if (!zeroSourceSwap) errors.Add("切主题导致 Overview PrimaryGrid.ItemsSource 引用发生变化");
+
+            List<TaskRowItem> fullDesired = overview.PrimaryDesired.ToList();
+            List<TaskRowItem> filteredDesired = fullDesired
+                .Where(r => string.Equals(r.DueBucket, "Today", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r.DueBucket, "Overdue", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            var filterSamples = new List<double>(20);
+            for (int i = 0; i < 22; i++)
+            {
+                List<TaskRowItem> targetList = (i % 2 == 0) ? filteredDesired : fullDesired;
+                sw.Restart();
+                _services.TaskRowSync.Sync(overview.PrimaryRows, targetList);
+                await WaitNextRenderFrameAsync();
+                sw.Stop();
+                if (!ReferenceEquals(sourceBefore, overview.PrimaryGrid.ItemsSource)) zeroSourceSwap = false;
+                if (i >= 2) filterSamples.Add(sw.Elapsed.TotalMilliseconds);
+            }
+            _services.TaskRowSync.Sync(overview.PrimaryRows, fullDesired);
+            await WaitNextRenderFrameAsync();
+
+            int realizedRows = CountVisualDescendants<DataGridRow>(overview.PrimaryGrid);
+            int totalLinkRows = _services.LinkStore.Load().Count;
+            var monitors = new List<MonitorSnapshot>();
+            foreach (Forms.Screen s in Forms.Screen.AllScreens)
+            {
+                monitors.Add(new MonitorSnapshot
+                {
+                    DeviceName = s.DeviceName,
+                    Primary = s.Primary,
+                    Bounds = $"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width}x{s.Bounds.Height}",
+                    WorkingArea = $"{s.WorkingArea.X},{s.WorkingArea.Y},{s.WorkingArea.Width}x{s.WorkingArea.Height}"
+                });
+            }
+
+            return new PrototypeBenchmarkReport
+            {
+                OsVersion = Environment.OSVersion.VersionString,
+                DotNetVersion = Environment.Version.ToString(),
+                RenderMode = _app!.Options.RenderMode.ToString(),
+                WpfRenderTier = tier,
+                IsRemoteSession = SystemParameters.IsRemoteSession,
+                DpiScale = $"{dpi.DpiScaleX:0.##}x ({dpi.DpiScaleY:0.##}y)",
+                StateDir = _app.Options.StateDir,
+                SingleInstanceSuffix = SingleInstanceIdentity.ComputeSuffix(_app.Options.StateDir),
+                TrayInitialized = _trayIcon != null,
+                FontMediumVerified = medOk,
+                FontRegularVerified = regOk,
+                FontMediumFamily = medName,
+                FontRegularFamily = regName,
+                RenderingLeakFree = leakFree,
+                RenderingLeakCounts = string.Join(",", leakCounts),
+                RealizedDataGridRows = realizedRows,
+                TotalTaskRows = overview.PrimaryRows.Count,
+                TotalLinkRows = totalLinkRows,
+                ThemeSwitchZeroSourceSwap = zeroSourceSwap,
+                AppInitMs = _app.AppInitMs,
+                MainWindowBamlMs = _app.MainWindowBamlMs,
+                FirstFrameMs = _firstFrameMs,
+                TotalStartupMs = _totalStartupMs,
+                ThemeSwitchMs = MetricSummary.FromSamples(themeSamples),
+                FilterSwitchMs = MetricSummary.FromSamples(filterSamples),
+                Monitors = monitors,
+                Errors = errors
+            };
+        }
+
+        private static (bool Ok, string Detail) VerifyDrawnFont(TextBlock textBlock, int expectedWeight)
+        {
+            var tf = new Typeface(textBlock.FontFamily, textBlock.FontStyle, textBlock.FontWeight, textBlock.FontStretch);
+            if (!tf.TryGetGlyphTypeface(out GlyphTypeface? glyph) || glyph == null)
+            {
+                return (false, "TryGetGlyphTypeface=false");
+            }
+
+            string uri = glyph.FontUri?.ToString() ?? string.Empty;
+            int weight = glyph.Weight.ToOpenTypeWeight();
+            bool familyHit = uri.IndexOf("HarmonyOS_Sans_SC", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool weightHit = weight == expectedWeight;
+            return (familyHit && weightHit, $"{Path.GetFileName(uri)} ({weight})");
+        }
+
+        private Task WaitNextRenderFrameAsync()
+        {
+            var tcs = new TaskCompletionSource<bool>();
+            EventHandler? handler = null;
+            handler = (_, _) =>
+            {
+                CompositionTarget.Rendering -= handler;
+                tcs.TrySetResult(true);
+            };
+            CompositionTarget.Rendering += handler;
+            InvalidateVisual();
+            return tcs.Task;
+        }
+
+        private static int CountVisualDescendants<T>(DependencyObject root) where T : DependencyObject
+        {
+            int count = 0;
+            int n = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < n; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(root, i);
+                if (child is T) count++;
+                count += CountVisualDescendants<T>(child);
+            }
+            return count;
         }
 
         private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)

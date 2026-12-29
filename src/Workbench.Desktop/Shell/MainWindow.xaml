@@ -59,7 +59,7 @@
                     ToolTip="收起导航栏 (Ctrl+B)"
                     AutomationProperties.Name="收起导航栏"
                     shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-            <TextBlock Text="个人工作台" Style="{StaticResource Text.Section}" VerticalAlignment="Center" Margin="4,0,10,0"/>
+            <TextBlock x:Name="AppTitleText" Text="个人工作台" Style="{StaticResource Text.Section}" VerticalAlignment="Center" Margin="4,0,10,0"/>
             <TextBlock x:Name="TitleBarHint" Text="总览" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
           </StackPanel>
 

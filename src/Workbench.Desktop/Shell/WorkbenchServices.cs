@@ -40,12 +40,12 @@ namespace Workbench.Desktop.Shell
                 : Path.GetFullPath(stateDir);
 
             return new WorkbenchServices(
-                new DefaultPreferencesStore(dir),
-                new DefaultLinkStore(dir, seedSamples: true),
-                new DefaultLinkUrlValidator(),
-                new DefaultLinkLauncher(),
-                new DefaultLinkLayoutPlanner(),
-                new DefaultTaskRowSync(),
+                new Workbench.Core.Shell.PreferencesStore(dir),
+                new Workbench.Core.Links.LinkStore(dir),
+                Workbench.Core.Links.LinkValidation.Default,
+                new Workbench.Core.Links.LinkLauncher(),
+                new Workbench.Core.Links.LinkLayoutPlanner(),
+                new Workbench.Core.TaskGrid.TaskRowSync(),
                 null);
         }
     }
