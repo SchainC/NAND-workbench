@@ -115,8 +115,10 @@ namespace Workbench.Core.Links
                 return true;
             }
 
-            Interlocked.Decrement(ref _pending);
             error = "打开队列繁忙，请稍后重试。";
+            request.Result.Status = LinkLaunchStatus.RejectedQueueFull;
+            request.Result.Message = error;
+            _completed.Enqueue(request.Result);
             return false;
         }
 

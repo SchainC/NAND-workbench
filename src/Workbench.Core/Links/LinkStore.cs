@@ -3,10 +3,13 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Workbench.Core.Contracts;
+
+[assembly: InternalsVisibleTo("Workbench.Tests")]
 
 namespace Workbench.Core.Links
 {
@@ -26,6 +29,10 @@ namespace Workbench.Core.Links
 
         private StoreSnapshot? _snapshot;
 
+        internal delegate DiskReadStatus PathPresenceProbe(string path, out string error);
+        internal PathPresenceProbe? TestPathPresenceProbe { get; set; }
+        internal Action<string, CommitState>? TestCommitHook { get; set; }
+
         public string StateDir { get; }
         public string FilePath { get; }
         public string BackupPath { get; }
@@ -34,7 +41,7 @@ namespace Workbench.Core.Links
         public string LastLoadError { get; private set; }
         public LinkLoadErrorKind LastLoadErrorKind { get; private set; }
 
-        private enum DiskReadStatus
+        internal enum DiskReadStatus
         {
             Missing,
             Ok,
@@ -98,7 +105,7 @@ namespace Workbench.Core.Links
             }
         }
 
-        private sealed class CommitState
+        internal sealed class CommitState
         {
             public string Tmp { get; set; } = string.Empty;
             public string StagingOld { get; set; } = string.Empty;
@@ -515,10 +522,16 @@ namespace Workbench.Core.Links
                 {
                     ExecuteWithRetry(() =>
                     {
-                        if (File.Exists(commit.StagingOld))
+                        DiskReadStatus stagingOldPresence = ProbePathPresence(commit.StagingOld, out string probeErr);
+                        if (stagingOldPresence == DiskReadStatus.Missing)
                         {
-                            File.Move(commit.StagingOld, recoveryPath);
+                            return;
                         }
+                        if (stagingOldPresence == DiskReadStatus.IoError)
+                        {
+                            throw new IOException("无法确认 stagingOld 存在状态：" + probeErr);
+                        }
+                        File.Move(commit.StagingOld, recoveryPath);
                     });
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
@@ -589,15 +602,23 @@ namespace Workbench.Core.Links
                 return;
             }
 
+            TestCommitHook?.Invoke("before-backup-replace", commit);
+
             string? backupReplaceErr = null;
             try
             {
                 ExecuteWithRetry(() =>
                 {
-                    if (File.Exists(commit.StagingOld))
+                    DiskReadStatus stagingOldPresence = ProbePathPresence(commit.StagingOld, out string probeErr);
+                    if (stagingOldPresence == DiskReadStatus.Missing)
                     {
-                        File.Replace(commit.StagingOld, BackupPath, commit.StagingBak, true);
+                        return;
                     }
+                    if (stagingOldPresence == DiskReadStatus.IoError)
+                    {
+                        throw new IOException("无法确认 stagingOld 存在状态：" + probeErr);
+                    }
+                    File.Replace(commit.StagingOld, BackupPath, commit.StagingBak, true);
                 });
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
@@ -637,6 +658,7 @@ namespace Workbench.Core.Links
                 string.IsNullOrEmpty(snapshot.BackupSha256) ||
                 !string.Equals(replacedBakSha, snapshot.BackupSha256, StringComparison.OrdinalIgnoreCase))
             {
+                TestCommitHook?.Invoke("before-restore-staging-bak", commit);
                 string expectedPromotedSha = ComputeSha256Hex(replacedOldBytes!);
                 bool bakRolledBack = TryRestoreStagingBakToBackupPath(commit, expectedPromotedSha, out string bakRbDetail);
                 string bakKeepInfo;
@@ -645,23 +667,34 @@ namespace Workbench.Core.Links
                     commit.KeepStagingBak = false;
                     bakKeepInfo = "被换下的备份原字节已安全还原至 links.backup.json，原位旧主文件已由 evictedOldPrimary 原子接住";
                 }
-                else if (!File.Exists(commit.StagingBak))
-                {
-                    // stagingBak 已被原子还原进 BackupPath，但其换出的中转文件触发了外部并发保留保护（详情见 bakRbDetail）。
-                    commit.KeepStagingBak = false;
-                    bakKeepInfo = "被换下的备份已还原至 links.backup.json（" + bakRbDetail + "）";
-                }
                 else
                 {
-                    string keptBakPath = PreserveStagingBak(commit);
-                    bakKeepInfo = "备份暂存原件还原未完成（" + bakRbDetail + "），备份暂存保留位置：" + keptBakPath;
+                    DiskReadStatus stagingBakAfter = ProbePathPresence(commit.StagingBak, out string stagingBakProbeErr);
+                    if (stagingBakAfter == DiskReadStatus.Missing)
+                    {
+                        // stagingBak 已被原子还原进 BackupPath（三态探测明确确认原路径不存在），但其换出的中转文件触发了外部并发保留保护（详情见 bakRbDetail）。
+                        commit.KeepStagingBak = false;
+                        bakKeepInfo = "被换下的备份已还原至 links.backup.json（" + bakRbDetail + "）";
+                    }
+                    else if (stagingBakAfter == DiskReadStatus.IoError)
+                    {
+                        commit.KeepStagingBak = true;
+                        bakKeepInfo = "备份暂存原件还原未完成且无法确认暂存文件状态（" + bakRbDetail + "；" + stagingBakProbeErr +
+                            "），已保持保留：" + commit.StagingBak;
+                    }
+                    else
+                    {
+                        string keptBakPath = PreserveStagingBak(commit);
+                        bakKeepInfo = "备份暂存原件还原未完成（" + bakRbDetail + "），备份暂存保留位置：" + keptBakPath;
+                    }
                 }
 
                 // 优先直接用从 BackupPath 原子接出的磁盘旧主文件 evictedOldPrimary 回滚 FilePath，避免磁盘满时重建 P_old 丢原件；
-                // 仅当 evictedOldPrimary 不存在或已被确认非 P_old 移存恢复文件时，才用内存 P_old 副本兜底回滚。
+                // 仅当 evictedOldPrimary 明确不存在或已被确认非 P_old 移存恢复文件时，才用内存 P_old 副本兜底回滚。
                 string? primarySourcePath = null;
                 string evictedPreserveNote = string.Empty;
-                if (File.Exists(commit.EvictedOldPrimary))
+                DiskReadStatus evictedPresence = ProbePathPresence(commit.EvictedOldPrimary, out string evictedProbeErr);
+                if (evictedPresence == DiskReadStatus.Ok)
                 {
                     DiskReadStatus evOldStatus = TryReadFileBytes(commit.EvictedOldPrimary, out byte[]? evOldBytes, out _);
                     if (evOldStatus == DiskReadStatus.Ok && evOldBytes != null &&
@@ -684,13 +717,19 @@ namespace Workbench.Core.Links
                         }
                     }
                 }
+                else if (evictedPresence == DiskReadStatus.IoError)
+                {
+                    commit.KeepEvictedOldPrimary = true;
+                    evictedPreserveNote = "，无法确认 evictedOldPrimary 存在状态（" + evictedProbeErr + "），已保持保留于 " + commit.EvictedOldPrimary;
+                }
 
                 string rbDetail;
                 bool primaryRolledBack;
                 if (primarySourcePath != null)
                 {
+                    TestCommitHook?.Invoke("before-primary-rollback", commit);
                     primaryRolledBack = TryReplaceFilePathIfWrittenSha(primarySourcePath, commit.WrittenSha256, out rbDetail);
-                    if (primaryRolledBack || !File.Exists(commit.EvictedOldPrimary))
+                    if (primaryRolledBack || ProbePathPresence(commit.EvictedOldPrimary, out _) == DiskReadStatus.Missing)
                     {
                         commit.KeepEvictedOldPrimary = false;
                     }
@@ -702,8 +741,9 @@ namespace Workbench.Core.Links
                 else
                 {
                     // 未用 evictedOldPrimary 直接回滚主文件时（如换出内容非预期、核验不可读或移存恢复文件失败），
-                    // 只要它仍在盘上且未确认安全移存/回滚，必须保持 KeepEvictedOldPrimary=true，严禁 finally 误删。
-                    commit.KeepEvictedOldPrimary = File.Exists(commit.EvictedOldPrimary);
+                    // 只有三态探测明确返回 Missing 才允许清除 KeepEvictedOldPrimary；Ok 与 IoError 均必须保持 true，严禁 finally 误删。
+                    commit.KeepEvictedOldPrimary =
+                        ProbePathPresence(commit.EvictedOldPrimary, out _) != DiskReadStatus.Missing;
                     primaryRolledBack = TryRollbackPrimaryBytesToFilePath(replacedOldBytes!, commit.WrittenSha256, out rbDetail);
                 }
 
@@ -715,9 +755,12 @@ namespace Workbench.Core.Links
                 else
                 {
                     string? pOldRecovery = TryWriteRecoveryJsonNewFile(replacedOldBytes);
-                    string evictedKeepNote = File.Exists(commit.EvictedOldPrimary)
-                        ? "，磁盘旧主文件中转副本仍完整保留于 " + commit.EvictedOldPrimary
-                        : string.Empty;
+                    DiskReadStatus evictedKeepStatus = ProbePathPresence(commit.EvictedOldPrimary, out string evictedKeepErr);
+                    string evictedKeepNote = evictedKeepStatus == DiskReadStatus.Missing
+                        ? string.Empty
+                        : evictedKeepStatus == DiskReadStatus.Ok
+                            ? "，磁盘旧主文件中转副本仍完整保留于 " + commit.EvictedOldPrimary
+                            : "，无法确认磁盘旧主文件中转副本是否仍在（" + evictedKeepErr + "），已保持保留于 " + commit.EvictedOldPrimary;
                     priRbInfo = "原主文件回滚未完成（" + rbDetail + "），未覆盖当前 links.json" + evictedKeepNote +
                         (pOldRecovery != null ? "，原主文件 P_old 原件已另存恢复文件于 " + pOldRecovery : "");
                 }
@@ -966,9 +1009,12 @@ namespace Workbench.Core.Links
                         return false;
                     }
 
-                    if (!File.Exists(commit.StagingBak))
+                    DiskReadStatus stagingBakStatusBeforeReplace = ProbePathPresence(commit.StagingBak, out string stagingBakBeforeErr);
+                    if (stagingBakStatusBeforeReplace != DiskReadStatus.Ok)
                     {
-                        errorDetail = "stagingBak 原件不存在且备份尚未完成预期还原，无法确认备份归位：" + commit.StagingBak;
+                        errorDetail = stagingBakStatusBeforeReplace == DiskReadStatus.Missing
+                            ? "stagingBak 原件不存在且备份尚未完成预期还原，无法确认备份归位：" + commit.StagingBak
+                            : "还原备份前无法确认 stagingBak 状态（" + stagingBakBeforeErr + "），已保持保留：" + commit.StagingBak;
                         return false;
                     }
 
@@ -985,20 +1031,22 @@ namespace Workbench.Core.Links
                         replaceEx = ex;
                     }
 
-                    if (!replaceThrew || !File.Exists(commit.StagingBak))
+                    DiskReadStatus stagingBakAfterReplace = ProbePathPresence(commit.StagingBak, out _);
+                    if (!replaceThrew || stagingBakAfterReplace == DiskReadStatus.Missing)
                     {
-                        if (!File.Exists(commit.StagingBak))
+                        if (stagingBakAfterReplace == DiskReadStatus.Missing)
                         {
-                            // stagingBak 已被原子还原进 BackupPath，原 stagingBak 路径不再存在。
+                            // stagingBak 已被原子还原进 BackupPath（三态探测明确确认原路径不存在）。
                             commit.KeepStagingBak = false;
                         }
 
+                        TestCommitHook?.Invoke("after-restore-replace", commit);
                         DiskReadStatus evOldStatus = TryReadFileBytes(commit.EvictedOldPrimary, out byte[]? evictedOldBytes, out string evictedOldErr);
                         if (evOldStatus == DiskReadStatus.Missing)
                         {
-                            if (File.Exists(commit.StagingBak))
+                            if (stagingBakAfterReplace != DiskReadStatus.Missing)
                             {
-                                lastEx = replaceEx ?? new IOException("还原备份替换未生效，stagingBak 仍在原位：" + commit.StagingBak);
+                                lastEx = replaceEx ?? new IOException("还原备份替换未生效，stagingBak 仍在原位或状态未明：" + commit.StagingBak);
                             }
                             else
                             {
@@ -1009,20 +1057,21 @@ namespace Workbench.Core.Links
                         else if (evOldStatus == DiskReadStatus.Ok && evictedOldBytes != null &&
                             string.Equals(ComputeSha256Hex(evictedOldBytes), expectedPromotedSha256, StringComparison.OrdinalIgnoreCase))
                         {
-                            if (!File.Exists(commit.StagingBak))
+                            if (stagingBakAfterReplace == DiskReadStatus.Missing)
                             {
                                 // evictedOldPrimary 中正是完好无损的磁盘旧主文件 P_old，保持 Keep=true 交由调用方回滚 FilePath。
                                 commit.KeepEvictedOldPrimary = true;
                                 return true;
                             }
-                            lastEx = replaceEx ?? new IOException("中转文件已生成但 stagingBak 尚未完成替换，继续重试");
+                            lastEx = replaceEx ?? new IOException("中转文件已生成但 stagingBak 尚未确认完成替换，继续重试");
                         }
                         else
                         {
                             // 换出的内容不是预期 P_old（微秒窗内外部并发改写 BackupPath 或读取异常）：绝不删除该中转文件！
                             string? movedEvicted = TryMoveToRecoveryJson(commit.EvictedOldPrimary);
                             string keptEvicted = movedEvicted ?? commit.EvictedOldPrimary;
-                            commit.KeepEvictedOldPrimary = movedEvicted == null && File.Exists(commit.EvictedOldPrimary);
+                            commit.KeepEvictedOldPrimary = movedEvicted == null &&
+                                ProbePathPresence(commit.EvictedOldPrimary, out _) != DiskReadStatus.Missing;
                             errorDetail = "还原备份的 File.Replace 微秒窗内捕获到外部对 links.backup.json 的并发写入（中转文件 SHA-256 与预期旧主文件不符），" +
                                 "被换出文件已完整保留于 " + keptEvicted + "（绝不删除）" +
                                 (evOldStatus != DiskReadStatus.Ok ? "（读取核验提示：" + evictedOldErr + "）" : string.Empty);
@@ -1034,7 +1083,8 @@ namespace Workbench.Core.Links
                     else
                     {
                         lastEx = replaceEx;
-                        if (File.Exists(commit.EvictedOldPrimary))
+                        DiskReadStatus strayStatus = ProbePathPresence(commit.EvictedOldPrimary, out string strayProbeErr);
+                        if (strayStatus == DiskReadStatus.Ok)
                         {
                             string? strayMoved = TryMoveToRecoveryJson(commit.EvictedOldPrimary);
                             if (strayMoved != null)
@@ -1043,11 +1093,20 @@ namespace Workbench.Core.Links
                             }
                             else
                             {
+                                commit.KeepEvictedOldPrimary = true;
                                 errorDetail = "还原备份重试前发现残留中转文件无法移存，已原地保留：" + commit.EvictedOldPrimary;
                                 RecoveryRequired = true;
                                 LastLoadError = errorDetail;
                                 return false;
                             }
+                        }
+                        else if (strayStatus == DiskReadStatus.IoError)
+                        {
+                            commit.KeepEvictedOldPrimary = true;
+                            errorDetail = "还原备份重试前无法确认残留中转文件状态（" + strayProbeErr + "），已保持保留：" + commit.EvictedOldPrimary;
+                            RecoveryRequired = true;
+                            LastLoadError = errorDetail;
+                            return false;
                         }
                     }
                 }
@@ -1069,9 +1128,15 @@ namespace Workbench.Core.Links
 
         private string PreserveStagingOld(CommitState commit)
         {
-            if (!File.Exists(commit.StagingOld))
+            DiskReadStatus presence = ProbePathPresence(commit.StagingOld, out string probeErr);
+            if (presence == DiskReadStatus.Missing)
             {
                 return commit.StagingOld + "（已不在原暂存路径）";
+            }
+            if (presence == DiskReadStatus.IoError)
+            {
+                commit.KeepStagingOld = true;
+                return commit.StagingOld + "（无法确认暂存文件状态：" + probeErr + "，已保持保留）";
             }
 
             string? keptPath = TryMoveToRecoveryJson(commit.StagingOld);
@@ -1087,9 +1152,15 @@ namespace Workbench.Core.Links
 
         private string PreserveStagingBak(CommitState commit)
         {
-            if (!File.Exists(commit.StagingBak))
+            DiskReadStatus presence = ProbePathPresence(commit.StagingBak, out string probeErr);
+            if (presence == DiskReadStatus.Missing)
             {
                 return commit.StagingBak + "（已不在原暂存路径）";
+            }
+            if (presence == DiskReadStatus.IoError)
+            {
+                commit.KeepStagingBak = true;
+                return commit.StagingBak + "（无法确认暂存文件状态：" + probeErr + "，已保持保留）";
             }
 
             string? keptPath = TryMoveToRecoveryJson(commit.StagingBak);
@@ -1270,6 +1341,11 @@ namespace Workbench.Core.Links
                 throw new ArgumentException("输入字段包含未配对的 UTF-16 代理项，拒绝写入。", nameof(input));
             }
 
+            if (!string.IsNullOrEmpty(input.Id) && !string.Equals(input.Id, input.Id.Trim(), StringComparison.Ordinal))
+            {
+                throw new ArgumentException("条目 Id 不允许包含首尾空白字符。", nameof(input));
+            }
+
             return ExecuteWithStoreLock(() =>
             {
                 List<LinkItem> items = PrepareWriteListCore("Upsert");
@@ -1304,7 +1380,7 @@ namespace Workbench.Core.Links
                 }
 
                 string nowIso = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture);
-                string id = (input.Id ?? string.Empty).Trim();
+                string id = input.Id ?? string.Empty;
                 LinkItem? existing = string.IsNullOrEmpty(id)
                     ? null
                     : items.FirstOrDefault(x => string.Equals(x.Id.Trim(), id, StringComparison.OrdinalIgnoreCase));
@@ -1366,18 +1442,23 @@ namespace Workbench.Core.Links
 
         public bool Delete(string id)
         {
+            if (!string.IsNullOrEmpty(id) && !string.Equals(id, id.Trim(), StringComparison.Ordinal))
+            {
+                throw new ArgumentException("条目 Id 不允许包含首尾空白字符。", nameof(id));
+            }
+
             return ExecuteWithStoreLock(() =>
             {
                 List<LinkItem> items = PrepareWriteListCore("Delete");
                 StoreSnapshot? expectedSnapshot = _snapshot;
                 EnsureWritable("Delete");
 
-                if (string.IsNullOrWhiteSpace(id))
+                if (string.IsNullOrEmpty(id))
                 {
                     return false;
                 }
 
-                int removed = items.RemoveAll(x => string.Equals(x.Id.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase));
+                int removed = items.RemoveAll(x => string.Equals(x.Id.Trim(), id, StringComparison.OrdinalIgnoreCase));
                 if (removed <= 0)
                 {
                     return false;
@@ -1446,18 +1527,23 @@ namespace Workbench.Core.Links
 
         public bool MoveInGroup(string id, int delta)
         {
+            if (!string.IsNullOrEmpty(id) && !string.Equals(id, id.Trim(), StringComparison.Ordinal))
+            {
+                throw new ArgumentException("条目 Id 不允许包含首尾空白字符。", nameof(id));
+            }
+
             return ExecuteWithStoreLock(() =>
             {
                 List<LinkItem> items = PrepareWriteListCore("MoveInGroup");
                 StoreSnapshot? expectedSnapshot = _snapshot;
 
-                if (string.IsNullOrWhiteSpace(id) || delta == 0)
+                if (string.IsNullOrEmpty(id) || delta == 0)
                 {
                     return false;
                 }
 
                 items = NormalizeSortOrder(items);
-                LinkItem? target = items.FirstOrDefault(x => string.Equals(x.Id.Trim(), id.Trim(), StringComparison.OrdinalIgnoreCase));
+                LinkItem? target = items.FirstOrDefault(x => string.Equals(x.Id.Trim(), id, StringComparison.OrdinalIgnoreCase));
                 if (target == null)
                 {
                     return false;
@@ -1756,6 +1842,23 @@ namespace Workbench.Core.Links
         private static string BuildMutexName(string normalizedKey)
         {
             return "Local\\Workbench.Links.Store." + ComputeSha256Hex(Utf8NoBom.GetBytes(normalizedKey.ToUpperInvariant()));
+        }
+
+        private DiskReadStatus ProbePathPresence(string path, out string error)
+        {
+            error = string.Empty;
+            if (string.IsNullOrEmpty(path))
+            {
+                return DiskReadStatus.Missing;
+            }
+
+            PathPresenceProbe? hook = TestPathPresenceProbe;
+            if (hook != null)
+            {
+                return hook(path, out error);
+            }
+
+            return TryReadFileBytes(path, out _, out error);
         }
 
         private static DiskReadStatus TryReadFileBytes(string path, out byte[]? bytes, out string error)
@@ -2300,15 +2403,18 @@ namespace Workbench.Core.Links
         {
             futureVersionFound = false;
             string? pConflict = CheckSinglePathConflict(FilePath, snapshot.PrimaryExisted, snapshot.PrimarySha256, out bool pFuture);
-            if (pFuture) { futureVersionFound = true; }
-            if (pConflict != null)
+            string? bConflict = CheckSinglePathConflict(BackupPath, snapshot.BackupExisted, snapshot.BackupSha256, out bool bFuture);
+            if (pFuture)
             {
+                futureVersionFound = true;
                 return pConflict;
             }
-
-            string? bConflict = CheckSinglePathConflict(BackupPath, snapshot.BackupExisted, snapshot.BackupSha256, out bool bFuture);
-            if (bFuture) { futureVersionFound = true; }
-            return bConflict;
+            if (bFuture)
+            {
+                futureVersionFound = true;
+                return bConflict;
+            }
+            return pConflict ?? bConflict;
         }
 
         private static string? CheckSinglePathConflict(
@@ -2323,6 +2429,16 @@ namespace Workbench.Core.Links
             if (status == DiskReadStatus.IoError)
             {
                 return "写前校验无法读取当前 " + displayName + "（" + readErr + "），已拒绝写入以保护数据。";
+            }
+
+            if (status == DiskReadStatus.Ok && currentBytes != null)
+            {
+                string? futureToken = TryFindFutureVersionInBytes(currentBytes);
+                if (futureToken != null)
+                {
+                    isFutureVersion = true;
+                    return "写前校验发现 " + displayName + " 当前为不支持的数据版本 " + futureToken + "（未来版本），已拒绝写入并进入只读保护。";
+                }
             }
 
             bool currentExists = status != DiskReadStatus.Missing;
@@ -2342,13 +2458,6 @@ namespace Workbench.Core.Links
             if (currentBytes == null)
             {
                 return "写前校验无法读取当前 " + displayName + " 内容，已拒绝写入以保护数据。";
-            }
-
-            string? futureToken = TryFindFutureVersionInBytes(currentBytes);
-            if (futureToken != null)
-            {
-                isFutureVersion = true;
-                return "写前校验发现 " + displayName + " 当前为不支持的数据版本 " + futureToken + "（未来版本），已拒绝写入并进入只读保护。";
             }
 
             string currentHash = ComputeSha256Hex(currentBytes);

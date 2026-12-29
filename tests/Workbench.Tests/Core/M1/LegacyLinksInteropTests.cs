@@ -152,5 +152,36 @@ namespace Workbench.Tests.Core.M1
             Assert.Equal(WorkbenchTheme.Dark, store.Load().Theme);
             Assert.Empty(Directory.GetFiles(dir, "*.tmp.*"));
         }
+
+        [Theory]
+        [InlineData("{\"theme\":\"Light\",\"theme\":\"Dark\"}")]
+        [InlineData("{\"theme\":\"Light\",\"Theme\":\"Dark\"}")]
+        [InlineData("{\"sidebarCollapsed\":true,\"sidebarCollapsed\":false}")]
+        [InlineData("\"\uD800\"")]
+        [InlineData("{\"theme\":\"\\uD800\"}")]
+        [InlineData("{\"extra\":\"\\uDC00\"}")]
+        [InlineData("{\"\\uD800\":\"val\"}")]
+        [InlineData("{\"nested\":{\"k\":1,\"k\":2}}")]
+        public void PreferencesStore_DuplicateKeysAndLoneSurrogates_LoadDefaultsAndSaveCleanly(string badJson)
+        {
+            string dir = Path.Combine(_runDir, "prefs-bad-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            IPreferencesStore store = new PreferencesStore(dir);
+            File.WriteAllText(store.FilePath, badJson, Utf8NoBom);
+
+            UserPreferences loaded = store.Load();
+            Assert.Equal(WorkbenchTheme.Light, loaded.Theme);
+            Assert.False(loaded.SidebarCollapsed);
+
+            store.Save(new UserPreferences { Theme = WorkbenchTheme.Dark, SidebarCollapsed = true });
+            UserPreferences reloaded = store.Load();
+            Assert.Equal(WorkbenchTheme.Dark, reloaded.Theme);
+            Assert.True(reloaded.SidebarCollapsed);
+
+            string clean = File.ReadAllText(store.FilePath, Utf8NoBom);
+            Assert.DoesNotContain("extra", clean);
+            Assert.DoesNotContain("nested", clean);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp.*"));
+        }
     }
 }
