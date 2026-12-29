@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl x:Class="Workbench.Desktop.Features.Settings.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent">
+  <Border Padding="16,12,16,12" Background="Transparent">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="38"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Grid Grid.Row="0">
+        <TextBlock Text="设置" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
+                   ToolTip="配置统一日志目录，查看自动同步结果和本地数据位置"/>
+      </Grid>
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="JSON 脚本目录" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="100"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="82"/>
+                  <ColumnDefinition Width="92"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="JSON 目录" Style="{StaticResource Text.Body}" VerticalAlignment="Center"/>
+                <TextBox x:Name="SettingsPlanRoot" Grid.Column="1" Style="{StaticResource TextBox.Base}" Margin="0,0,6,0"/>
+                <Button x:Name="SettingsPlanBrowse" Grid.Column="2" Content="浏览…" Style="{StaticResource Button.Base}" Margin="0,0,6,0"/>
+                <Button x:Name="SettingsPlanSave" Grid.Column="3" Content="保存" Style="{StaticResource Button.Base}"/>
+              </Grid>
+              <TextBlock x:Name="SettingsPlanHint" Style="{StaticResource Text.Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                         Text="解析 session 日志里的 &lt;Script&gt; 时，先在这个目录（含子目录）按同名 JSON 查找，再回退到所选 JSON 目录和日志目录。"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="日志同步" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <DataGrid x:Name="SettingsRootGrid" Style="{StaticResource DataGrid.Base}"
+                        RowHeight="28" ColumnHeaderHeight="30" MinHeight="64" MaxHeight="150"
+                        AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="日志目录" Width="*" Binding="{Binding Path}">
+                    <DataGridTextColumn.ElementStyle>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+                        <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+                        <Setter Property="ToolTip" Value="{Binding Path}"/>
+                      </Style>
+                    </DataGridTextColumn.ElementStyle>
+                  </DataGridTextColumn>
+                  <DataGridTemplateColumn Header="状态" Width="104">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <StackPanel Orientation="Horizontal" Margin="8,0" VerticalAlignment="Center">
+                          <Ellipse Width="6" Height="6" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                              <Style TargetType="Ellipse">
+                                <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding StatusText}" Value="可访问">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.Green}"/>
+                                  </DataTrigger>
+                                  <DataTrigger Binding="{Binding StatusText}" Value="无法访问">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                  </DataTrigger>
+                                  <DataTrigger Binding="{Binding StatusText}" Value="超时">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                  </DataTrigger>
+                                  <DataTrigger Binding="{Binding StatusText}" Value="探测队列繁忙">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.Orange}"/>
+                                  </DataTrigger>
+                                  <DataTrigger Binding="{Binding StatusText}" Value="检查中…">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.TextMuted}"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </Ellipse.Style>
+                          </Ellipse>
+                          <TextBlock Text="{Binding StatusText}" Style="{StaticResource DataGrid.Text}" Margin="6,0,0,0"/>
+                        </StackPanel>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                </DataGrid.Columns>
+              </DataGrid>
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="SettingsRootAdd" Grid.Column="0" Content="＋ 添加日志目录"
+                        Style="{StaticResource Button.Subtle}" Foreground="{DynamicResource Brush.Accent}" MinWidth="132"/>
+                <Button x:Name="SettingsOpen" Grid.Column="2" Content="打开目录" Style="{StaticResource Button.Base}"
+                        MinWidth="84" Margin="0,0,6,0" IsEnabled="False"/>
+                <Button x:Name="SettingsRootRemove" Grid.Column="3" Content="移除" Style="{StaticResource Button.Base}"
+                        MinWidth="64" IsEnabled="False" ToolTip="仅移除配置，不删除磁盘文件"/>
+              </Grid>
+              <Grid Margin="0,6,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SettingsRootAddInput" Grid.Column="0" Style="{StaticResource TextBox.Base}"
+                         Margin="0,0,6,0" ToolTip="输入或粘贴日志目录路径后点击「添加目录」"/>
+                <Button x:Name="SettingsRootAddConfirm" Grid.Column="1" Content="添加目录" Style="{StaticResource Button.Base}" MinWidth="84"/>
+              </Grid>
+              <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="64"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="每" Style="{StaticResource Text.Body}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBox x:Name="SettingsSyncMinutes" Grid.Column="1" Style="{StaticResource TextBox.Base}"
+                         Text="30" TextAlignment="Center" ToolTip="同步间隔：1–1440 分钟，失焦或按 Enter 后保存"/>
+                <TextBlock Grid.Column="2" Text="分钟自动检查" Style="{StaticResource Text.Body}"
+                           VerticalAlignment="Center" Margin="8,0,0,0"/>
+                <Button x:Name="SettingsSave" Grid.Column="4" Content="立即检查" Style="{StaticResource Button.Primary}" MinWidth="92"/>
+              </Grid>
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SettingsLast" Grid.Column="0" Text="上次检查：尚未检查" Style="{StaticResource Text.Caption}"/>
+                <TextBlock x:Name="SettingsTest" Grid.Column="1" Text="尚未设置日志目录"
+                           Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="12,0,0,0"/>
+              </Grid>
+              <TextBlock Text="第一个目录用于保存 SMB / RDP 同步镜像；移除目录仅修改配置，不删除文件。"
+                         Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="待办交互设置" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <CheckBox x:Name="SettingsAutoArchiveOnDone" Style="{StaticResource CheckBox.Base}"
+                        Content="勾选「完成」时自动归档（极简模式，双页同步生效）"/>
+              <TextBlock Text="默认关闭：勾选「完成」仅标记为已完成，总览当日任务会灰显沉底保留；开启后勾选「完成」将立即归档并通过提示条支持撤销。"
+                         Style="{StaticResource Text.Caption}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="托盘与菜单栏" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="160"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                  <TextBlock Text="关闭窗口时" Style="{StaticResource Text.Body}"/>
+                  <TextBlock Text="设置关闭个人工作台窗口时的行为。" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"/>
+                </StackPanel>
+                <ComboBox x:Name="SettingsCloseBehavior" Grid.Column="1" Style="{StaticResource ComboBox.Base}" VerticalAlignment="Center">
+                  <ComboBoxItem Content="每次询问" Tag="Ask"/>
+                  <ComboBoxItem Content="最小化到托盘" Tag="Tray"/>
+                  <ComboBoxItem Content="退出应用" Tag="Exit"/>
+                </ComboBox>
+              </Grid>
+              <CheckBox x:Name="SettingsNotifyPopup" Content="到期 / 测试完成时弹出桌面右下角提醒卡片（驻留直至手动关闭）" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,8"/>
+              <CheckBox x:Name="SettingsNotifyFlash" Content="窗口在后台时闪烁任务栏图标" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,8"/>
+              <CheckBox x:Name="SettingsNotifyBalloon" Content="系统通知已开启时叠加 Windows 托盘气泡" Style="{StaticResource CheckBox.Base}" Margin="0,0,0,10"/>
+              <Button x:Name="SettingsTestNotify" Content="测试提醒" Style="{StaticResource Button.Base}" HorizontalAlignment="Left" MinWidth="88"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+              <TextBlock Text="最近检查结果" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <TextBox x:Name="SettingsMessages" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="110"
+                       FontFamily="{StaticResource Font.Mono}" FontSize="11" BorderThickness="0" Background="{DynamicResource Brush.Surface}"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="本地数据与备份" Style="{StaticResource Text.Section}" Margin="0,0,0,8"/>
+              <TextBlock x:Name="SettingsRecovery" Text="" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}" TextWrapping="Wrap"/>
+              <Grid Margin="0,6,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SettingsDataPath" Grid.Column="0" Text="数据位置：" Style="{StaticResource Text.Caption}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <Button x:Name="SettingsOpenData" Content="打开数据目录" Style="{StaticResource Button.Base}" MinWidth="112" Margin="0,0,6,0"/>
+                  <Button x:Name="SettingsCopyPath" Content="复制路径" Style="{StaticResource Button.Base}" MinWidth="84"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+      <TextBlock Grid.Row="2" Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
+                 Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" TextAlignment="Right"
+                 Margin="0,6,0,0"/>
+    </Grid>
+  </Border>
+</UserControl>

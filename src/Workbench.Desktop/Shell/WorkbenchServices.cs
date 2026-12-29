@@ -14,7 +14,12 @@ namespace Workbench.Desktop.Shell
             ILinkLauncher linkLauncher,
             ILinkLayoutPlanner linkLayoutPlanner,
             ITaskRowSync taskRowSync,
-            ILinkDialogService? dialogService = null)
+            ILinkDialogService? dialogService = null,
+            ITaskStateCoordinator? taskCoordinator = null,
+            IBakeEngine? bakeEngine = null,
+            IPathProbeService? pathProbe = null,
+            IShellFolderLauncher? folderLauncher = null,
+            ITaskDialogService? taskDialogService = null)
         {
             Preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
             LinkStore = linkStore ?? throw new ArgumentNullException(nameof(linkStore));
@@ -23,6 +28,11 @@ namespace Workbench.Desktop.Shell
             LinkLayoutPlanner = linkLayoutPlanner ?? throw new ArgumentNullException(nameof(linkLayoutPlanner));
             TaskRowSync = taskRowSync ?? throw new ArgumentNullException(nameof(taskRowSync));
             DialogService = dialogService;
+            TaskCoordinator = taskCoordinator ?? new DefaultTaskStateCoordinator();
+            BakeEngine = bakeEngine ?? new DefaultBakeEngine();
+            PathProbe = pathProbe ?? new DefaultPathProbeService();
+            FolderLauncher = folderLauncher ?? new DefaultShellFolderLauncher();
+            TaskDialogService = taskDialogService ?? new DefaultTaskDialogService();
         }
 
         public IPreferencesStore Preferences { get; }
@@ -32,6 +42,11 @@ namespace Workbench.Desktop.Shell
         public ILinkLayoutPlanner LinkLayoutPlanner { get; }
         public ITaskRowSync TaskRowSync { get; }
         public ILinkDialogService? DialogService { get; set; }
+        public ITaskStateCoordinator TaskCoordinator { get; }
+        public IBakeEngine BakeEngine { get; }
+        public IPathProbeService PathProbe { get; }
+        public IShellFolderLauncher FolderLauncher { get; }
+        public ITaskDialogService? TaskDialogService { get; set; }
 
         public static WorkbenchServices CreateDefault(string? stateDir = null)
         {
@@ -46,7 +61,8 @@ namespace Workbench.Desktop.Shell
                 new Workbench.Core.Links.LinkLauncher(),
                 new Workbench.Core.Links.LinkLayoutPlanner(),
                 new Workbench.Core.TaskGrid.TaskRowSync(),
-                null);
+                null,
+                taskCoordinator: new DefaultTaskStateCoordinator(dir));
         }
     }
 }

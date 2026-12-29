@@ -161,11 +161,29 @@
 
         <Grid Grid.Column="1">
           <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="28"/>
           </Grid.RowDefinitions>
-          <ContentControl x:Name="PageHost" Grid.Row="0" Focusable="False"/>
-          <Border Grid.Row="1" Background="{DynamicResource Brush.Surface}"
+          <Border x:Name="StripPanel" Grid.Row="0" Background="{DynamicResource Brush.WarnBg}"
+                  BorderBrush="{DynamicResource Brush.Orange}" BorderThickness="0,0,0,1"
+                  Padding="12,6" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="StripText" Grid.Column="0" Text="" Style="{StaticResource Text.Body}"
+                         Foreground="{DynamicResource Brush.Orange}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="StripView" Grid.Column="1" Content="查看待办" Style="{StaticResource Button.Base}"
+                      Height="24" MinWidth="72" Margin="10,0,6,0"/>
+              <Button x:Name="StripOk" Grid.Column="2" Content="知道了" Style="{StaticResource Button.Subtle}"
+                      Height="24" MinWidth="64"/>
+            </Grid>
+          </Border>
+          <ContentControl x:Name="PageHost" Grid.Row="1" Focusable="False"/>
+          <Border Grid.Row="2" Background="{DynamicResource Brush.Surface}"
                   BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="12,0">
             <Grid>
               <TextBlock x:Name="StatusText" Text="就绪" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
