@@ -31,6 +31,11 @@ $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('wb-task-model-' + [guid]::N
 [void][System.IO.Directory]::CreateDirectory($tmp)
 
 try {
+    $nested = ConvertTo-WbHashtable ('{"one":[{"s":"中文","b":false,"n":0,"nil":null}],"empty":[],"matrix":[[1,2],[3]]}' | ConvertFrom-Json)
+    Assert-True ($nested.one -is [array] -and $nested.one.Count -eq 1 -and $nested.one[0] -is [hashtable] -and $nested.one[0].s -ceq '中文') '单元素对象数组保留类型及中文'
+    Assert-True ($nested.one[0].b -is [bool] -and !$nested.one[0].b -and $nested.one[0].n -eq 0 -and $nested.one[0].ContainsKey('nil') -and $null -eq $nested.one[0].nil) '保留标量与空值'
+    Assert-True ($nested.empty -is [array] -and $nested.empty.Count -eq 0 -and $nested.matrix[1] -is [array] -and $nested.matrix[1][0] -eq 3) '空数组和嵌套数组不展开'
+    Assert-True ($null -eq (Get-WbTaskDueOrNull @{due='invalid'})) '无效时间返回空值'
     # ---------- 1. 旧数据（schema 1，无 status/priority/tags）迁移 ----------
     $legacy = @{
         schemaVersion = 1
@@ -259,6 +264,9 @@ try {
     $nowForNoDue = [datetimeoffset]::Parse($base.ToString('o'))
     Assert-Eq 'Provisional' (Get-WbBucket $noDueTask $nowForNoDue) '空 due 归入 Provisional 分桶'
     $noDueViews = Get-WbTaskViews $noDueBack $nowForNoDue
+    $overviewViews = Get-WbTaskViews $noDueBack $nowForNoDue -OverviewOnly
+    Assert-Seq $noDueViews.Active.id $overviewViews.Active.id '总览精简查询与完整查询活动项顺序一致'
+    foreach ($key in 'Today','Week','Overdue') { Assert-Eq $noDueViews.Counts[$key] $overviewViews.Counts[$key] "总览统计一致 $key" }
     Assert-Eq 2 (@($noDueViews['Active']).Count) '空 due 任务仍保留在活动待办中'
     Assert-True (@($noDueViews['Overdue'] | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不出现在逾期列表'
     Assert-True (@($noDueViews['Today'] | ForEach-Object { $_['id'] }) -notcontains $noDue['id']) '空 due 任务不出现在今日列表'

@@ -207,7 +207,7 @@ Assert-True ($coldRestart.AutoMerged.Count -eq 0 -and $ambiguous.binding.pending
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'WorkbenchWpf.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Test-WbTimeBoundaryCrossed','Test-WbLocalDateRollover','Update-WbPageTimeBounds','Get-WbNandOverdueIdSignature','Update-SettingsSyncStatus','Get-DueSortKey','Get-WbTaskUiSignature','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders')
+$functions = @('Get-WbSyncFingerprint','Reset-SyncCache','Remove-SyncResources','Stop-SyncScan','Clear-SyncJob','Start-SyncScan','Get-WbSourceStatusSignature','Set-NandCompletionSeen','Publish-NandCompletionNotification','Send-NandResultNotifications','Complete-SyncScan','Test-WbUiVisible','Request-WbUiRefresh','Request-TaskUiRefresh','Invoke-WbFlushUiDirty','Update-VisibleUiTimer','Test-WbTimeBoundaryCrossed','Test-WbLocalDateRollover','Update-WbPageTimeBounds','Get-WbNandOverdueIdSignature','Update-SettingsSyncStatus','Get-DueSortKey','Get-WbTaskUiSignature','Request-ReminderSchedule','Set-ReminderTimerInterval','Update-Reminders','Start-WbStaggeredStartupTasks','Stop-WbStaggeredStartupTasks')
 foreach ($node in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions }, $false)) { . ([scriptblock]::Create($node.Extent.Text)) }
 $syncAssignment = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:SyncCode' }, $false)
 . ([scriptblock]::Create($syncAssignment.Extent.Text))
@@ -344,7 +344,7 @@ $state.tasks = @($dueTask); $state.shown = @{}
 $script:Ui.StripText = @{Text=''}; $script:Ui.StripPanel = @{Visibility='Collapsed'}
 $script:ReminderTimer = New-TestTimer; $script:ReminderRetryAt = $null; $script:failSave = $true; $notificationCount = $script:notifications.Count
 $originalGetWbLogRoots = ${function:Get-WbLogRoots}
-function Initialize-Notifications { }
+function Initialize-Notifications { $script:NotifyInitialized = $true }
 function Get-WbLogRoots($State) { @() }
 $startupReminder = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Extent.Text -match 'Update-Reminders; Request-ReminderSchedule' }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1)
 if (-not $startupReminder) { throw 'startup reminder callback not found' }
@@ -468,7 +468,10 @@ try {
     $script:ForceExit = $true
     $script:PathProbeTimer.Start()
     $script:Links.LaunchTimer.Start()
+    Start-WbStaggeredStartupTasks
+    Assert-True ($script:StartupTaskTimer.IsEnabled -and $script:StartupTaskQueue.Count) 'startup queue still pending before closing'
     $script:Window.Close()
+    Assert-True (!$script:StartupTaskTimer.IsEnabled -and !$script:StartupTaskQueue.Count -and !$script:StartupTaskSw.IsRunning) 'Closed cancels pending startup tasks'
     $deadline = [datetime]::UtcNow.AddSeconds(2)
     while ($script:Links.Launcher.IsWorkerAlive -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 5 }
     Assert-True ($script:Closed -and $svc.IsDisposed -and !$script:PathProbeTimer.IsEnabled -and !$script:Links.LaunchTimer.IsEnabled -and !$script:Links.Launcher.IsWorkerAlive) 'Closed stops both timers and disposes both services'

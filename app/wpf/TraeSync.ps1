@@ -190,14 +190,18 @@ function script:Invoke-WbTraeTick {
     if ($script:Usage.View -and $script:Usage.View.App -ne 'claude') { Start-WbUsageQuery }
 }
 
-function script:Initialize-WbTraeBackground {
+function script:Initialize-WbTraeBackground([switch]$DeferStart) {
     $script:TraeTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:TraeTimer.Interval = [timespan]::FromMinutes(30)
     $script:TraeTimer.Add_Tick({ Invoke-WbTraeTick })
-    if (-not $script:IsAutomatedRun) {
-        $script:TraeTimer.Start()
-        Invoke-WbTraeTick
-    }
+    if (-not $DeferStart) { Start-WbTraeBackground }
+}
+
+function script:Start-WbTraeBackground {
+    # 用户在启动队列到期前手动同步时已经启动了同一个计时器。
+    if ($script:Closed -or $script:IsAutomatedRun -or $script:TraeTimer.IsEnabled) { return }
+    $script:TraeTimer.Start()
+    Invoke-WbTraeTick
 }
 
 function script:Stop-WbTraeBackground {

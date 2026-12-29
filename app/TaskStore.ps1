@@ -83,7 +83,12 @@ function ConvertTo-WbHashtable($Obj) {
     }
     if ($Obj -is [pscustomobject]) {
         $h = @{}
-        foreach ($p in $Obj.PSObject.Properties) { $h[$p.Name] = ConvertTo-WbHashtable $p.Value }
+        # JSON 的字符串、数字、布尔和 null 原样保留，只有容器需要递归。
+        foreach ($p in $Obj.PSObject.Properties) {
+            $value = $p.Value
+            if ($value -is [array] -or $value -is [pscustomobject]) { $value = ConvertTo-WbHashtable $value }
+            $h[$p.Name] = $value
+        }
         return $h
     }
     return $Obj
@@ -197,8 +202,10 @@ function Test-WbTaskHasDue($Task) {
     return -not [string]::IsNullOrWhiteSpace([string]$Task['due'])
 }
 function Get-WbTaskDueOrNull($Task) {
-    if (-not (Test-WbTaskHasDue $Task)) { return $null }
-    try { return Get-WbTaskDue $Task } catch { return $null }
+    if ($null -eq $Task -or [string]::IsNullOrWhiteSpace([string]$Task['due'])) { return $null }
+    $due = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse([string]$Task['due'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$due)) { return $due }
+    return $null
 }
 
 function Test-WbProvisionalTask($Task) {
@@ -367,11 +374,11 @@ function Get-WbQuickDue([string]$Preset, [datetime]$Day) {
     return $date.AddHours(18)
 }
 
-function Get-WbBucket($Task, [datetimeoffset]$Now) {
+function Get-WbBucket($Task, [datetimeoffset]$Now, $Due = $null) {
     if ($Task['done']) { return 'Done' }
     # 临时 ETA 与没有截止时间的待办都不参与今日/本周/逾期分桶。
     if ((Test-WbProvisionalTask $Task) -or -not (Test-WbTaskHasDue $Task)) { return 'Provisional' }
-    $due = Get-WbTaskDue $Task
+    if ($null -eq $Due) { $Due = Get-WbTaskDue $Task }
     if ($due -le $Now) { return 'Overdue' }
     if ($due.LocalDateTime.Date -eq $Now.LocalDateTime.Date) { return 'Today' }
     $w = Get-WbWeekRange $Now
@@ -388,14 +395,14 @@ function Sort-WbTaskItemsByDue($Items) {
     return $result
 }
 
-function Get-WbTaskViews($State, [datetimeoffset]$Now) {
+function Get-WbTaskViews($State, [datetimeoffset]$Now, [switch]$OverviewOnly) {
     $w = Get-WbWeekRange $Now
     $todayDate = $Now.LocalDateTime.Date
-    $today = New-Object System.Collections.Generic.List[object]
-    $week = New-Object System.Collections.Generic.List[object]
-    $overdue = New-Object System.Collections.Generic.List[object]
-    $all = New-Object System.Collections.Generic.List[object]
-    $active = New-Object System.Collections.Generic.List[object]
+    $today = [Collections.Generic.List[object]]::new()
+    $week = [Collections.Generic.List[object]]::new()
+    $overdue = [Collections.Generic.List[object]]::new()
+    $all = [Collections.Generic.List[object]]::new()
+    $active = [Collections.Generic.List[object]]::new()
     $countToday = 0
     foreach ($t in @($State['tasks'])) {
         if ($t['done'] -or $t['archived']) { continue }
@@ -415,13 +422,16 @@ function Get-WbTaskViews($State, [datetimeoffset]$Now) {
             [void]$week.Add($item)
         }
     }
+    # 总览只用计数与活动列表，保持同截止时间任务的原有排序输入。
+    $counts = @{ Today = $countToday; Week = $week.Count; Overdue = $overdue.Count }
+    if ($OverviewOnly) { return @{ Active = @(Sort-WbTaskItemsByDue $active); Counts = $counts } }
     return @{
         Today   = @(Sort-WbTaskItemsByDue $today)
         Week    = @(Sort-WbTaskItemsByDue $week)
         Overdue = @(Sort-WbTaskItemsByDue $overdue)
         All     = @($all.ToArray())
         Active  = @(Sort-WbTaskItemsByDue $active)
-        Counts  = @{ Today = $countToday; Week = $week.Count; Overdue = $overdue.Count }
+        Counts  = $counts
     }
 }
 

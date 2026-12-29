@@ -605,7 +605,7 @@ function Apply-Theme([string]$Name) {
     $script:Theme = $Name
     Update-ThemeToggleAppearance
     if ($script:Ui.StatusRight) { $script:Ui.StatusRight.Text = $(if ($Name -eq 'Light') { '冷白主题' } else { '深岩主题' }) }
-    if (Get-Command Update-WbTrayShadowOpacity -ErrorAction SilentlyContinue) { Update-WbTrayShadowOpacity }
+    if ($script:NotifyInitialized) { Update-WbTrayShadowOpacity }
 }
 
 function Set-ThemeAndRefresh([string]$Name) {
@@ -726,6 +726,8 @@ function Show-Page([string]$Name) {
             $pair[1].IsChecked = ($pair[0] -eq $Name)
         }
     } finally { $script:Navigating = $false }
+    # 首次显示前 Update-Overview 会用同一个时间点初始化两个页面的截止边界。
+    if (-not $script:ContentRendered -and $Name -eq 'Overview' -and -not $script:Window.IsVisible) { return }
     $now = [datetimeoffset]::Now
     [void](Test-WbLocalDateRollover $now)
     [void](Test-WbTimeBoundaryCrossed 'Overview' $now)
@@ -795,6 +797,7 @@ function Get-TaskStarVisual($Task) {
     return @{ Stars = $stars; HasPriority = ($p -gt 0); ToolTip = $tip }
 }
 function Get-TaskTagText($Task) {
+    if (-not $Task.tags) { return '' }
     $tags = ConvertTo-WbTagList $Task.tags
     if ($tags.Count -eq 0) { return '' }
     return ($tags -join ' · ')
@@ -817,7 +820,7 @@ function Get-TaskDueVisual($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     if ($ShowArchive) {
         return @{ DueState = $(if ($null -eq $due) { '已归档' } else { '已归档 · ' + $dueStr }); DueBucket = 'Archived' }
     }
-    $b = Get-WbBucket $Task $Now
+    $b = Get-WbBucket $Task $Now $due
     switch ($b) {
         'Done' { return @{ DueState = $(if ($null -eq $due) { '已完成' } else { '已完成 · ' + $dueStr }); DueBucket = 'Done' } }
         'Overdue' { return @{ DueState = ('逾期 · ' + $dueStr); DueBucket = 'Overdue' } }
@@ -1361,7 +1364,7 @@ function Update-Overview([switch]$ClearViewSort) {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Overview = $true; return }
     $now = [datetimeoffset]::Now
     $script:NandOverdueIds = Get-WbNandOverdueIdSignature $now
-    $v = Get-WbTaskViews $script:State $now
+    $v = Get-WbTaskViews $script:State $now -OverviewOnly
     $script:Ui.OverviewTitle.Text = "$(Get-WeekdayCn $now.LocalDateTime)  $($now.LocalDateTime.ToString('M 月 d 日'))"
     $script:Ui.KpiToday.Text = [string]$v.Counts.Today
     $script:Ui.KpiWeek.Text = [string]$v.Counts.Week
@@ -1375,8 +1378,8 @@ function Update-Overview([switch]$ClearViewSort) {
     $doneToday = @($script:State.tasks | Where-Object { $null -ne $_ -and -not $_.archived -and $_.done -and (Test-TaskCompletedToday $_ $todayDate) } |
             Sort-Object @{ Expression = { [string]$_.completedAt }; Descending = $true }, @{ Expression = { Get-DueSortKey $_ } })
     Ensure-WbRuntimeLibraryLoaded
-    $personalRows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
-    $testRows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    $personalRows = [Collections.Generic.List[Workbench.Runtime.TaskRowItem]]::new()
+    $testRows = [Collections.Generic.List[Workbench.Runtime.TaskRowItem]]::new()
     foreach ($t in @($activeSorted)) {
         if ($null -eq $t) { continue }
         $row = New-OverviewRow $t $now
@@ -1396,6 +1399,7 @@ function Update-Overview([switch]$ClearViewSort) {
     Update-StatusBar
     $script:UiDirty.Overview = $false
     Update-WbPageTimeBounds -Page 'Overview' -Now $now
+    if ($null -eq $script:PageTimeBounds.Todo) { $script:PageTimeBounds.Todo = $script:PageTimeBounds.Overview.Clone() }
 }
 
 # ------------------------------ 待办 ------------------------------
@@ -4863,6 +4867,14 @@ function Update-Reminders {
     if ($prefix) { $text = $prefix + ' ' + $text }
     $script:Ui.StripText.Text = $text
     $script:Ui.StripPanel.Visibility = 'Visible'
+    # 启动后立即保存也会提前唤醒提醒计时器。通知不可用时保留待提醒键，稍后再试。
+    if (-not $script:IsAutomatedRun -and -not $script:NotifyInitialized) {
+        Initialize-Notifications
+        if (-not $script:NotifyInitialized) {
+            $script:ReminderRetryAt = [datetimeoffset]::Now.AddSeconds(30)
+            return
+        }
+    }
     $oldKeys = @{}; foreach ($key in @($script:State.shown.Keys)) { $oldKeys[[string]$key] = $true }
     Register-WbShown $script:State $due $now
     try { Save-CurrentState }
@@ -5024,15 +5036,20 @@ function Start-WbPageWarmup {
 
 # 首帧后把提醒、托盘通知与后台同步拆开错峰执行；每个回调只做一件事，且用 ApplicationIdle 让出输入优先级。
 function Start-WbStaggeredStartupTasks {
+    if ($script:Closed -or $script:StartupTaskTimer) { return }
     $script:StartupTaskQueue = [Collections.Generic.Queue[object]]::new()
     foreach ($item in @(
-        @{ DueMs = 2500; Name = 'Reminder'; Run = [Action] { try { Update-Reminders; Request-ReminderSchedule } catch { Write-AppLog ('初始化提醒失败：' + $_.Exception.Message) } } },
-        @{ DueMs = 4000; Name = 'TrayNotify'; Run = [Action] { Initialize-Notifications } },
+        @{ DueMs = 2500; Name = 'TrayNotify'; Run = [Action] { Initialize-Notifications } },
+        @{ DueMs = 4000; Name = 'Reminder'; Run = [Action] { try { Update-Reminders; Request-ReminderSchedule } catch { Write-AppLog ('初始化提醒失败：' + $_.Exception.Message) } } },
         @{ DueMs = 5500; Name = 'SyncScan'; Run = [Action] { if (@(Get-WbLogRoots $script:State).Count -gt 0) { try { Start-SyncScan $false } catch { } } } }
     )) { [void]$script:StartupTaskQueue.Enqueue($item) }
+    if ($script:TraeTimer -and -not $script:IsAutomatedRun) {
+        $script:StartupTaskQueue.Enqueue(@{ DueMs = 7000; Name = 'TraeAuto'; Run = [Action] { Start-WbTraeBackground } })
+    }
+    # 后台职责不随窗口隐藏暂停。直接等待下一项到期，避免每 100 ms 空轮询。
     $script:StartupTaskSw = [Diagnostics.Stopwatch]::StartNew()
     $timer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::ApplicationIdle)
-    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $timer.Interval = [TimeSpan]::FromMilliseconds($script:StartupTaskQueue.Peek().DueMs)
     $timer.Add_Tick({
         param($sender, $e)
         $sender.Stop()
@@ -5041,10 +5058,20 @@ function Start-WbStaggeredStartupTasks {
             $job = $script:StartupTaskQueue.Dequeue()
             try { $job.Run.Invoke() } catch { Write-AppLog ('启动后任务失败 (' + $job.Name + ')：' + $_.Exception.Message) }
         }
-        if ($script:StartupTaskQueue.Count -gt 0 -and -not $script:Closed -and (Test-WbUiVisible)) { $sender.Start() }
+        if ($script:StartupTaskQueue.Count -gt 0 -and -not $script:Closed) {
+            $delay = $script:StartupTaskQueue.Peek().DueMs - $script:StartupTaskSw.Elapsed.TotalMilliseconds
+            $sender.Interval = [TimeSpan]::FromMilliseconds([math]::Max(100.0, $delay))
+            $sender.Start()
+        } else { $script:StartupTaskSw.Stop() }
     })
     $script:StartupTaskTimer = $timer
-    if (Test-WbUiVisible) { $timer.Start() }
+    $timer.Start()
+}
+
+function Stop-WbStaggeredStartupTasks {
+    if ($script:StartupTaskTimer) { $script:StartupTaskTimer.Stop() }
+    if ($script:StartupTaskQueue) { $script:StartupTaskQueue.Clear() }
+    if ($script:StartupTaskSw) { $script:StartupTaskSw.Stop() }
 }
 
 function Invoke-WbPageWarmupStep([string]$Step, [string]$Page, [double]$Height = 0) {
@@ -5729,6 +5756,7 @@ try {
     $script:Window.Add_Closed({
             if ($script:Closed) { return }
             $script:Closed = $true
+            Stop-WbStaggeredStartupTasks
             if ($script:PageWarmupTimer) { $script:PageWarmupTimer.Stop(); $script:PageWarmupQueue.Clear(); $script:TodoDraft = $null }
             if ($script:PageWarmupStartTimer) { $script:PageWarmupStartTimer.Stop() }
             Stop-WbLaunchAndProbeServices
@@ -5793,7 +5821,7 @@ try {
         })
 
     . (Join-Path $script:WpfDir 'TraeSync.ps1')
-    Initialize-WbTraeBackground
+    Initialize-WbTraeBackground -DeferStart
     $script:SyncTimer.Start()
     $script:WpfApplication = Ensure-WbWpfApplication
     [void][System.Windows.Application]::Current.Run($script:Window)
