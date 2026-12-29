@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -107,11 +108,47 @@ namespace Workbench.Tests.Desktop
         private static LinkRowView LayoutRowById(LinksViewModel vm, string id) =>
             LayoutRows(vm).First(r => string.Equals(r.Id, id, StringComparison.Ordinal));
 
-        private static void InvokeOnClosing(MainWindow window, CancelEventArgs args)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenThread(uint desiredAccess, bool inheritHandle, uint threadId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetThreadDescription(IntPtr hThread, out IntPtr ppszThreadDescription);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private static int CountLauncherThreads()
         {
-            MethodInfo method = typeof(MainWindow).GetMethod("OnClosing", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            method.Invoke(window, new object[] { args });
+            using var process = Process.GetCurrentProcess();
+            int count = 0;
+            foreach (ProcessThread t in process.Threads)
+            {
+                IntPtr hThread = OpenThread(0x0040, false, (uint)t.Id);
+                if (hThread == IntPtr.Zero) continue;
+                try
+                {
+                    IntPtr descPtr;
+                    int hr = GetThreadDescription(hThread, out descPtr);
+                    string? name = descPtr != IntPtr.Zero ? Marshal.PtrToStringUni(descPtr) : null;
+                    if (descPtr != IntPtr.Zero) LocalFree(descPtr);
+                    if (hr >= 0 && !string.IsNullOrEmpty(name) &&
+                        name.IndexOf("Launcher", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        count++;
+                    }
+                }
+                finally
+                {
+                    CloseHandle(hThread);
+                }
+            }
+            return count;
         }
+
+        private static int CountProcessThreads() => Process.GetCurrentProcess().Threads.Count;
 
         [Fact]
         public void Shell_AllNinePages_ReachableByNavAndCtrlDigits_LazyKeepAliveAndTitles()
@@ -1353,9 +1390,6 @@ namespace Workbench.Tests.Desktop
             {
                 ResetToLight();
                 var deps = new TestDeps();
-                deps.Store.RecoveryRequired = true;
-                deps.Store.LastLoadError = "主文件 CRC 校验失败";
-                deps.Store.LastLoadErrorKind = LinkLoadErrorKind.CorruptJson;
                 LinksView? view = null;
                 try
                 {
@@ -1363,6 +1397,13 @@ namespace Workbench.Tests.Desktop
                     string? copied = null;
                     vm.ClipboardWriter = s => copied = s;
                     view = new LinksView(vm);
+
+                    deps.Store.RecoveryRequired = true;
+                    deps.Store.LastLoadError = "主文件 CRC 校验失败";
+                    deps.Store.LastLoadErrorKind = LinkLoadErrorKind.CorruptJson;
+                    int loadsBeforeProtectedReload = deps.Store.LoadCalls;
+                    vm.ReloadFromStore();
+                    Assert.Equal(loadsBeforeProtectedReload, deps.Store.LoadCalls);
 
                     Assert.True(vm.RecoveryRequired);
                     Assert.False(vm.CanMutate);
@@ -1728,20 +1769,27 @@ namespace Workbench.Tests.Desktop
                 try
                 {
                     wCancel = new MainWindow(new TestDeps().Services()) { NoTray = true, ConfirmCloseOnExit = true };
+                    wCancel.Show();
+                    Assert.True(wCancel.IsVisible);
+                    int cancelClosedCount = 0;
+                    wCancel.Closed += (_, _) => cancelClosedCount++;
                     int chooserCalls = 0;
                     wCancel.CloseConfirmChooser = dlg =>
                     {
                         chooserCalls++;
                         Assert.True(dlg.TrayAvailable == !wCancel.NoTray);
+                        dlg.RememberChoice = true;
+                        dlg.DontAsk = true;
                         dlg.ChooseCancel();
                         return dlg.Choice;
                     };
-                    var cancelArgs = new CancelEventArgs();
-                    InvokeOnClosing(wCancel, cancelArgs);
-                    Assert.True(cancelArgs.Cancel);
+                    wCancel.Close();
+                    StaRunner.Pump(20);
                     Assert.Equal(1, chooserCalls);
+                    Assert.True(wCancel.IsVisible);
+                    Assert.Equal(0, cancelClosedCount);
                     Assert.True(wCancel.ConfirmCloseOnExit);
-                    Assert.False(wCancel.IsVisible);
+                    Assert.True(wCancel.CloseToTrayPreference);
 
                     wCancel.NoTray = false;
                     wCancel.CloseConfirmChooser = dlg =>
@@ -1752,35 +1800,45 @@ namespace Workbench.Tests.Desktop
                         dlg.ChooseMinimizeToTray();
                         return dlg.Choice;
                     };
-                    var trayArgs = new CancelEventArgs();
-                    InvokeOnClosing(wCancel, trayArgs);
-                    Assert.True(trayArgs.Cancel);
+                    wCancel.Close();
+                    StaRunner.Pump(20);
+                    Assert.False(wCancel.IsVisible);
+                    Assert.Equal(0, cancelClosedCount);
                     Assert.False(wCancel.ConfirmCloseOnExit);
                     Assert.True(wCancel.CloseToTrayPreference);
                     Assert.Equal(2, chooserCalls);
 
-                    var secondArgs = new CancelEventArgs();
-                    InvokeOnClosing(wCancel, secondArgs);
-                    Assert.True(secondArgs.Cancel);
+                    wCancel.Close();
+                    StaRunner.Pump(20);
+                    Assert.False(wCancel.IsVisible);
+                    Assert.Equal(0, cancelClosedCount);
                     Assert.Equal(2, chooserCalls);
+                    SafeForceClose(wCancel);
+                    Assert.True(wCancel.IsVisible == false);
+                    Assert.Equal(1, cancelClosedCount);
+                    SafeForceClose(wCancel);
+                    Assert.Equal(1, cancelClosedCount);
 
                     wTray = new MainWindow(new TestDeps().Services()) { NoTray = false, ConfirmCloseOnExit = true };
+                    wTray.Show();
+                    bool trayClosedFired = false;
+                    wTray.Closed += (_, _) => trayClosedFired = true;
                     wTray.CloseConfirmChooser = dlg =>
                     {
                         dlg.RememberChoice = false;
                         dlg.ChooseMinimizeToTray();
                         return dlg.Choice;
                     };
-                    var wTrayArgs = new CancelEventArgs();
-                    InvokeOnClosing(wTray, wTrayArgs);
-                    Assert.True(wTrayArgs.Cancel);
+                    wTray.Close();
+                    StaRunner.Pump(20);
                     Assert.True(wTray.ConfirmCloseOnExit);
-                    Assert.True(wTray.IsVisible == false);
+                    Assert.False(wTray.IsVisible);
+                    Assert.False(trayClosedFired);
 
                     wExit = new MainWindow(new TestDeps().Services()) { NoTray = true, ConfirmCloseOnExit = true };
                     wExit.Show();
-                    bool closedFired = false;
-                    wExit.Closed += (_, _) => closedFired = true;
+                    int exitClosedCount = 0;
+                    wExit.Closed += (_, _) => exitClosedCount++;
                     bool chooserSawNoTrayDisabled = false;
                     wExit.CloseConfirmChooser = dlg =>
                     {
@@ -1789,15 +1847,39 @@ namespace Workbench.Tests.Desktop
                         dlg.ChooseMinimizeToTray();
                         return dlg.Choice;
                     };
-                    var exitArgs = new CancelEventArgs();
-                    InvokeOnClosing(wExit, exitArgs);
+                    wExit.Close();
+                    StaRunner.Pump(20);
                     Assert.True(chooserSawNoTrayDisabled);
                     Assert.False(wExit.IsVisible);
-                    Assert.True(closedFired);
+                    Assert.Equal(1, exitClosedCount);
                     Assert.False(wExit.ConfirmCloseOnExit);
                     Assert.False(wExit.CloseToTrayPreference);
                     SafeForceClose(wExit);
-                    wExit = null;
+                    Assert.Equal(1, exitClosedCount);
+
+                    var wExitDirect = new MainWindow(new TestDeps().Services()) { NoTray = false, ConfirmCloseOnExit = true };
+                    try
+                    {
+                        wExitDirect.Show();
+                        int directClosedCount = 0;
+                        wExitDirect.Closed += (_, _) => directClosedCount++;
+                        wExitDirect.CloseConfirmChooser = dlg =>
+                        {
+                            dlg.RememberChoice = false;
+                            dlg.ChooseExit();
+                            return dlg.Choice;
+                        };
+                        wExitDirect.Close();
+                        StaRunner.Pump(20);
+                        Assert.False(wExitDirect.IsVisible);
+                        Assert.Equal(1, directClosedCount);
+                        Assert.True(wExitDirect.ConfirmCloseOnExit);
+                        Assert.True(wExitDirect.CloseToTrayPreference);
+                    }
+                    finally
+                    {
+                        SafeForceClose(wExitDirect);
+                    }
 
                     wNoTray = new MainWindow(new TestDeps().Services()) { NoTray = true };
                     wNoTray.Show();
@@ -1888,6 +1970,542 @@ namespace Workbench.Tests.Desktop
                 {
                     SafeForceClose(mainWindow);
                 }
+            });
+        }
+
+        [Fact]
+        public void MainWindow_OverviewF5_BeforeTodoLoaded_KeepsInitialTodoBadgeUnchanged()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                MainWindow? win = null;
+                try
+                {
+                    win = new MainWindow(deps.Services()) { NoTray = true };
+                    int initialTodoCount = TaskGridPageView.CreateSampleDesired(WorkbenchPageId.Todo).Count(r => !r.IsDone);
+                    var overview = Assert.IsType<TaskGridPageView>(win.ActivePageView);
+                    Assert.Equal(18, initialTodoCount);
+                    Assert.NotEqual(overview.UnfinishedCount, initialTodoCount);
+                    Assert.Equal(WorkbenchPageId.Overview, win.CurrentPageId);
+                    Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
+                    Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
+                    Assert.Equal(Visibility.Visible, win.NavTodoBadgeControl.Visibility);
+
+                    for (int i = 0; i < 3; i++)
+                    {
+                        Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                        StaRunner.PumpLayout();
+                        Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
+                        Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
+                    }
+
+                    win.NavigateTo(WorkbenchPageId.Nand);
+                    Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                    Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
+
+                    win.NavigateTo(WorkbenchPageId.Todo);
+                    var todo = Assert.IsType<TaskGridPageView>(win.ActivePageView);
+                    Assert.True(win.PageCache.ContainsKey(WorkbenchPageId.Todo));
+                    Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                    Assert.Equal(initialTodoCount.ToString(), win.NavTodoBadgeTextControl.Text);
+
+                    todo.PrimaryDesired[0].IsDone = true;
+                    todo.PrimaryDesired[0].Done = true;
+                    Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                    Assert.Equal((initialTodoCount - 1).ToString(), win.NavTodoBadgeTextControl.Text);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                }
+            });
+        }
+
+        [Fact]
+        public void Links_WriteConflict_SyncsProtectionState_SkipsLoadInvalidatesContextMenuAndBlocksWrites()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                LinksView? view = null;
+                Window? host = null;
+                try
+                {
+                    var vm = NewLinksViewModel(deps);
+                    view = new LinksView(vm);
+                    host = new Window { Width = 1200, Height = 800, WindowStyle = WindowStyle.None, Content = view };
+                    host.Show();
+                    StaRunner.Pump(30);
+                    StaRunner.PumpLayout();
+
+                    var changed = new List<string>();
+                    vm.PropertyChanged += (_, e) => { if (e.PropertyName != null) changed.Add(e.PropertyName); };
+                    int menuInvalidations = 0;
+                    vm.ContextMenuInvalidated += () => menuInvalidations++;
+
+                    void RecoverStore()
+                    {
+                        deps.Store.BeforeWriteHook = null;
+                        deps.Store.AfterWriteHook = null;
+                        deps.Store.RecoveryRequired = false;
+                        deps.Store.RecoveredFromBackup = false;
+                        deps.Store.LastLoadError = string.Empty;
+                        vm.ReloadFromStore();
+                        Assert.True(vm.CanMutate);
+                    }
+
+                    LinkRowView row = LayoutRowById(vm, "l-dev-1");
+                    view.OpenContextMenuForRow(row);
+                    StaRunner.Pump(20);
+                    Assert.True(view.SharedMenu.IsOpen);
+                    Assert.NotNull(vm.ContextMenuRow);
+
+                    deps.Store.BeforeWriteHook = op =>
+                    {
+                        if (op == "Upsert")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.RecoveredFromBackup = false;
+                            deps.Store.LastLoadError = "外部并发写入冲突：links.json 已被外部改写";
+                            deps.Store.LastLoadErrorKind = LinkLoadErrorKind.FutureVersion;
+                            throw new InvalidOperationException("保存时检测到外部修改");
+                        }
+                    };
+
+                    int loadsBefore = deps.Store.LoadCalls;
+                    int invalidatedBefore = menuInvalidations;
+                    changed.Clear();
+
+                    bool saved = vm.SaveLink(new LinkItem { Id = "l-dev-1", Name = "冲突编辑", Url = "https://ci.example.com/pipelines", Group = "研发工具" });
+                    Assert.False(saved);
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Contains("外部并发写入冲突", vm.RecoveryNoticeText);
+                    Assert.False(string.IsNullOrWhiteSpace(vm.LastDialogError));
+                    Assert.Contains("保存失败", vm.NoticeText);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+                    Assert.True(menuInvalidations > invalidatedBefore);
+                    Assert.Null(vm.ContextMenuRow);
+                    Assert.False(view.SharedMenu.IsOpen);
+                    Assert.Contains(nameof(vm.RecoveryRequired), changed);
+                    Assert.Contains("RecoveredFromBackup", changed);
+                    Assert.Contains(nameof(vm.RecoveryNoticeText), changed);
+                    Assert.Contains(nameof(vm.CanMutate), changed);
+                    Assert.Equal("CI 构建看板", vm.FindById("l-dev-1")!.Name);
+
+                    deps.Store.BeforeWriteHook = null;
+                    int upserts = deps.Store.UpsertCalls;
+                    int deletes = deps.Store.DeleteCalls;
+                    int moves = deps.Store.MoveCalls;
+                    int renames = deps.Store.RenameCalls;
+                    int loads = deps.Store.LoadCalls;
+                    int confirmCalls = deps.Dialogs.DeleteConfirmCalls;
+
+                    Assert.False(vm.SaveLink(new LinkItem { Name = "后续", Url = "https://later.example.com" }));
+                    Assert.False(vm.DeleteLink("l-dev-2"));
+                    Assert.False(vm.MoveLink("l-dev-2", -1));
+                    Assert.Null(vm.RenameGroup("研发工具", "被阻止的新组名"));
+                    vm.AddLink();
+                    vm.EditLink("l-dev-1");
+
+                    Assert.Equal(upserts, deps.Store.UpsertCalls);
+                    Assert.Equal(deletes, deps.Store.DeleteCalls);
+                    Assert.Equal(moves, deps.Store.MoveCalls);
+                    Assert.Equal(renames, deps.Store.RenameCalls);
+                    Assert.Equal(loads, deps.Store.LoadCalls);
+                    Assert.Equal(confirmCalls, deps.Dialogs.DeleteConfirmCalls);
+
+                    RecoverStore();
+                    deps.Store.BeforeWriteHook = op =>
+                    {
+                        if (op == "Delete")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.LastLoadError = "删除时外部版本冲突";
+                            throw new InvalidOperationException("delete conflict");
+                        }
+                    };
+                    loadsBefore = deps.Store.LoadCalls;
+                    Assert.False(vm.DeleteLink("l-dev-2"));
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+
+                    RecoverStore();
+                    deps.Store.BeforeWriteHook = op =>
+                    {
+                        if (op == "MoveInGroup")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.LastLoadError = "排序时外部版本冲突";
+                            throw new InvalidOperationException("move conflict");
+                        }
+                    };
+                    loadsBefore = deps.Store.LoadCalls;
+                    Assert.False(vm.MoveLink("l-dev-2", -1));
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+
+                    RecoverStore();
+                    deps.Store.BeforeWriteHook = op =>
+                    {
+                        if (op == "RenameGroup")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.LastLoadError = "重命名时外部版本冲突";
+                            throw new InvalidOperationException("rename conflict");
+                        }
+                    };
+                    loadsBefore = deps.Store.LoadCalls;
+                    Assert.Null(vm.RenameGroup("研发工具", "冲突组名"));
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+
+                    RecoverStore();
+                    int itemsCountBefore = vm.Items.Count;
+                    deps.Store.AfterWriteHook = op =>
+                    {
+                        if (op == "Upsert")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.LastLoadError = "收尾复核备份不可读，进入只读保护";
+                        }
+                    };
+                    loadsBefore = deps.Store.LoadCalls;
+                    Assert.True(vm.SaveLink(new LinkItem { Name = "静默保护项", Url = "https://silent.example.com", Group = "研发工具" }));
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+                    Assert.Equal(itemsCountBefore, vm.Items.Count);
+                    Assert.Contains(deps.Store.Snapshot(), i => i.Name == "静默保护项");
+                    Assert.Contains("收尾复核备份不可读", vm.RecoveryNoticeText);
+
+                    RecoverStore();
+                    deps.Store.AfterWriteHook = op =>
+                    {
+                        if (op == "Delete")
+                        {
+                            deps.Store.RecoveryRequired = true;
+                            deps.Store.LastLoadError = "删除后复核进入只读保护";
+                        }
+                    };
+                    loadsBefore = deps.Store.LoadCalls;
+                    Assert.True(vm.DeleteLink("l-default-3"));
+                    Assert.True(vm.RecoveryRequired);
+                    Assert.False(vm.CanMutate);
+                    Assert.Equal(loadsBefore, deps.Store.LoadCalls);
+                    Assert.DoesNotContain(deps.Store.Snapshot(), i => i.Id == "l-default-3");
+
+                    deps.Store.AfterWriteHook = null;
+                    deps.Store.RecoveredFromBackup = true;
+                    deps.Store.RecoveryRequired = false;
+                    deps.Store.LastLoadError = "主文件损坏已从备份恢复";
+                    changed.Clear();
+                    vm.ReloadFromStore();
+                    Assert.False(vm.RecoveryRequired);
+                    Assert.True(vm.CanMutate);
+                    Assert.Contains("RecoveredFromBackup", changed);
+                    Assert.Contains("RecoveryRequired", changed);
+                    Assert.Contains("RecoveryNoticeText", changed);
+                    Assert.Contains("CanMutate", changed);
+                    Assert.Contains("主文件损坏已从备份恢复", vm.RecoveryNoticeText);
+                }
+                finally
+                {
+                    SafeCloseWindow(host);
+                    view?.Dispose();
+                }
+            });
+        }
+
+        [Fact]
+        public void Links_ReadOnlyMode_DisablesRenderedRowEditAndGroupRenameButtons()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                LinksView? view = null;
+                Window? host = null;
+                try
+                {
+                    var vm = NewLinksViewModel(deps);
+                    view = new LinksView(vm);
+                    host = new Window { Width = 1200, Height = 800, WindowStyle = WindowStyle.None, Content = view };
+                    host.Show();
+                    StaRunner.Pump(50);
+                    view.ColumnsHost.UpdateLayout();
+                    StaRunner.PumpLayout();
+
+                    Assert.True(vm.CanMutate);
+                    Border devRowBorder = FindVisualChildren<Border>(view.ColumnsHost)
+                        .First(b => b.Name == "LinkRowCard" && ((LinkRowView)b.DataContext).Id == "l-dev-1");
+                    Button editButton = FindVisualChildren<Button>(devRowBorder).Single(b => Equals(b.Tag, "Edit"));
+                    Assert.True(editButton.IsEnabled);
+
+                    List<Button> renameButtons = FindVisualChildren<Button>(view.ColumnsHost).Where(b => Equals(b.Tag, "RenameGroup")).ToList();
+                    Button devRename = renameButtons.Single(b => ((LinkGroupCardView)b.DataContext).GroupName == "研发工具");
+                    Button defaultRename = renameButtons.Single(b => ((LinkGroupCardView)b.DataContext).GroupName == LinkItem.DefaultGroup);
+                    Assert.True(devRename.IsEnabled);
+                    Assert.Equal(Visibility.Visible, devRename.Visibility);
+                    Assert.Equal(Visibility.Collapsed, defaultRename.Visibility);
+
+                    deps.Store.RecoveryRequired = true;
+                    deps.Store.LastLoadError = "写入冲突触发只读保护";
+                    deps.Store.RecoveredFromBackup = false;
+                    vm.RefreshRecoveryState();
+                    StaRunner.PumpLayout();
+                    view.ColumnsHost.UpdateLayout();
+
+                    Assert.False(vm.CanMutate);
+                    Assert.False(editButton.IsEnabled);
+                    Assert.False(devRename.IsEnabled);
+                    Assert.False(defaultRename.IsEnabled);
+                    Assert.Equal(Visibility.Visible, devRename.Visibility);
+                    Assert.Equal(Visibility.Collapsed, defaultRename.Visibility);
+
+                    LinkRowView dev2 = LayoutRowById(vm, "l-dev-2");
+                    view.OpenContextMenuForRow(dev2);
+                    StaRunner.Pump(20);
+                    Assert.True(view.SharedMenu.IsOpen);
+                    Assert.True(((MenuItem)view.SharedMenu.Items[0]).IsEnabled);
+                    Assert.True(((MenuItem)view.SharedMenu.Items[1]).IsEnabled);
+                    for (int i = 2; i <= 5; i++)
+                    {
+                        Assert.False(((MenuItem)view.SharedMenu.Items[i]).IsEnabled);
+                    }
+                    vm.InvalidateContextMenu();
+
+                    deps.Store.RecoveryRequired = false;
+                    deps.Store.LastLoadError = string.Empty;
+                    vm.RefreshRecoveryState();
+                    StaRunner.PumpLayout();
+                    Assert.True(vm.CanMutate);
+                    Assert.True(editButton.IsEnabled);
+                    Assert.True(devRename.IsEnabled);
+                }
+                finally
+                {
+                    SafeCloseWindow(host);
+                    view?.Dispose();
+                }
+            });
+        }
+
+        [Fact]
+        public void Links_ContextMenuDelete_FlushesPendingSearchBeforeGenerationAndVisibilityCheck()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                LinksView? view = null;
+                try
+                {
+                    var vm = NewLinksViewModel(deps);
+                    view = new LinksView(vm);
+                    vm.ConfirmDeleteOverride = _ => true;
+
+                    LinkRowView target = LayoutRowById(vm, "l-default-2");
+                    Assert.True(vm.TryPrepareContextMenu(target));
+                    long oldGen = vm.LayoutGeneration;
+                    Assert.Equal(oldGen, vm.ContextMenuOpenGeneration);
+
+                    vm.OnSearchTextChanged("CI");
+                    Assert.True(vm.SearchDebouncePending);
+                    Assert.Contains("l-default-2", vm.VisibleRowIds);
+
+                    int deletesBefore = deps.Store.DeleteCalls;
+                    Assert.False(vm.ExecuteContextMenuAction("Delete", "l-default-2", oldGen));
+                    Assert.False(vm.SearchDebouncePending);
+                    Assert.DoesNotContain("l-default-2", vm.VisibleRowIds);
+                    Assert.True(vm.LayoutGeneration > oldGen);
+                    Assert.Equal(deletesBefore, deps.Store.DeleteCalls);
+                    Assert.NotNull(vm.FindById("l-default-2"));
+                    Assert.NotNull(deps.Store.Snapshot().FirstOrDefault(i => i.Id == "l-default-2"));
+                    Assert.Equal(0, deps.Dialogs.DeleteConfirmCalls);
+
+                    vm.SetSearchImmediate(string.Empty);
+                    LinkRowView target2 = LayoutRowById(vm, "l-default-2");
+                    Assert.True(vm.TryPrepareContextMenu(target2));
+                    vm.OnSearchTextChanged("制品库");
+                    Assert.True(vm.SearchDebouncePending);
+                    Assert.False(vm.ExecuteContextMenuAction("Delete"));
+                    Assert.Equal(deletesBefore, deps.Store.DeleteCalls);
+                    Assert.NotNull(deps.Store.Snapshot().FirstOrDefault(i => i.Id == "l-default-2"));
+
+                    vm.SetSearchImmediate(string.Empty);
+                    long genOpen = vm.LayoutGeneration;
+                    vm.OnSearchTextChanged("CI");
+                    Assert.False(vm.ExecuteContextMenuAction("Open", "l-default-2", genOpen));
+                    Assert.False(vm.ExecuteContextMenuAction("Copy", "l-default-2", genOpen));
+                    Assert.Equal(0, deps.Launcher.EnqueueCalls);
+                    Assert.Equal(0, deps.Store.DeleteCalls);
+
+                    vm.SetSearchImmediate(string.Empty);
+                    LinkRowView visibleTarget = LayoutRowById(vm, "l-default-2");
+                    Assert.True(vm.TryPrepareContextMenu(visibleTarget));
+                    Assert.True(vm.ExecuteContextMenuAction("Delete", visibleTarget.Id, vm.LayoutGeneration));
+                    Assert.Equal(1, deps.Store.DeleteCalls);
+                    Assert.Null(deps.Store.Snapshot().FirstOrDefault(i => i.Id == "l-default-2"));
+                }
+                finally
+                {
+                    view?.Dispose();
+                }
+            });
+        }
+
+        [Fact]
+        public void Links_DrainLaunchResults_RejectedQueueFull_SurfacesWarningWithoutOverwritingNewerFailure()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                LinksViewModel? vm = null;
+                try
+                {
+                    vm = NewLinksViewModel(deps);
+                    vm.OpenLink("l-default-1");
+                    long seq1 = deps.Launcher.LastRequestSeq;
+                    Assert.Equal(seq1, vm.LastLaunchSeq);
+
+                    deps.Launcher.PushResult(new LinkLaunchResult
+                    {
+                        RequestSeq = seq1,
+                        Kind = LinkLaunchKind.Url,
+                        Status = LinkLaunchStatus.RejectedQueueFull,
+                        Message = string.Empty
+                    });
+                    vm.DrainLaunchResults();
+                    Assert.True(vm.LaunchFailureNoticeActive);
+                    Assert.True(vm.NoticeVisible);
+                    Assert.Equal(NoticeTone.Warning, vm.NoticeTone);
+                    Assert.Contains("队列", vm.NoticeText);
+                    Assert.Equal(seq1, vm.LastFailureSeq);
+
+                    vm.OpenLink("l-default-2");
+                    long seq2 = deps.Launcher.LastRequestSeq;
+                    Assert.True(seq2 > seq1);
+                    Assert.False(vm.LaunchFailureNoticeActive);
+
+                    deps.Launcher.PushResult(new LinkLaunchResult
+                    {
+                        RequestSeq = seq2,
+                        Kind = LinkLaunchKind.Url,
+                        Status = LinkLaunchStatus.Failed,
+                        Message = "较新的浏览器启动失败"
+                    });
+                    vm.DrainLaunchResults();
+                    Assert.True(vm.LaunchFailureNoticeActive);
+                    Assert.Equal(NoticeTone.Error, vm.NoticeTone);
+                    Assert.Contains("较新的浏览器启动失败", vm.NoticeText);
+                    Assert.Equal(seq2, vm.LastFailureSeq);
+
+                    deps.Launcher.PushResult(new LinkLaunchResult
+                    {
+                        RequestSeq = seq1,
+                        Kind = LinkLaunchKind.Url,
+                        Status = LinkLaunchStatus.RejectedQueueFull,
+                        Message = "旧的队列满提示不应覆盖新失败"
+                    });
+                    deps.Launcher.PushResult(new LinkLaunchResult
+                    {
+                        RequestSeq = seq2,
+                        Kind = LinkLaunchKind.Url,
+                        Status = LinkLaunchStatus.RejectedQueueFull,
+                        Message = "同序号队列满提示不应覆盖新失败"
+                    });
+                    vm.DrainLaunchResults();
+                    StaRunner.Pump(80);
+                    Assert.True(vm.LaunchFailureNoticeActive);
+                    Assert.Equal(NoticeTone.Error, vm.NoticeTone);
+                    Assert.Contains("较新的浏览器启动失败", vm.NoticeText);
+                    Assert.Equal(seq2, vm.LastFailureSeq);
+
+                    vm.DismissNotice();
+                    deps.Launcher.EnqueueAccepted = false;
+                    deps.Launcher.EnqueueRejectReason = "同步队列已满，请稍候";
+                    vm.OpenLink("l-default-3");
+                    long seq3 = deps.Launcher.LastRequestSeq;
+                    Assert.True(vm.LaunchFailureNoticeActive);
+                    Assert.Equal(NoticeTone.Warning, vm.NoticeTone);
+                    Assert.Contains("同步队列已满，请稍候", vm.NoticeText);
+
+                    deps.Launcher.PushResult(new LinkLaunchResult
+                    {
+                        RequestSeq = seq3,
+                        Kind = LinkLaunchKind.Url,
+                        Status = LinkLaunchStatus.RejectedQueueFull,
+                        Message = "排重时不应替换的异步重复队列满提示"
+                    });
+                    vm.DrainLaunchResults();
+                    Assert.Contains("同步队列已满，请稍候", vm.NoticeText);
+                    Assert.DoesNotContain("异步重复队列满提示", vm.NoticeText);
+                }
+                finally
+                {
+                    vm?.Dispose();
+                }
+            });
+        }
+
+        [Fact]
+        public void Dialogs_DialogLinkWindow_ParameterlessConstructor_DoesNotLeakLauncherThreads()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var warm = new DialogLinkWindow();
+                try
+                {
+                    warm.Show();
+                    StaRunner.PumpLayout();
+                    Assert.True(warm.IsVisible);
+                }
+                finally
+                {
+                    SafeCloseWindow(warm);
+                }
+                StaRunner.Pump(100);
+
+                int launcherThreadsBefore = CountLauncherThreads();
+                int totalThreadsBefore = CountProcessThreads();
+
+                for (int i = 0; i < 5; i++)
+                {
+                    var dlg = new DialogLinkWindow();
+                    try
+                    {
+                        Assert.Equal("新增网址", dlg.Title);
+                        dlg.NameText = "回归链接" + i;
+                        dlg.UrlText = "https://example.com/thread-test/" + i;
+                        Assert.True(dlg.ValidateInputs());
+                        Assert.True(dlg.IsUrlValid);
+                        dlg.Show();
+                        StaRunner.PumpLayout();
+                        Assert.True(dlg.IsVisible);
+                    }
+                    finally
+                    {
+                        SafeCloseWindow(dlg);
+                    }
+                    Assert.False(dlg.IsVisible);
+                    StaRunner.Pump(20);
+                }
+
+                StaRunner.Pump(200);
+                int launcherThreadsAfter = CountLauncherThreads();
+                int totalThreadsAfter = CountProcessThreads();
+                Assert.Equal(launcherThreadsBefore, launcherThreadsAfter);
+                Assert.True(totalThreadsAfter - totalThreadsBefore < 5,
+                    $"Process thread count grew from {totalThreadsBefore} to {totalThreadsAfter} (delta {totalThreadsAfter - totalThreadsBefore}).");
             });
         }
     }

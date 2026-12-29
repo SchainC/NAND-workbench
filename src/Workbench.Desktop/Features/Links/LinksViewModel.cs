@@ -58,6 +58,7 @@ namespace Workbench.Desktop.Features.Links
         private bool _showColumnsHost;
 
         private bool _recoveryRequired;
+        private bool _recoveredFromBackup;
         private string _recoveryNoticeText = string.Empty;
 
         private bool _launchFailureNoticeActive;
@@ -253,6 +254,12 @@ namespace Workbench.Desktop.Features.Links
                     RaisePropertyChanged(nameof(CanMutate));
                 }
             }
+        }
+
+        public bool RecoveredFromBackup
+        {
+            get => _recoveredFromBackup;
+            private set => SetField(ref _recoveredFromBackup, value, nameof(RecoveredFromBackup));
         }
 
         public bool CanMutate => !RecoveryRequired && !_disposed;
@@ -513,43 +520,72 @@ namespace Workbench.Desktop.Features.Links
             ColumnsItemsSource = layout.Columns;
         }
 
-        public void RefreshRecoveryState()
+        public void RefreshRecoveryState() => SyncStoreProtectionState();
+
+        public void SyncStoreProtectionState()
         {
-            RecoveryRequired = _store.RecoveryRequired;
+            bool recoveryRequired = _store.RecoveryRequired;
+            bool recoveredFromBackup = _store.RecoveredFromBackup;
             string detail = _store.LastLoadError ?? string.Empty;
-            if (RecoveryRequired)
+            string recoveryNotice;
+            if (recoveryRequired)
             {
-                RecoveryNoticeText = string.IsNullOrWhiteSpace(detail)
+                recoveryNotice = string.IsNullOrWhiteSpace(detail)
                     ? "网址数据文件和备份均无法读取，已暂停写入以保护原文件。"
                     : "网址数据文件和备份均无法读取，已暂停写入以保护原文件：" + detail;
             }
-            else if (_store.RecoveredFromBackup)
+            else if (recoveredFromBackup)
             {
-                RecoveryNoticeText = string.IsNullOrWhiteSpace(detail)
+                recoveryNotice = string.IsNullOrWhiteSpace(detail)
                     ? "主数据文件异常，已从备份恢复网址数据。"
                     : "主数据文件异常，已从备份恢复网址数据：" + detail;
             }
             else
             {
-                RecoveryNoticeText = string.Empty;
+                recoveryNotice = string.Empty;
+            }
+
+            _recoveryRequired = recoveryRequired;
+            _recoveredFromBackup = recoveredFromBackup;
+            _recoveryNoticeText = recoveryNotice;
+            RaisePropertyChanged(nameof(RecoveryRequired));
+            RaisePropertyChanged(nameof(RecoveredFromBackup));
+            RaisePropertyChanged(nameof(RecoveryNoticeText));
+            RaisePropertyChanged(nameof(CanMutate));
+
+            if (recoveryRequired)
+            {
+                InvalidateContextMenu();
             }
         }
 
         public void ReloadFromStore()
         {
             if (_disposed) return;
+            if (_store.RecoveryRequired)
+            {
+                SyncStoreProtectionState();
+                if (!string.IsNullOrWhiteSpace(RecoveryNoticeText))
+                {
+                    ShowNotice(RecoveryNoticeText, NoticeTone.Error, force: true);
+                }
+                _hasLoadedOnce = true;
+                RebuildLayout();
+                return;
+            }
+
             CancelSearchDebounce();
             List<LinkItem>? loaded = _store.Load();
             _items = loaded ?? new List<LinkItem>();
             RaisePropertyChanged(nameof(Items));
 
             bool prevRecovery = RecoveryRequired;
-            RefreshRecoveryState();
+            SyncStoreProtectionState();
             if (RecoveryRequired && (!_hasLoadedOnce || !prevRecovery))
             {
                 ShowNotice(RecoveryNoticeText, NoticeTone.Error, force: true);
             }
-            else if (_store.RecoveredFromBackup && !_hasLoadedOnce)
+            else if (RecoveredFromBackup && !_hasLoadedOnce)
             {
                 ShowNotice(RecoveryNoticeText, NoticeTone.Warning, force: true);
             }
@@ -660,10 +696,9 @@ namespace Workbench.Desktop.Features.Links
             string targetId = id ?? ContextMenuTargetId;
             long gen = generation ?? ContextMenuOpenGeneration;
 
-            if (string.IsNullOrEmpty(targetId) || gen != LayoutGeneration || !VisibleRowIds.Contains(targetId))
-            {
-                return false;
-            }
+            FlushSearch();
+            if (string.IsNullOrEmpty(targetId)) return false;
+            if (gen != LayoutGeneration || !VisibleRowIds.Contains(targetId)) return false;
 
             LinkItem? item = FindById(targetId);
             if (item == null) return false;
@@ -819,14 +854,23 @@ namespace Workbench.Desktop.Features.Links
             try
             {
                 LinkItem? saved = _store.Upsert(item);
-                ReloadFromStore();
+                SyncStoreProtectionState();
+                if (!RecoveryRequired)
+                {
+                    ReloadFromStore();
+                }
                 LastDialogError = string.Empty;
                 string displayName = saved != null && !string.IsNullOrWhiteSpace(saved.Name) ? saved.Name : item.Name;
                 StatusMessage = (isNew ? "已新增网址：" : "已更新网址：") + displayName;
+                if (RecoveryRequired)
+                {
+                    ShowNotice(RecoveryNoticeText, NoticeTone.Warning);
+                }
                 return true;
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 LastDialogError = ex.Message;
                 ShowNotice("保存失败：" + ex.Message, NoticeTone.Error);
                 return false;
@@ -849,6 +893,7 @@ namespace Workbench.Desktop.Features.Links
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 LastDialogError = ex.Message;
                 ShowNotice("删除确认失败：" + ex.Message, NoticeTone.Error);
                 return false;
@@ -860,14 +905,24 @@ namespace Workbench.Desktop.Features.Links
             {
                 if (_store.Delete(item.Id))
                 {
-                    ReloadFromStore();
+                    SyncStoreProtectionState();
+                    if (!RecoveryRequired)
+                    {
+                        ReloadFromStore();
+                    }
                     StatusMessage = "已删除网址：" + item.Name;
+                    if (RecoveryRequired)
+                    {
+                        ShowNotice(RecoveryNoticeText, NoticeTone.Warning);
+                    }
                     return true;
                 }
+                SyncStoreProtectionState();
                 return false;
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 LastDialogError = ex.Message;
                 ShowNotice("删除失败：" + ex.Message, NoticeTone.Error);
                 return false;
@@ -885,14 +940,24 @@ namespace Workbench.Desktop.Features.Links
             {
                 if (_store.MoveInGroup(id, delta))
                 {
-                    ReloadFromStore();
+                    SyncStoreProtectionState();
+                    if (!RecoveryRequired)
+                    {
+                        ReloadFromStore();
+                    }
                     StatusMessage = delta < 0 ? "已上移网址" : "已下移网址";
+                    if (RecoveryRequired)
+                    {
+                        ShowNotice(RecoveryNoticeText, NoticeTone.Warning);
+                    }
                     return true;
                 }
+                SyncStoreProtectionState();
                 return false;
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 LastDialogError = ex.Message;
                 ShowNotice("调整排序失败：" + ex.Message, NoticeTone.Error);
                 return false;
@@ -922,6 +987,7 @@ namespace Workbench.Desktop.Features.Links
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 LastDialogError = ex.Message;
                 ShowNotice("重命名失败：" + ex.Message, NoticeTone.Error);
                 return null;
@@ -944,16 +1010,25 @@ namespace Workbench.Desktop.Features.Links
             try
             {
                 _store.RenameGroup(source, target);
-                ReloadFromStore();
+                SyncStoreProtectionState();
+                if (!RecoveryRequired)
+                {
+                    ReloadFromStore();
+                }
                 LastDialogError = string.Empty;
                 if (!string.Equals(source, target, StringComparison.Ordinal))
                 {
                     StatusMessage = "分组已重命名为「" + target + "」";
                 }
+                if (RecoveryRequired)
+                {
+                    ShowNotice(RecoveryNoticeText, NoticeTone.Warning);
+                }
                 return target;
             }
             catch (Exception ex)
             {
+                SyncStoreProtectionState();
                 string msg = ex.GetBaseException().Message;
                 LastDialogError = msg;
                 ShowNotice(msg, NoticeTone.Warning);
@@ -1012,9 +1087,20 @@ namespace Workbench.Desktop.Features.Links
                     continue;
                 }
 
-                if (res.Status == LinkLaunchStatus.Failed || res.Status == LinkLaunchStatus.RejectedQueueFull)
+                if (res.Status == LinkLaunchStatus.RejectedQueueFull)
                 {
-                    NoticeTone tone = (res.Status == LinkLaunchStatus.RejectedQueueFull || res.Kind == LinkLaunchKind.DataFolder)
+                    if (LaunchFailureNoticeActive && (res.RequestSeq <= LastFailureSeq || res.RequestSeq < LastLaunchSeq))
+                    {
+                        continue;
+                    }
+                    string message = string.IsNullOrWhiteSpace(res.Message)
+                        ? "启动队列已满，请稍后重试。"
+                        : res.Message;
+                    ShowLaunchFailure(res.RequestSeq, res.SanitizedTarget, message, NoticeTone.Warning);
+                }
+                else if (res.Status == LinkLaunchStatus.Failed)
+                {
+                    NoticeTone tone = res.Kind == LinkLaunchKind.DataFolder
                         ? NoticeTone.Warning
                         : NoticeTone.Error;
                     ShowLaunchFailure(res.RequestSeq, res.SanitizedTarget, res.Message, tone);
