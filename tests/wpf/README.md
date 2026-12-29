@@ -52,6 +52,17 @@ powershell.exe -NoProfile -File (Join-Path $repo 'tests\wpf\encoding-lint.ps1') 
 
 每个脚本都会打印证据目录，并在同目录写入 `results.json`、`ui-results.json` 或 `bat-results.json`；失败时退出码为 `1`。
 
+## 首次打开页面的延迟
+
+以下命令各启动一个隔离的工作台进程，使用 30 条任务、30 条书签及空用量配置。第一条跳过预热，按导航顺序直接打开各页。第二条等首帧后的空闲队列完成，再首次打开。两者都统计点击到 WPF 渲染前回调的时间，另列首屏时间和空闲准备时间。用量同步与远端探测的完成时间不计入首帧。
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools\bench-workbench-nav.ps1 -RenderMode SoftwareOnly -Quick
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools\bench-workbench-nav.ps1 -RenderMode SoftwareOnly -Quick -AfterIdle
+```
+
+正常启动默认开启空闲预热。可在启动前将当前进程的 `WB_DISABLE_IDLE_PRELOAD` 环境变量设为 `1` 对照体感。测试 `-AfterIdle` 前需取消该变量。最小化或隐藏主窗口会暂停队列。待办超过 100 条未归档任务时只准备控件，避免在空闲回调中一次性对大型列表做筛选排序。
+
 ## 双尺寸双主题截图
 
 ```powershell

@@ -276,7 +276,8 @@ function Initialize-WbUsagePresentation {
         [Parameter(Mandatory = $true)][scriptblock]$OnSync,
         [Parameter(Mandatory = $true)][scriptblock]$OnSettings,
         [Parameter(Mandatory = $true)][scriptblock]$OnOpenOfficial,
-        [Parameter(Mandatory = $true)][scriptblock]$OnCalibrate
+        [Parameter(Mandatory = $true)][scriptblock]$OnCalibrate,
+        [switch]$DeferClock
     )
 
     $view = [pscustomobject]@{
@@ -657,7 +658,7 @@ function Initialize-WbUsagePresentation {
     $clock = New-Object System.Windows.Threading.DispatcherTimer
     $clock.Interval = [TimeSpan]::FromSeconds(30)
     $clock.Add_Tick({ & $updateSyncLabel $view }.GetNewClosure())
-    $clock.Start()
+    if (-not $DeferClock) { $clock.Start() }
     $view.ClockTimer = $clock
 
     $view.Rendering = $true

@@ -220,7 +220,7 @@ try {
     Assert-True ($null -ne $initSettingsAst -and -not $hasSettingsRefresh) 'Initialize-Settings does not double-refresh before Show-Page'
 
     $script:AppDir = Join-Path $Repo 'app'
-    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Update-Settings','Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices','Get-WbVisualChildOfType','Sync-TaskGridRows')) {
+    foreach ($name in @('Update-StatusBar', 'Update-NavBadge', 'Update-Overview', 'Update-Todo', 'Complete-TodoRefresh', 'Update-Settings','Ensure-WbRuntimeLibraryLoaded','Sync-SettingsRootRows','Update-SettingsProbeSummary','Update-SettingsPlanHint','Test-SettingsCallbackReady','Receive-SettingsProbes','Start-SettingsProbes','Set-SettingsFolderInitialPath','Stop-WbLaunchAndProbeServices','Get-WbVisualChildOfType','Sync-TaskGridRows')) {
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "Missing WPF function $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -287,7 +287,7 @@ try {
     Assert-True (-not $script:UiDirty.Settings -and -not $script:UiDirty.Status) 'Direct Update-Settings clears Settings and Status flags'
 
     # ---------------- B1: 精确时间边界与零重建复访断言 ----------------
-    foreach ($name in @('Update-WbPageTimeBounds', 'Test-WbTimeBoundaryCrossed', 'Get-DueSortKey', 'Show-Page', 'Ensure-PageLoaded')) {
+    foreach ($name in @('Update-WbPageTimeBounds', 'Test-WbTimeBoundaryCrossed', 'Get-DueSortKey', 'Show-Page', 'Ensure-PageLoaded', 'Invoke-WbPageWarmupStep')) {
         $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         if (-not $definition) { throw "Missing WPF function $name" }
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -303,6 +303,7 @@ try {
     $script:WpfDir = Join-Path $run 'no-page-xaml'
     $script:UiNamesByPage = @{ Todo = @(); Settings = @(); Links = @() }
     $script:PageScopes = @{}
+    $script:PreparedPages = @{}
     $script:PagesLoaded = @{ Overview = $true; Links = $true; Todo = $false; Settings = $false }
     function Ensure-ModuleLoaded($Names) { }
     function Initialize-Todo { }
@@ -338,8 +339,21 @@ try {
     $script:CurrentPage = 'Overview'
     $script:ovCount = 0; $script:todoCount = 0; $script:setCount = 0
     Show-Page 'Overview'
+    # 模拟首屏空闲期间先有同步写入，随后用户在建行前抢先导航。
+    Invoke-WbPageWarmupStep 'Mount' 'Todo'
+    Invoke-WbPageWarmupStep 'Init' 'Todo'
+    Invoke-WbPageWarmupStep 'List' 'Todo'
+    Assert-True ($script:TodoDraft -and -not $script:PagesLoaded.Todo -and $script:CurrentPage -eq 'Overview') 'Staged Todo stays inactive on Overview'
+    $tF1.title = 'fresh-after-warmup'
+    Request-WbUiRefresh -Pages @('Todo')
+    Invoke-WbPageWarmupStep 'Rows' 'Todo'
+    Assert-True (-not $script:TodoDraft -and $script:UiDirty.Todo -and -not $script:TodoReady) 'Discard staged rows invalidated by a background change'
+    Invoke-WbPageWarmupStep 'List' 'Todo'
     Show-Page 'Todo'
     Show-Page 'Settings'
+    $beforeLateStep = $script:todoCount
+    Invoke-WbPageWarmupStep 'Rows' 'Todo'
+    Assert-True (-not $script:TodoDraft -and $script:todoCount -eq $beforeLateStep -and $script:Ui.TodoGrid.Items.Title -contains 'fresh-after-warmup') 'Early click uses latest state, late idle tick cannot overwrite it'
     Assert-True ($script:ovCount -gt 0 -and $script:todoCount -gt 0 -and $script:setCount -gt 0 -and $script:Ui.OverviewGrid.Items.Count + $script:Ui.OverviewTestGrid.Items.Count -eq 4 -and $script:Ui.TodoGrid.Items.Count -eq 4 -and $script:Ui.SettingsPlanRoot.Text -eq 'C:\plan-root-real') 'First render truly happens with non-empty task set (Overview 4, Todo 4, Settings applied)'
     $refOv = $script:Ui.OverviewGrid.ItemsSource
     $refOvTest = $script:Ui.OverviewTestGrid.ItemsSource

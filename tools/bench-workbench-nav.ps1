@@ -15,6 +15,8 @@ param(
     [int]$HotSamples = 20,
     [int]$DialogSamples = 8,
     [switch]$Quick,
+    # 另测首屏后等待真实空闲队列完成的首次点击。默认测立即点击。
+    [switch]$AfterIdle,
     [switch]$Worker
 )
 
@@ -221,6 +223,26 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         }
         $defsCode = $rawMain.Substring($startIdx, $bootIdx - $startIdx)
         $AutoCloseSeconds = 0; $MarkerPath = ''; $ScreenshotDir = ''; $ThemeRegressionDir = ''
+        # 只给正式加载函数插入计时点，避免在测速工具里另维护一份页面初始化实现。
+        $begin = $defsCode.IndexOf('function Ensure-PageLoaded(')
+        $end = $defsCode.IndexOf('function Initialize-ShellAndOverview', $begin)
+        $fn = $defsCode.Substring($begin, $end - $begin)
+        $stamps = [ordered]@{
+            'switch ($PageName) {' = 'ModuleStart'
+            '$names = $script:UiNamesByPage[$PageName]' = 'XamlStart'
+            '$scope = $pageRoot' = 'MountStart'
+            '$root = $script:PageScopes[$PageName]' = 'InitStart'
+            '    } catch {' = 'InitEnd'
+        }
+        foreach ($anchor in $stamps.Keys) {
+            $at = $fn.IndexOf($anchor, [StringComparison]::Ordinal)
+            if ($at -lt 0) { throw "无法定位首访计时点 $anchor" }
+            $line = '$script:NavStamps.' + $stamps[$anchor] + ' = $script:NavWatch.Elapsed.TotalMilliseconds' + [Environment]::NewLine
+            $fn = $fn.Insert($at, $line)
+        }
+        $defsCode = $defsCode.Substring(0,$begin) + $fn + $defsCode.Substring($end)
+        $script:NavWatch = $sw
+        $script:NavStamps = @{}
         . ([scriptblock]::Create($defsCode))
         $tLoadMainScript = $sw.Elapsed.TotalMilliseconds - $t0
 
@@ -229,75 +251,6 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         . (Join-Path $wpfDir 'WpfResources.ps1')
         $script:StateDir = $isolatedDir
         $script:IsAutomatedRun = $true
-
-        # 覆盖 Ensure-PageLoaded 为精确分阶段计时版（完全保持原加载步骤一致）
-        $script:PageLoadBreakdown = @{}
-        function Ensure-PageLoaded([string]$PageName) {
-            if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links')) { return }
-            if ($script:PagesLoaded[$PageName]) { return }
-            $psw = [Diagnostics.Stopwatch]::StartNew()
-
-            $m0 = $psw.Elapsed.TotalMilliseconds
-            switch ($PageName) {
-                'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
-                'Bake' { Ensure-ModuleLoaded @('NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
-                'Dppm' { Ensure-ModuleLoaded @('DppmCore') }
-                'Usage' { . (Join-Path $script:WpfDir 'UsageSupport.ps1') }
-                'Links' { . (Join-Path $script:WpfDir 'LinksSupport.ps1') }
-            }
-            $mMs = $psw.Elapsed.TotalMilliseconds - $m0
-
-            $x0 = $psw.Elapsed.TotalMilliseconds
-            $names = $script:UiNamesByPage[$PageName]
-            $hostGrid = $script:Ui['Page' + $PageName]
-            $scope = $script:Window
-            $xamlPath = Join-Path $script:WpfDir ("Page$PageName.xaml")
-            $pageRoot = $null
-            if ($hostGrid -and $hostGrid.Children.Count -eq 0 -and [System.IO.File]::Exists($xamlPath)) {
-                $pc = New-Object System.Windows.Markup.ParserContext
-                $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
-                $fs = [System.IO.File]::OpenRead($xamlPath)
-                try { $pageRoot = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
-            }
-            $xMs = $psw.Elapsed.TotalMilliseconds - $x0
-
-            $f0 = $psw.Elapsed.TotalMilliseconds
-            if ($null -ne $pageRoot) {
-                [void]$hostGrid.Children.Add($pageRoot)
-                $scope = $pageRoot
-            }
-            $script:PageScopes[$PageName] = $scope
-            $missing = Get-UiElementsForScope $scope $names
-            if ($PageName -eq 'Dppm') {
-                $optional = @('DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
-                    'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo', 'DppmRecordCount', 'DppmSelectAll')
-                $missing = @($missing | Where-Object { $_ -notin $optional })
-            }
-            if ($missing.Count -gt 0) { throw ("XAML 缺少 $PageName 控件：" + ($missing -join '、')) }
-            $script:PagesLoaded[$PageName] = $true
-            $fMs = $psw.Elapsed.TotalMilliseconds - $f0
-
-            $i0 = $psw.Elapsed.TotalMilliseconds
-            switch ($PageName) {
-                'Nand' { Initialize-Nand }
-                'Bake' { Initialize-Bake }
-                'Dppm' { Initialize-Dppm }
-                'Todo' { Initialize-Todo }
-                'Settings' { Initialize-Settings }
-                'Usage' { Initialize-WbUsageSupport -Root $script:PageScopes.Usage }
-                'Links' { Initialize-WbLinksSupport -Root $script:PageScopes.Links }
-            }
-            $iMs = $psw.Elapsed.TotalMilliseconds - $i0
-
-            $script:PageLoadBreakdown[$PageName] = [ordered]@{
-                ModuleLoadMs = [Math]::Round($mMs, 2)
-                XamlLoadMs   = [Math]::Round($xMs, 2)
-                MountFindMs  = [Math]::Round($fMs, 2)
-                InitFuncMs   = [Math]::Round($iMs, 2)
-                EnsureSumMs  = [Math]::Round(($mMs + $xMs + $fMs + $iMs), 2)
-            }
-            if ($PageName -in @('Todo', 'Settings') -and $null -ne $script:UiDirty -and $script:UiDirty.ContainsKey($PageName)) { $script:UiDirty[$PageName] = $true }
-        }
 
         # 2. 按真实启动顺序初始化主壳与总览
         $t0 = $sw.Elapsed.TotalMilliseconds
@@ -362,11 +315,41 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         }
         $renderTier = ([System.Windows.Media.RenderCapability]::Tier -shr 16)
 
+        $idleMs = 0
+        if ($AfterIdle) {
+            # 用 DispatcherFrame 让输入和空闲任务自然调度，连续同步等待渲染会饿死 ApplicationIdle。
+            $idleFrame = [Windows.Threading.DispatcherFrame]::new()
+            $watch = [Windows.Threading.DispatcherTimer]::new()
+            $watch.Interval = [TimeSpan]::FromMilliseconds(25)
+            $idleStart = $sw.Elapsed.TotalMilliseconds
+            if ($env:WB_DISABLE_IDLE_PRELOAD -eq '1') { throw '-AfterIdle 需要启用空闲预热，请先取消 WB_DISABLE_IDLE_PRELOAD。' }
+            Start-WbPageWarmup
+            $watch.Add_Tick({
+                if (-not $script:PageWarmupTimer.IsEnabled -or ($sw.Elapsed.TotalMilliseconds - $idleStart) -gt 15000) {
+                    $idleFrame.Continue = $false
+                }
+            })
+            $watch.Start()
+            try { [Windows.Threading.Dispatcher]::PushFrame($idleFrame) } finally { $watch.Stop() }
+            $idleMs = [math]::Round($sw.Elapsed.TotalMilliseconds - $idleStart, 2)
+            if ($script:PageWarmupQueue.Count -or $script:PreparedPages.Count -ne 7 -or -not $script:TodoReady) {
+                throw "空闲准备未完成。剩余 $($script:PageWarmupQueue.Count)，已准备 $($script:PreparedPages.Keys -join ',')"
+            }
+            if ($script:CurrentPage -ne 'Overview' -or $script:PagesLoaded.Count -ne 1 -or
+                $script:Ui.PageDppm.Children.Count -or $script:Ui.TodoGrid.Items.Count -ne 30 -or
+                $script:Usage.View -or $script:Usage.Active -or $script:Usage.PreparedView.ClockTimer.IsEnabled -or
+                $script:Links.Items.Count -or $script:Links.Launcher -or $script:SettingsRootRows -or
+                $script:LoadedModules.DppmWorkbook -or [IO.File]::Exists((Join-Path $isolatedDir 'usage\usage.db'))) {
+                throw '空闲准备意外切换页面、激活服务或读取业务数据。'
+            }
+        }
+
         # 3. 依次首次点击全部 7 个懒加载导航按钮（按左侧导航顺序）
         $lazyPages = @('Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Links', 'Settings')
         $firstClicks = [ordered]@{}
         $linksRenderedCount = 0
         foreach ($page in $lazyPages) {
+            $script:NavStamps = @{}
             $tClickStart = $sw.Elapsed.TotalMilliseconds
             Show-Page $page
             $tAfterShow = $sw.Elapsed.TotalMilliseconds
@@ -391,16 +374,24 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 }
             }
 
-            $bd = $script:PageLoadBreakdown[$page]
-            $showRefreshMs = [Math]::Max(0.0, ($tAfterShow - $tClickStart) - [double]$bd.EnsureSumMs)
+            $stamp = $script:NavStamps
+            if (!$stamp.InitEnd -or (!$AfterIdle -and !$stamp.MountStart)) { throw "缺少 $page 首访计时数据" }
+            $moduleMs = 0.0; $xamlMs = 0.0; $mountMs = 0.0
+            if ($stamp.ModuleStart) {
+                $moduleMs = $stamp.XamlStart - $stamp.ModuleStart
+                $xamlMs = $stamp.MountStart - $stamp.XamlStart
+                $mountMs = $stamp.InitStart - $stamp.MountStart
+            }
+            $initMs = $stamp.InitEnd - $stamp.InitStart
+            $showRefreshMs = [Math]::Max(0.0, ($tAfterShow - $tClickStart) - $moduleMs - $xamlMs - $mountMs - $initMs)
             $firstFrameMs = $tAfterFrame - $tAfterShow
             $totalMs = $tAfterFrame - $tClickStart
 
             $firstClicks[$page] = [ordered]@{
-                ModuleLoadMs  = $bd.ModuleLoadMs
-                XamlLoadMs    = $bd.XamlLoadMs
-                MountFindMs   = $bd.MountFindMs
-                InitFuncMs    = $bd.InitFuncMs
+                ModuleLoadMs  = [Math]::Round($moduleMs, 2)
+                XamlLoadMs    = [Math]::Round($xamlMs, 2)
+                MountFindMs   = [Math]::Round($mountMs, 2)
+                InitFuncMs    = [Math]::Round($initMs, 2)
                 ShowRefreshMs = [Math]::Round($showRefreshMs, 2)
                 FirstFrameMs  = [Math]::Round($firstFrameMs, 2)
                 TotalMs       = [Math]::Round($totalMs, 2)
@@ -582,12 +573,14 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             }
             StartupTotalMs           = [Math]::Round($tLoadMainScript + $tTaskStoreState + $tAppResourcesXaml + $tMainXaml + $tInitShellOverview + $tMainFirstFrame, 2)
             SampleRows               = $sampleRows
+            IdlePreparationMs        = $idleMs
             FirstClick               = $firstClicks
             Revisit                  = $revisitStats
             Actions                  = $actions
         }
         Write-Output ('NAV_BENCH_JSON:' + ($result | ConvertTo-Json -Depth 7 -Compress))
     } finally {
+        if ($script:PageWarmupTimer) { $script:PageWarmupTimer.Stop() }
         try { if (Get-Command Stop-WbTraeBackground -ErrorAction SilentlyContinue) { Stop-WbTraeBackground } } catch { }
         try { if (Get-Command Stop-WbUsageSupport -ErrorAction SilentlyContinue) { Stop-WbUsageSupport } } catch { }
         try { if ($script:Window) { $script:Window.Close() } } catch { }
@@ -608,6 +601,7 @@ function Invoke-ModeSubprocess([string]$Mode) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $psExe
     $psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File `"$scriptPath`" -Repo `"$Repo`" -RenderMode $Mode -HotSamples $HotSamples -DialogSamples $DialogSamples -Worker"
+    if ($AfterIdle) { $psi.Arguments += ' -AfterIdle' }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
@@ -684,6 +678,9 @@ foreach ($r in $runs) { $totalTimeouts += [int]$r.WaitFrameTimeouts }
 
 Write-Output ''
 Write-Output '==================== 环境与自检 ===================='
+if ($AfterIdle) {
+    Write-Output ("首访前空闲准备耗时（首帧后单独计时，ms）  " + (($runs | ForEach-Object { $_.IdlePreparationMs }) -join ', '))
+} else { Write-Output '首访为立即点击，未执行空闲准备。' }
 Write-Output ("系统        : {0}  |  RDP会话: {1}" -f $first.OS, $first.IsRemoteSession)
 Write-Output ("显示        : 逻辑 {0}  |  DPI {1}  |  WPF Tier: {2}" -f $first.ScreenLogical, $first.DpiScale, $first.WpfRenderTier)
 Write-Output ("退订自检    : LeakFree={0} (计数: {1})  |  总超时: {2}" -f $allLeakFree, (($runs | ForEach-Object { $_.RenderingLeakCheckCounts }) -join '; '), $totalTimeouts)
@@ -801,6 +798,7 @@ $compactRuns = @($runs | ForEach-Object {
         Startup                  = $_.Startup
         StartupTotalMs           = $_.StartupTotalMs
         SampleRows               = $_.SampleRows
+        IdlePreparationMs        = $_.IdlePreparationMs
         FirstClick               = $_.FirstClick
         Revisit                  = $revC
         Actions                  = $actC

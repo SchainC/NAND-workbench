@@ -238,9 +238,9 @@ function New-WbTask {
 }
 
 function ConvertFrom-WbTagsText([string]$Text) {
-    $result = New-Object System.Collections.Generic.List[string]
+    $result = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrEmpty($Text)) {
-        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($part in [System.Text.RegularExpressions.Regex]::Split($Text, '[,，;；\s]+')) {
             $tag = $part.Trim()
             if ($tag.Length -eq 0) { continue }
@@ -254,8 +254,8 @@ function ConvertTo-WbTagList($Value) {
     if ($null -eq $Value) { return ,([string[]]@()) }
     if ($Value -is [string]) { return ConvertFrom-WbTagsText $Value }
     if ($Value -is [System.Collections.IEnumerable]) {
-        $list = New-Object System.Collections.Generic.List[string]
-        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $list = [System.Collections.Generic.List[string]]::new()
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($item in $Value) {
             if ($null -eq $item) { continue }
             # 数组元素本身也走一遍文本拆分，兼容 @('甲，乙') 这类单元素写法。
@@ -296,7 +296,7 @@ function Format-WbStars([int]$Priority) {
 }
 
 function Get-WbAllTags($State, [bool]$IncludeArchived = $false) {
-    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     if ($null -ne $State) {
         foreach ($t in @($State['tasks'])) {
             if ($null -eq $t) { continue }
@@ -306,7 +306,7 @@ function Get-WbAllTags($State, [bool]$IncludeArchived = $false) {
             }
         }
     }
-    $list = New-Object System.Collections.Generic.List[string]
+    $list = [System.Collections.Generic.List[string]]::new()
     foreach ($tag in $set) { [void]$list.Add($tag) }
     $sorted = @($list | Sort-Object)
     return ,([string[]]$sorted)

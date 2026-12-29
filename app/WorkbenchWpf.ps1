@@ -61,6 +61,7 @@ $script:Nand = @{
 $script:Sync = @{ Async = $null; Ps = $null; Rs = $null; Cache = @{}; CacheScope = $null; CacheLoaded = $false; Generation = 0; Round = $null; Busy = $false }
 $script:Ui = @{}
 $script:PageScopes = @{}
+$script:PreparedPages = @{}
 $script:UiDirty = @{ Overview = $false; Todo = $false; Settings = $false; NavBadge = $false; Status = $false }
 $script:PageTimeBounds = @{ Overview = $null; Todo = $null }
 $script:LastLocalDate = [datetime]::Today
@@ -332,11 +333,16 @@ function Initialize-AppShellIdentity {
             $winapi = [System.Runtime.InteropServices.CallingConvention]::Winapi
             $unicode = [System.Runtime.InteropServices.CharSet]::Unicode
             $auto = [System.Runtime.InteropServices.CharSet]::Auto
-            [void]$tb.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll', $mattrs, $cc, [int], [System.Type[]]@([string]), $winapi, $unicode)
-            [void]$tb.DefinePInvokeMethod('SendMessage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [int], [IntPtr], [IntPtr]), $winapi, $auto)
-            [void]$tb.DefinePInvokeMethod('GetSystemMetrics', 'user32.dll', $mattrs, $cc, [int], [System.Type[]]@([int]), $winapi, $auto)
-            [void]$tb.DefinePInvokeMethod('LoadImage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [string], [uint32], [int], [int], [uint32]), $winapi, $unicode)
-            [void]$tb.DefinePInvokeMethod('DestroyIcon', 'user32.dll', $mattrs, $cc, [bool], [System.Type[]]@([IntPtr]), $winapi, $auto)
+            # 原生句柄和尺寸是直接返回值，不能由 CLR 当作 HRESULT 再转换。
+            foreach ($method in @(
+                    $tb.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll', $mattrs, $cc, [int], [System.Type[]]@([string]), $winapi, $unicode)
+                    $tb.DefinePInvokeMethod('SendMessage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [int], [IntPtr], [IntPtr]), $winapi, $auto)
+                    $tb.DefinePInvokeMethod('GetSystemMetrics', 'user32.dll', $mattrs, $cc, [int], [System.Type[]]@([int]), $winapi, $auto)
+                    $tb.DefinePInvokeMethod('LoadImage', 'user32.dll', $mattrs, $cc, [IntPtr], [System.Type[]]@([IntPtr], [string], [uint32], [int], [int], [uint32]), $winapi, $unicode)
+                    $tb.DefinePInvokeMethod('DestroyIcon', 'user32.dll', $mattrs, $cc, [bool], [System.Type[]]@([IntPtr]), $winapi, $auto)
+                )) {
+                $method.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+            }
             foreach ($sig in @(
                     @('MonitorFromWindow', [IntPtr], [System.Type[]]@([IntPtr], [uint32])),
                     @('GetMonitorInfoW', [bool], [System.Type[]]@([IntPtr], [IntPtr]))
@@ -1296,7 +1302,7 @@ function New-OverviewRow($Task, [datetimeoffset]$Now) {
     } elseif ($Task.kind -eq 'Bake') {
         $syncText = $(if ($Task.source) { [string]$Task.source } else { '烘烤取样' })
     }
-    $row = New-Object Workbench.Runtime.TaskRowItem
+    $row = [Workbench.Runtime.TaskRowItem]::new()
     $row.Id = [string]$Task.id
     $row.Done = [bool]$values.Done
     $row.IsDone = [bool]$values.IsDone
@@ -1324,7 +1330,7 @@ function New-TodoRow($Task, [datetimeoffset]$Now, [bool]$ShowArchive) {
     $notes = Get-TaskNotesVisual $Task
     $syncText = ''
     if ($Task.kind -eq 'NandEta') { $syncText = $(if ($Task.autoSync) { '自动同步' } else { '手动' }) }
-    $row = New-Object Workbench.Runtime.TaskRowItem
+    $row = [Workbench.Runtime.TaskRowItem]::new()
     $row.Id = [string]$Task.id
     $row.Done = [bool]$values.Done
     $row.IsDone = [bool]$values.IsDone
@@ -1470,12 +1476,12 @@ function Get-TodoBucketTasks($State, [string]$Filter, [datetimeoffset]$Now, $Vie
     }
     return ,($list.ToArray())
 }
-function Update-Todo([switch]$ClearViewSort) {
+function Update-Todo([switch]$ClearViewSort, [switch]$PrepareOnly) {
     if ($script:ContentRendered -and -not (Test-WbUiVisible)) { $script:UiDirty.Todo = $true; return }
-    if (-not $script:PagesLoaded['Todo']) { return }
+    if (-not $PrepareOnly -and -not $script:PagesLoaded['Todo']) { return }
     Update-TodoTagFilterOptions
     $now = [datetimeoffset]::Now
-    $script:NandOverdueIds = Get-WbNandOverdueIdSignature $now
+    if (-not $PrepareOnly) { $script:NandOverdueIds = Get-WbNandOverdueIdSignature $now }
     $v = Get-WbTaskViews $script:State $now
     $archived = @($script:State.tasks | Where-Object { $_.archived })
     if ($script:ShowArchive) {
@@ -1508,11 +1514,21 @@ function Update-Todo([switch]$ClearViewSort) {
         $list = Sort-WbTasks $list $sortMode
     }
     Ensure-WbRuntimeLibraryLoaded
-    $rows = New-Object 'System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]'
+    $rows = [System.Collections.Generic.List[Workbench.Runtime.TaskRowItem]]::new()
+    if ($PrepareOnly) {
+        # 当前仅保存待构建的快照。数据变化会重新置脏，提前点击会走同步刷新。
+        $script:TodoDraft = @{ Tasks = @($list); Index = 0; Rows = $rows; Now = $now; Views = $v; Archived = $archived }
+        $script:UiDirty.Todo = $false
+        return
+    }
     foreach ($t in @($list)) {
         if ($null -eq $t) { continue }
         $rows.Add((New-TodoRow $t $now $script:ShowArchive))
     }
+    Complete-TodoRefresh $rows $now $v $archived -ClearViewSort:$ClearViewSort
+}
+
+function Complete-TodoRefresh($Rows, $Now, $V, $Archived, [switch]$ClearViewSort, [switch]$PrepareOnly) {
     Sync-TaskGridRows 'TodoGrid' $script:Ui.TodoGrid $rows -ClearViewSort:$ClearViewSort
     $script:Ui.TodoEmpty.Visibility = $(if ($rows.Count -gt 0) { 'Collapsed' } else { 'Visible' })
     $script:Ui.TodoListTitle.Text = $(if ($script:ShowArchive) { "已归档待办 ($($rows.Count))" } else { "全部待办 ($($rows.Count))" })
@@ -1530,13 +1546,12 @@ function Update-Todo([switch]$ClearViewSort) {
     }
     $script:Ui.TodoArchiveBanner.Visibility = $(if ($script:ShowArchive) { 'Visible' } else { 'Collapsed' })
     Update-TodoActions
-    Update-NavBadge $v
-    Update-StatusBar
+    if (-not $PrepareOnly) { Update-NavBadge $v; Update-StatusBar }
     $script:UiDirty.Todo = $false
     Update-WbPageTimeBounds -Page 'Todo' -Now $now
 }
 function Update-TodoActions {
-    if (-not $script:PagesLoaded['Todo']) { return }
+    if (-not $script:PagesLoaded['Todo'] -and -not $script:PreparedPages['Todo']) { return }
     $sel = @(Get-SelectedTodos)
     $n = $sel.Count
     $first = $(if ($n -gt 0) { $sel[0] } else { $null })
@@ -2831,7 +2846,6 @@ function Initialize-Bake {
         })
     $u.BakeNew.Add_Click({ Load-Bake $null })
     $u.BakeView.Add_Click({ if ($script:Bake.Task) { Show-BoundTodo $script:Bake.Task } })
-    Load-Bake $null
 }
 
 # ------------------------------ NAND 计时 ------------------------------
@@ -4796,8 +4810,10 @@ function Update-VisibleUiTimer {
         [void](Test-WbTimeBoundaryCrossed 'Todo' $now)
         Invoke-WbFlushUiDirty
         $script:UiTimer.Start()
+        if ($script:PageWarmupQueue.Count -and -not $script:Closed) { $script:PageWarmupTimer.Start() }
     } else {
         $script:UiTimer.Stop()
+        if ($script:PageWarmupTimer) { $script:PageWarmupTimer.Stop() }
     }
 }
 
@@ -4805,7 +4821,7 @@ function Update-VisibleUiTimer {
 function Set-ReminderTimerInterval([datetimeoffset]$Due) {
     # 一般按下个到期点唤醒；低频绝对时间重校验应对系统睡眠和校时。
     $ms = ($Due - [datetimeoffset]::Now).TotalMilliseconds
-    $script:ReminderTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(20, [Math]::Min(30000, $ms)))
+    $script:ReminderTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(20.0, [Math]::Min(30000.0, $ms)))
     $script:ReminderTimer.Start()
 }
 function Request-ReminderSchedule {
@@ -4949,50 +4965,167 @@ function Get-UiElementsForScope($Scope, [string[]]$Names) {
     return ,$missing
 }
 
-# 按需加载某个页面的后端依赖、XAML 控件与事件绑定（幂等）。
-function Ensure-PageLoaded([string]$PageName) {
+# 首帧后才排队。每轮只做一个步骤，把输入、布局和绘制优先权还给 Dispatcher。
+function Start-WbPageWarmup {
+    if ($env:WB_DISABLE_IDLE_PRELOAD -eq '1' -or $script:PageWarmupTimer -or $script:Closed -or -not $script:ContentRendered) { return }
+    $script:PageWarmupQueue = [Collections.Generic.Queue[object]]::new()
+    foreach ($page in @('Todo', 'Nand', 'Links', 'Bake', 'Usage', 'Dppm', 'Settings')) {
+        $script:PageWarmupQueue.Enqueue(@('Mount', $page))
+        if ($page -eq 'Usage') { $script:PageWarmupQueue.Enqueue(@('Module', $page)) }
+        $script:PageWarmupQueue.Enqueue(@('Init', $page))
+        if ($page -eq 'Todo') {
+            $script:PageWarmupQueue.Enqueue(@('List', $page))
+            $script:PageWarmupQueue.Enqueue(@('Rows', $page))
+            # 每次扩展几行，分摊 DataGrid 绑定触发的后续布局工作。
+            for ($height = 220; $height -lt $script:Ui.PageOverview.ActualHeight; $height += 110) {
+                $script:PageWarmupQueue.Enqueue(@('Layout', $page, $height))
+            }
+        }
+        $script:PageWarmupQueue.Enqueue(@('Layout', $page))
+    }
+    $timer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $timer.Interval = [TimeSpan]::FromMilliseconds(12)
+    $timer.Add_Tick({
+        param($sender, $e)
+        $sender.Stop()
+        if ($script:Closed -or -not (Test-WbUiVisible)) { return }
+        if ($script:Window.IsEnabled -and [Windows.Input.Mouse]::LeftButton -eq 'Released') {
+            $step, $page, $height = $script:PageWarmupQueue.Peek()
+            try {
+                Invoke-WbPageWarmupStep $step $page $height
+                if ($step -ne 'Rows' -or -not $script:TodoDraft) { [void]$script:PageWarmupQueue.Dequeue() }
+            } catch {
+                # 后续步骤跳过失败页，实际点击时仍可重新加载。
+                Write-AppLog ("页面预热失败 ($step $page)：" + $_.Exception.Message)
+                if ($page -eq 'Todo') { $script:TodoDraft = $null }
+                while ($script:PageWarmupQueue.Count -and $script:PageWarmupQueue.Peek()[1] -eq $page) {
+                    [void]$script:PageWarmupQueue.Dequeue()
+                }
+            }
+        }
+        if ($script:PageWarmupQueue.Count -and -not $script:Closed -and (Test-WbUiVisible)) { $sender.Start() }
+    })
+    $script:PageWarmupTimer = $timer
+    if (Test-WbUiVisible) { $timer.Start() }
+}
+
+function Invoke-WbPageWarmupStep([string]$Step, [string]$Page, [double]$Height = 0) {
+    if ($script:PagesLoaded[$Page] -or $script:CurrentPage -eq $Page) { return }
+    switch ($Step) {
+        'Mount' { Ensure-PageLoaded $Page -MountOnly }
+        'Module' { Ensure-WbUsagePresentationModule }
+        'Init' { Ensure-PageLoaded $Page -PrepareOnly }
+        'List' {
+            # 控制首次过滤和排序占用的时间。归档记录不占默认列表的预建额度。
+            $active = 0
+            foreach ($task in $script:State.tasks) {
+                if ($task.archived) { continue }
+                $active++
+                if ($active -gt 100) { return }
+            }
+            Update-Todo -PrepareOnly
+        }
+        'Rows' {
+            $draft = $script:TodoDraft
+            if (-not $draft -or $script:UiDirty.Todo) { $script:TodoDraft = $null; return }
+            $slice = [Diagnostics.Stopwatch]::StartNew()
+            while ($draft.Index -lt $draft.Tasks.Count) {
+                $task = $draft.Tasks[$draft.Index++]
+                if ($task) { $draft.Rows.Add((New-TodoRow $task $draft.Now $false)) }
+                if ($slice.ElapsedMilliseconds -ge 16) { return }
+            }
+            $script:TodoDraft = $null
+            Complete-TodoRefresh $draft.Rows $draft.Now $draft.Views $draft.Archived -PrepareOnly
+            $script:TodoReady = $true
+        }
+        'Layout' {
+            # 只测量未显示的根控件，不切换导航、焦点或可见性。
+            $root = $script:PageScopes[$Page]
+            $size = $script:Ui.PageOverview.RenderSize
+            if ($root -and $root -ne $script:Window -and $size.Width -gt 0 -and $size.Height -gt 0) {
+                if ($Height -gt 0) { $size.Height = [Math]::Min($Height, $size.Height) }
+                $root.Measure($size)
+            }
+        }
+    }
+}
+
+# 同一条加载路径支持空闲分步准备和点击时直接完成。首次访问才执行有副作用的操作。
+function Ensure-PageLoaded([string]$PageName, [switch]$MountOnly, [switch]$PrepareOnly) {
     if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links')) { return }
     if ($script:PagesLoaded[$PageName]) { return }
-    switch ($PageName) {
-        'Nand' { Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
-        # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载（不再拉入 NandParser）。
-        'Bake' { Ensure-ModuleLoaded @('NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
-        'Dppm' { Ensure-ModuleLoaded @('DppmCore') }
-        'Usage' { . (Join-Path $script:WpfDir 'UsageSupport.ps1') }
-        'Links' { . (Join-Path $script:WpfDir 'LinksSupport.ps1') }
-    }
-    $names = $script:UiNamesByPage[$PageName]
     $hostGrid = $script:Ui['Page' + $PageName]
-    $scope = $script:Window
-    $xamlPath = Join-Path $script:WpfDir ("Page$PageName.xaml")
-    if ($hostGrid -and $hostGrid.Children.Count -eq 0 -and [System.IO.File]::Exists($xamlPath)) {
-        # 任务 3 合并后：独立页面 XAML 以占位容器为宿主，页面根元素作为 FindName 作用域。
-        $pc = New-Object System.Windows.Markup.ParserContext
-        $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
-        $fs = [System.IO.File]::OpenRead($xamlPath)
-        try { $pageRoot = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
-        [void]$hostGrid.Children.Add($pageRoot)
-        $scope = $pageRoot
+    $root = $null
+    try {
+        if (-not $script:PageScopes.ContainsKey($PageName)) {
+            switch ($PageName) {
+                'Nand' { Ensure-WbRuntimeLibraryLoaded; Ensure-ModuleLoaded @('NandParser', 'NandTiming') }
+                # Bake 页的 Update-Bake 会用到 NandTiming 的 Format-WbDuration，故一并按需加载（不再拉入 NandParser）。
+                'Bake' { Ensure-ModuleLoaded @('NandTiming', 'BakeTiming'); Ensure-BakePresetsLoaded }
+                'Dppm' { Ensure-ModuleLoaded @('DppmCore') }
+                'Usage' { . (Join-Path $script:WpfDir 'UsageSupport.ps1') }
+                'Links' { . (Join-Path $script:WpfDir 'LinksSupport.ps1') }
+            }
+            $names = $script:UiNamesByPage[$PageName]
+            $scope = $script:Window
+            $xamlPath = Join-Path $script:WpfDir ("Page$PageName.xaml")
+            if ($hostGrid -and $hostGrid.Children.Count -eq 0 -and [System.IO.File]::Exists($xamlPath)) {
+                # 任务 3 合并后：独立页面 XAML 以占位容器为宿主，页面根元素作为 FindName 作用域。
+                $pc = New-Object System.Windows.Markup.ParserContext
+                $pc.BaseUri = [Uri]::new(($script:WpfDir + '\'), [UriKind]::Absolute)
+                $fs = [System.IO.File]::OpenRead($xamlPath)
+                try { $pageRoot = [System.Windows.Markup.XamlReader]::Load($fs, $pc) } finally { $fs.Dispose() }
+                $scope = $pageRoot
+            }
+            $missing = Get-UiElementsForScope $scope $names
+            if ($PageName -eq 'Dppm') {
+                $optional = @('DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
+                    'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo', 'DppmRecordCount', 'DppmSelectAll')
+                $missing = @($missing | Where-Object { $_ -notin $optional })
+            }
+            if ($missing.Count -gt 0) { throw ("XAML 缺少 $PageName 控件：" + ($missing -join '、')) }
+            $script:PageScopes[$PageName] = $scope
+        }
+        if ($MountOnly) { return }
+        $root = $script:PageScopes[$PageName]
+        # DPPM 首次访问前不向自动化树暴露编辑控件。其余页在折叠宿主中完成模板绑定。
+        if (($PageName -ne 'Dppm' -or -not $PrepareOnly) -and $root -ne $script:Window -and -not $root.Parent) {
+            [void]$hostGrid.Children.Add($root)
+        }
+        if (-not $script:PreparedPages[$PageName]) {
+            switch ($PageName) {
+                'Nand' { Initialize-Nand }
+                'Bake' { Initialize-Bake }
+                'Dppm' { Initialize-Dppm }
+                'Todo' { Initialize-Todo }
+                'Settings' { Initialize-Settings }
+                'Usage' { Initialize-WbUsageView $root }
+                'Links' { Initialize-WbLinksView $root }
+            }
+            $script:PreparedPages[$PageName] = $true
+        }
+        if ($PrepareOnly) { return }
+        $script:PagesLoaded[$PageName] = $true
+        switch ($PageName) {
+            'Nand' { Update-NandResultSummary; Update-NandBindActions }
+            'Bake' { Load-Bake $null }
+            'Usage' { Initialize-WbUsageSupport $root }
+            'Links' { Initialize-WbLinksSupport $root }
+            'Todo' {
+                $script:TodoDraft = $null
+                if (-not $script:TodoReady) { $script:UiDirty.Todo = $true }
+            }
+            'Settings' { $script:UiDirty.Settings = $true }
+        }
+    } catch {
+        # 不缓存半初始化控件或重复挂接事件。已完成的准备可在激活失败后复用。
+        $script:PagesLoaded.Remove($PageName)
+        if (-not $script:PreparedPages[$PageName]) {
+            $script:PageScopes.Remove($PageName)
+            if ($hostGrid -and $root -and $root.Parent -eq $hostGrid) { $hostGrid.Children.Remove($root) }
+        }
+        throw
     }
-    $script:PageScopes[$PageName] = $scope
-    $missing = Get-UiElementsForScope $scope $names
-    if ($PageName -eq 'Dppm') {
-        $optional = @('DppmConfidencePreset60', 'DppmConfidencePreset90', 'DppmConfidencePreset95', 'DppmConfidencePreset99',
-            'DppmSampleTargetValue', 'DppmSampleCountValue', 'DppmSampleCriterion', 'DppmSampleInfo', 'DppmRecordCount', 'DppmSelectAll')
-        $missing = @($missing | Where-Object { $_ -notin $optional })
-    }
-    if ($missing.Count -gt 0) { throw ("XAML 缺少 $PageName 控件：" + ($missing -join '、')) }
-    $script:PagesLoaded[$PageName] = $true
-    switch ($PageName) {
-        'Nand' { Initialize-Nand }
-        'Bake' { Initialize-Bake }
-        'Dppm' { Initialize-Dppm }
-        'Todo' { Initialize-Todo }
-        'Settings' { Initialize-Settings }
-        'Usage' { Initialize-WbUsageSupport -Root $script:PageScopes.Usage }
-        'Links' { Initialize-WbLinksSupport -Root $script:PageScopes.Links }
-    }
-    if ($PageName -in @('Todo', 'Settings') -and $null -ne $script:UiDirty -and $script:UiDirty.ContainsKey($PageName)) { $script:UiDirty[$PageName] = $true }
 }
 
 function Initialize-ShellAndOverview {
@@ -5250,8 +5383,6 @@ function Initialize-Nand {
     $u.NandJson.ToolTip = '测试 JSON 路径；session 头中记录的 JSON 优先。'
     $u.NandWait.ToolTip = '外部 Bake、换温等等待时间，不计入机台有效观测。'
     $u.NandEtaSub.ToolTip = ''
-    Update-NandResultSummary
-    Update-NandBindActions
 }
 
 function Initialize-Todo {
@@ -5383,7 +5514,7 @@ try {
     if ($ScreenshotDir -or $ThemeRegressionDir -or $env:WB_SMOKE -or $env:WB_TODO_TEST -or $env:WB_PROP1_TEST -or $env:WB_NAND_MULTI_TEST) { . (Join-Path $script:WpfDir 'TestSupport.ps1') }
     Initialize-AppShellIdentity
     Initialize-AppIcon
-    # 启动期只加载 TaskStore；其余后端模块与 BakePresets 在页面首次加载时按需加载。
+    # 启动期只加载 TaskStore，其余模块由首帧后的空闲任务或首次导航加载。
     . (Join-Path $script:AppDir 'TaskStore.ps1')
     # SessionRemote 在独立模块作用域中运行，也需要读取统一日志目录。
     foreach ($name in @('Convert-WbLogRootPath', 'Get-WbLogRoots')) {
@@ -5557,6 +5688,7 @@ try {
     $script:Window.Add_Closed({
             if ($script:Closed) { return }
             $script:Closed = $true
+            if ($script:PageWarmupTimer) { $script:PageWarmupTimer.Stop(); $script:PageWarmupQueue.Clear(); $script:TodoDraft = $null }
             Stop-WbLaunchAndProbeServices
             Write-Diag 'Closed'
             try { Stop-NandFolderScan } catch { }
@@ -5606,6 +5738,7 @@ try {
             if ($env:WB_TODO_TEST) { Write-Diag 'Run-TodoFeatures start'; Run-TodoFeatures; Write-Diag 'Run-TodoFeatures done' }
             if ($env:WB_PROP1_TEST) { Write-Diag 'Run-Prop1UxTest start'; Run-Prop1UxTest; Write-Diag 'Run-Prop1UxTest done' }
             if ($env:WB_NAND_MULTI_TEST) { Write-Diag 'Run-NandMultiFolderTest start'; Run-NandMultiFolderTest; Write-Diag 'Run-NandMultiFolderTest done' }
+            Start-WbPageWarmup
             # 到期提醒与统一日志检查延迟到首帧渲染后异步执行，不再阻塞启动路径。
             $script:Window.Dispatcher.BeginInvoke([Action] {
                     Initialize-Notifications

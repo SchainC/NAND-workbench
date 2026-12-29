@@ -1,5 +1,7 @@
 ﻿# AI 用量页面的工作台接入层。数据库和 Claude 文件扫描都只在专用后台 Runspace 中执行。
-function script:Initialize-WbUsageSupport($Root) {
+# 预建视图时不发布 Usage.View，避免 TRAE 后台回调提前触发查询。
+function script:Ensure-WbUsagePresentationModule {
+    if ($script:Usage.PresentationModule) { return }
     $presentationPath = Join-Path $script:WpfDir 'UsagePresentation.ps1'
     if (-not [IO.File]::Exists($presentationPath)) { throw '找不到 UsagePresentation.ps1。' }
     if (-not $script:Usage) {
@@ -10,22 +12,29 @@ function script:Initialize-WbUsageSupport($Root) {
             LastSyncStatus = '尚未扫描'; ScanInterval = [TimeSpan]::FromMinutes(5); App = 'all'
         }
     }
-    if (-not $script:Usage.PresentationModule) {
-        $script:Usage.PresentationModule = New-Module -Name 'WbUsagePresentation' -ArgumentList $presentationPath -ScriptBlock {
-            param($Path)
-            . $Path
-        }
+    $script:Usage.PresentationModule = New-Module -Name 'WbUsagePresentation' -ArgumentList $presentationPath -ScriptBlock {
+        param($Path)
+        . $Path
     }
-    $onQuery = { param($query) Start-WbUsageQuery $query }.GetNewClosure()
-    $onSync = { Start-WbUsageManualSync }.GetNewClosure()
-    $onSettings = { Show-WbUsageSettings }.GetNewClosure()
-    $onOpenOfficial = { Open-WbUsageOfficial }.GetNewClosure()
-    $onCalibrate = { Show-WbUsageCalibration }.GetNewClosure()
-    $script:Usage.View = & $script:Usage.PresentationModule {
+}
+
+function script:Initialize-WbUsageView($Root) {
+    Ensure-WbUsagePresentationModule
+    # 直接保留宿主的函数作用域，不为没有捕获变量的回调创建动态模块。
+    $onQuery = ${function:Start-WbUsageQuery}
+    $onSync = ${function:Start-WbUsageManualSync}
+    $onSettings = ${function:Show-WbUsageSettings}
+    $onOpenOfficial = ${function:Open-WbUsageOfficial}
+    $onCalibrate = ${function:Show-WbUsageCalibration}
+    $script:Usage.PreparedView = & $script:Usage.PresentationModule {
         param($Root, $OnQuery, $OnSync, $OnSettings, $OnOpenOfficial, $OnCalibrate)
-        Initialize-WbUsagePresentation -Root $Root -OnQuery $OnQuery -OnSync $OnSync -OnSettings $OnSettings -OnOpenOfficial $OnOpenOfficial -OnCalibrate $OnCalibrate
+        Initialize-WbUsagePresentation -Root $Root -OnQuery $OnQuery -OnSync $OnSync -OnSettings $OnSettings -OnOpenOfficial $OnOpenOfficial -OnCalibrate $OnCalibrate -DeferClock
     } $Root $onQuery $onSync $onSettings $onOpenOfficial $onCalibrate
-    if ($null -eq $script:Usage.View) { throw 'Initialize-WbUsagePresentation 没有返回页面状态对象。' }
+    if ($null -eq $script:Usage.PreparedView) { throw 'Initialize-WbUsagePresentation 没有返回页面状态对象。' }
+}
+
+function script:Initialize-WbUsageSupport($Root) {
+    if ($script:Usage.PreparedView.Root -ne $Root) { Initialize-WbUsageView $Root }
     $usageDir = Join-Path $script:StateDir 'usage'
     [void][IO.Directory]::CreateDirectory($usageDir)
     $script:Usage.DbPath = Join-Path $usageDir 'usage.db'
@@ -45,6 +54,9 @@ function script:Initialize-WbUsageSupport($Root) {
             if ($null -ne $saved.AutoTrae) { $script:Usage.Settings.AutoTrae = [bool]$saved.AutoTrae }
         } catch { Write-AppLog ('AI 用量设置读取失败：' + $_.Exception.Message) }
     }
+    $script:Usage.View = $script:Usage.PreparedView
+    $script:Usage.PreparedView = $null
+    $script:Usage.View.ClockTimer.Start()
     Connect-WbTraeGuide
     $script:Usage.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Usage.Timer.Interval = [TimeSpan]::FromMilliseconds(120)

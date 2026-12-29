@@ -133,6 +133,10 @@ foreach ($target in $uniqueTargets) {
     }
     [void]$argsList.Add("-out:$outDll")
     foreach ($r in $refs) { [void]$argsList.Add("-reference:$r") }
+    if ($target -eq 'Runtime') {
+        # WbFastSessionParser.StopAndDispose 负责在工作线程中停止 PowerShell 扫描。
+        [void]$argsList.Add("-reference:$([System.Management.Automation.PowerShell].Assembly.Location)")
+    }
     foreach ($s in $sources) { [void]$argsList.Add($s) }
 
     $quotedArgs = @($argsList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })

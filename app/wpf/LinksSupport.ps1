@@ -8,7 +8,7 @@ function script:Ensure-WbLinksLibraryLoaded {
     Add-Type -Path $dllPath
 }
 
-function script:Initialize-WbLinksSupport($Root) {
+function script:Initialize-WbLinksView($Root) {
     Ensure-WbLinksLibraryLoaded
     $ui = @{
         Root              = $Root
@@ -43,7 +43,6 @@ function script:Initialize-WbLinksSupport($Root) {
     $script:Ui.LinksCountText = $ui.CountText
 
     $store = New-Object Workbench.Links.LinkStore($script:StateDir)
-    $items = $store.Load()
     $debounceTimer = [Windows.Threading.DispatcherTimer]::new()
     $debounceTimer.Interval = [TimeSpan]::FromMilliseconds(120)
     $debounceTimer.Add_Tick({
@@ -56,8 +55,8 @@ function script:Initialize-WbLinksSupport($Root) {
         Root                      = $Root
         Ui                        = $ui
         Store                     = $store
-        Items                     = $items
-        Launcher                  = [Workbench.Links.LinkLauncher]::new()
+        Items                     = @()
+        Launcher                  = $null
         LaunchTimer               = [Windows.Threading.DispatcherTimer]::new()
         LastLaunchSeq             = 0L
         LastFailureSeq            = 0L
@@ -257,7 +256,14 @@ function script:Initialize-WbLinksSupport($Root) {
                 Update-WbLinksView
             }
         })
+}
 
+function script:Initialize-WbLinksSupport($Root) {
+    # 首次实际进入时才读取书签及恢复状态，预热期间文件仍可被外部更新。
+    if ($script:Links.Root -ne $Root) { Initialize-WbLinksView $Root }
+    $store = $script:Links.Store
+    $script:Links.Items = $store.Load()
+    if (-not $script:Links.Launcher) { $script:Links.Launcher = [Workbench.Links.LinkLauncher]::new() }
     if ($store.RecoveryRequired) {
         Show-WbLinksNotice ("网址数据文件和备份均无法读取，已暂停写入以保护原文件：" + $store.LastLoadError) 'Error'
     } elseif ($store.RecoveredFromBackup) {
