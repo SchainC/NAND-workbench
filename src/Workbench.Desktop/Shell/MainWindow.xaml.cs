@@ -1,420 +1,634 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Drawing;
+using System.ComponentModel;
 using System.IO;
-using System.Threading.Tasks;
+using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
-using Workbench.Core.Application;
-using Workbench.Core.Common;
-using Workbench.Core.Domain;
+using Workbench.Core.Contracts;
+using Workbench.Desktop.Dialogs;
+using Workbench.Desktop.Features.Links;
 using Forms = System.Windows.Forms;
 
 namespace Workbench.Desktop.Shell
 {
     public partial class MainWindow : Window
     {
-        private readonly App _app;
-        private readonly PrototypeCoordinator _coordinator;
+        private const double ExpandedSidebarWidth = 172.0;
+
+        private readonly App? _app;
+        private readonly WorkbenchServices _services;
+        private readonly Dictionary<WorkbenchPageId, FrameworkElement> _pageCache = new Dictionary<WorkbenchPageId, FrameworkElement>();
+        private readonly Dictionary<WorkbenchPageId, RadioButton> _navButtons;
+
         private Forms.NotifyIcon? _trayIcon;
-        private Icon? _trayIconHandle;
+        private System.Drawing.Icon? _trayIconHandle;
+        private bool _ownsTrayIconHandle;
         private HwndSource? _hwndSource;
-        private bool _firstFrameRecorded;
-        private double _firstFrameMs;
-        private double _totalStartupMs;
         private bool _closingForExit;
+        private bool _closePromptActive;
+        private bool _syncingNav;
+
+        public MainWindow()
+            : this((App?)null, WorkbenchServices.CreateDefault())
+        {
+        }
+
+        public MainWindow(WorkbenchServices services)
+            : this(null, services)
+        {
+        }
 
         public MainWindow(App app)
+            : this(app, app != null && app.Services != null ? app.Services : WorkbenchServices.CreateDefault(app?.Options.StateDir))
         {
-            _app = app ?? throw new ArgumentNullException(nameof(app));
-            _coordinator = new PrototypeCoordinator(taskCount: 30, linkCount: 30);
+        }
+
+        public MainWindow(App? app, WorkbenchServices services)
+        {
+            _app = app;
+            _services = services ?? throw new ArgumentNullException(nameof(services));
 
             InitializeComponent();
+            ThemeResources.Attach(this);
+            RegisterName("ThemeToggleBtn", ThemeToggle);
 
-            TaskGrid.ItemsSource = _coordinator.VisibleTasks;
-            LinksGroupsControl.ItemsSource = _coordinator.LinkGroups;
-            UpdateThemeLabels();
+            _navButtons = new Dictionary<WorkbenchPageId, RadioButton>
+            {
+                { WorkbenchPageId.Overview, NavOverview },
+                { WorkbenchPageId.Nand, NavNand },
+                { WorkbenchPageId.Bake, NavBake },
+                { WorkbenchPageId.Todo, NavTodo },
+                { WorkbenchPageId.Dppm, NavDppm },
+                { WorkbenchPageId.Usage, NavUsage },
+                { WorkbenchPageId.Links, NavLinks },
+                { WorkbenchPageId.Settings, NavSettings },
+                { WorkbenchPageId.UsedBlocks, NavUsedBlocks }
+            };
 
-            SourceInitialized += OnSourceInitialized;
-            ContentRendered += OnContentRendered;
-            Closed += OnWindowClosed;
+            foreach (KeyValuePair<WorkbenchPageId, RadioButton> pair in _navButtons)
+            {
+                WorkbenchPageId id = pair.Key;
+                pair.Value.Checked += (_, _) =>
+                {
+                    if (!_syncingNav) NavigateTo(id);
+                };
+                pair.Value.Click += (_, _) =>
+                {
+                    if (!_syncingNav) NavigateTo(id);
+                };
+            }
+
+            SidebarToggle.Click += (_, _) => ToggleSidebar();
+            ThemeToggle.Click += (_, _) => ToggleTheme();
+            WinMinimize.Click += (_, _) => WindowState = WindowState.Minimized;
+            WinMaximize.Click += (_, _) => ToggleMaximize();
+            WinClose.Click += (_, _) => Close();
+            TitleBar.MouseLeftButtonDown += OnTitleBarMouseLeftButtonDown;
+
+            NoTray = app?.Options.NoTray ?? false;
+            WakeMessageId = app?.WakeMessageId ?? 0u;
+
+            UserPreferences prefs = LoadPreferencesSafe();
+            SetSidebarCollapsed(prefs.SidebarCollapsed, persist: false);
+            ApplyTheme(prefs.Theme, persist: false);
+            SetTodoBadgeCount(TaskGridPageView.CreateSampleDesired(WorkbenchPageId.Todo).Count(r => !r.IsDone));
+
+            NavigateTo(WorkbenchPageId.Overview);
         }
 
-        private void OnSourceInitialized(object? sender, EventArgs e)
-        {
-            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
-            _hwndSource?.AddHook(WndProcHook);
+        public WorkbenchPageId CurrentPageId { get; private set; } = WorkbenchPageId.Overview;
+        public bool SidebarCollapsed { get; private set; }
+        public WorkbenchTheme CurrentTheme { get; private set; }
+        public bool NoTray { get; set; }
+        public uint WakeMessageId { get; set; }
+        public bool ConfirmCloseOnExit { get; set; } = true;
+        public bool CloseToTrayPreference { get; private set; } = true;
+        public int RefreshCount { get; private set; }
+        public bool IsTrayIconCreated => _trayIcon != null;
 
-            if (!_app.Options.NoTray)
+        public Func<WorkbenchPageId, FrameworkElement>? PageFactory { get; set; }
+        public Action<WorkbenchPageId>? PageRefreshedHook { get; set; }
+        public Func<DialogCloseConfirmWindow, DialogCloseChoice>? CloseConfirmChooser { get; set; }
+
+        public IReadOnlyDictionary<WorkbenchPageId, FrameworkElement> PageCache => _pageCache;
+        public IReadOnlyDictionary<WorkbenchPageId, RadioButton> NavButtons => _navButtons;
+        public FrameworkElement? ActivePageView => _pageCache.TryGetValue(CurrentPageId, out FrameworkElement? v) ? v : null;
+
+        public ContentControl PageHostControl => PageHost;
+        public ColumnDefinition SidebarColumnDefinition => SidebarColumn;
+        public double SidebarWidth => SidebarColumn.Width.Value;
+        public Button SidebarToggleButton => SidebarToggle;
+        public StackPanel SidebarNavPanelControl => SidebarNavPanel;
+        public StackPanel SidebarFooterPanelControl => SidebarFooterPanel;
+        public Border NavTodoBadgeControl => NavTodoBadge;
+        public TextBlock NavTodoBadgeTextControl => NavTodoBadgeText;
+        public Button ThemeToggleButton => ThemeToggle;
+        public Border RootLayoutBorder => RootLayout;
+        public TextBlock StatusTextBlock => StatusText;
+        public TextBlock TitleBarHintText => TitleBarHint;
+        public Button MinimizeButton => WinMinimize;
+        public Button MaximizeButton => WinMaximize;
+        public Button CloseButton => WinClose;
+
+        public RadioButton GetNavButton(WorkbenchPageId pageId)
+        {
+            if (_navButtons.TryGetValue(pageId, out RadioButton? rb)) return rb;
+            throw new ArgumentOutOfRangeException(nameof(pageId));
+        }
+
+        public void NavigateTo(WorkbenchPageId pageId)
+        {
+            if (!Enum.IsDefined(typeof(WorkbenchPageId), pageId))
             {
-                InitializeTrayIcon();
+                throw new ArgumentOutOfRangeException(nameof(pageId));
+            }
+
+            if (!_pageCache.TryGetValue(pageId, out FrameworkElement? view) || view == null)
+            {
+                view = PageFactory?.Invoke(pageId) ?? CreateDefaultPage(pageId);
+                if (view == null) throw new InvalidOperationException("PageFactory returned null for " + pageId);
+                _pageCache[pageId] = view;
+            }
+
+            CurrentPageId = pageId;
+            if (!ReferenceEquals(PageHost.Content, view))
+            {
+                PageHost.Content = view;
+            }
+
+            _syncingNav = true;
+            try
+            {
+                foreach (KeyValuePair<WorkbenchPageId, RadioButton> pair in _navButtons)
+                {
+                    pair.Value.IsChecked = pair.Key == pageId;
+                }
+            }
+            finally
+            {
+                _syncingNav = false;
+            }
+
+            TitleBarHint.Text = GetPageTitle(pageId);
+            StatusText.Text = "当前页面：" + GetPageTitle(pageId);
+        }
+
+        public void ToggleSidebar() => SetSidebarCollapsed(!SidebarCollapsed);
+
+        public void SetSidebarCollapsed(bool collapsed, bool persist = true)
+        {
+            SidebarCollapsed = collapsed;
+            SidebarColumn.Width = new GridLength(collapsed ? 0.0 : ExpandedSidebarWidth);
+            SidebarNavPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            SidebarFooterPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            SidebarHeaderRow.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            SidebarContainer.BorderThickness = collapsed ? new Thickness(0) : new Thickness(0, 0, 1, 0);
+            SidebarToggle.ToolTip = collapsed ? "展开导航栏 (Ctrl+B)" : "收起导航栏 (Ctrl+B)";
+            AutomationProperties.SetName(SidebarToggle, collapsed ? "展开导航栏" : "收起导航栏");
+            SidebarToggle.Content = collapsed ? "\uE76C" : "\uE700";
+
+            if (persist) SavePreferences();
+        }
+
+        public void ToggleTheme() =>
+            ApplyTheme(CurrentTheme == WorkbenchTheme.Light ? WorkbenchTheme.Dark : WorkbenchTheme.Light);
+
+        public void ApplyTheme(WorkbenchTheme theme) => ApplyTheme(theme, persist: true);
+
+        public void ApplyTheme(WorkbenchTheme theme, bool persist)
+        {
+            CurrentTheme = theme;
+            if (_app != null)
+            {
+                _app.ApplyTheme(theme);
+            }
+            else
+            {
+                ThemeResources.ApplyGlobalTheme(theme);
+            }
+
+            ThemeResources.Attach(this);
+            ThemeResources.SwapThemeSlot(Resources, theme);
+            ThemeToggle.Content = theme == WorkbenchTheme.Light ? "深色主题" : "浅色主题";
+            ThemeToggle.ToolTip = theme == WorkbenchTheme.Light ? "切换到深色主题" : "切换到浅色主题";
+
+            if (persist) SavePreferences();
+        }
+
+        public void SetTodoBadgeCount(int count)
+        {
+            if (count > 0)
+            {
+                NavTodoBadge.Visibility = Visibility.Visible;
+                NavTodoBadgeText.Text = count > 99 ? "99+" : count.ToString();
+            }
+            else
+            {
+                NavTodoBadge.Visibility = Visibility.Collapsed;
+                NavTodoBadgeText.Text = "0";
             }
         }
 
-        private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            if (_app.WakeMessageId != 0 && (uint)msg == _app.WakeMessageId)
-            {
-                RestoreFromTray();
-                handled = true;
-            }
-            return IntPtr.Zero;
-        }
-
-        private void InitializeTrayIcon()
+        public void SavePreferences()
         {
             try
             {
-                using Stream? iconStream = System.Windows.Application.GetResourceStream(
-                    new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute))?.Stream;
-                if (iconStream != null)
+                _services.Preferences.Save(new UserPreferences
                 {
-                    _trayIconHandle = new Icon(iconStream);
+                    Theme = CurrentTheme,
+                    SidebarCollapsed = SidebarCollapsed
+                });
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "偏好保存失败：" + ex.Message;
+            }
+        }
+
+        public void RefreshActivePage()
+        {
+            RefreshCount++;
+            FrameworkElement? active = ActivePageView;
+            if (active is IShellRefreshable refreshable)
+            {
+                refreshable.RefreshPage();
+            }
+            else if (active is LinksView linksView)
+            {
+                linksView.ViewModel.FlushSearch();
+                linksView.ViewModel.ReloadFromStore();
+            }
+
+            UpdateTodoBadgeFromCachedPages();
+            StatusText.Text = "已刷新：" + GetPageTitle(CurrentPageId) + " · " + DateTime.Now.ToString("HH:mm:ss");
+            PageRefreshedHook?.Invoke(CurrentPageId);
+        }
+
+        public void RefreshCurrentPage() => RefreshActivePage();
+
+        public bool TryHandleShortcut(Key key, ModifierKeys modifiers)
+        {
+            ModifierKeys mods = modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift);
+
+            if (mods == ModifierKeys.Control)
+            {
+                int pageNumber = 0;
+                if (key >= Key.D1 && key <= Key.D9) pageNumber = (int)(key - Key.D1) + 1;
+                else if (key >= Key.NumPad1 && key <= Key.NumPad9) pageNumber = (int)(key - Key.NumPad1) + 1;
+
+                if (pageNumber >= 1 && pageNumber <= 9)
+                {
+                    NavigateTo((WorkbenchPageId)pageNumber);
+                    return true;
                 }
 
-                var menu = new Forms.ContextMenuStrip();
-                menu.Items.Add("打开原型窗口", null, (_, _) => Dispatcher.BeginInvoke(RestoreFromTray));
-                menu.Items.Add("切换浅/深主题", null, (_, _) => Dispatcher.BeginInvoke(ToggleTheme));
-                menu.Items.Add(new Forms.ToolStripSeparator());
-                menu.Items.Add("彻底退出", null, (_, _) => Dispatcher.BeginInvoke(RequestExit));
-
-                _trayIcon = new Forms.NotifyIcon
+                if (key == Key.B)
                 {
-                    Text = "个人工作台 (.NET 10 原型)",
-                    Icon = _trayIconHandle ?? SystemIcons.Application,
-                    ContextMenuStrip = menu,
-                    Visible = true
-                };
-                _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(RestoreFromTray);
+                    ToggleSidebar();
+                    return true;
+                }
+            }
+
+            if (mods == ModifierKeys.None && key == Key.F5)
+            {
+                RefreshActivePage();
+                return true;
+            }
+
+            return false;
+        }
+
+        public void HideToTray() => Hide();
+
+        public void RestoreFromTray()
+        {
+            try
+            {
+                if (!IsVisible) Show();
+                WindowState = WindowState.Normal;
+                Activate();
+                Topmost = true;
+                Topmost = false;
+                Focus();
             }
             catch
             {
-                // 无托盘宿主环境下允许降级。
+                // 窗口句柄尚未创建或正在关闭时忽略激活失败。
             }
         }
 
-        private void RestoreFromTray()
-        {
-            if (!IsVisible) Show();
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Activate();
-            Topmost = true;
-            Topmost = false;
-            Focus();
-        }
+        public void HandleWakeMessage() => RestoreFromTray();
 
-        private void RequestExit()
+        public void RequestExit() => ForceClose();
+
+        public void ForceClose()
         {
             _closingForExit = true;
-            Close();
-        }
-
-        private async void OnContentRendered(object? sender, EventArgs e)
-        {
-            if (_firstFrameRecorded) return;
-            _firstFrameRecorded = true;
-
-            double beforeFrame = _app.StartupWatch.Elapsed.TotalMilliseconds;
-            await WaitNextRenderFrameAsync();
-            double afterFrame = _app.StartupWatch.Elapsed.TotalMilliseconds;
-            _firstFrameMs = Math.Round(afterFrame - beforeFrame, 2);
-            _totalStartupMs = Math.Round(afterFrame, 2);
-
-            UpdateEnvironmentReadouts();
-
-            if (!string.IsNullOrWhiteSpace(_app.Options.BenchOutPath) || _app.Options.SmokeMode)
+            try
             {
-                PrototypeBenchmarkReport report = await RunSelfVerificationAsync();
-                if (!string.IsNullOrWhiteSpace(_app.Options.BenchOutPath))
-                {
-                    report.WriteToFile(_app.Options.BenchOutPath!);
-                }
-
-                if (_app.Options.AutoCloseMs > 0)
-                {
-                    await Task.Delay(_app.Options.AutoCloseMs);
-                }
-
-                _closingForExit = true;
-                int exitCode = report.Passed ? 0 : 1;
                 Close();
-                _app.Shutdown(exitCode);
-                return;
             }
-
-            if (_app.Options.AutoCloseMs > 0)
+            catch (InvalidOperationException)
             {
-                await Task.Delay(_app.Options.AutoCloseMs);
-                RequestExit();
+                // 窗口句柄已销毁时忽略重复关闭。
             }
         }
 
-        private void UpdateEnvironmentReadouts()
+        public void InitializeTrayIcon()
         {
-            DpiScale dpi = VisualTreeHelper.GetDpi(this);
-            int tier = RenderCapability.Tier >> 16;
-            bool isRdp = SystemParameters.IsRemoteSession;
-            string suffix = SingleInstanceIdentity.ComputeSuffix(_app.Options.StateDir);
+            if (NoTray || _trayIcon != null) return;
 
-            EnvironmentSummary.Text =
-                $"渲染模式: {_app.Options.RenderMode} | WPF Tier: {tier} | DPI: {dpi.DpiScaleX:0.##}x ({dpi.DpiScaleY:0.##}y) | RDP: {isRdp} | 互斥后缀: {suffix}";
-
-            var screens = Forms.Screen.AllScreens;
-            var screenSummary = new List<string>(screens.Length);
-            foreach (Forms.Screen s in screens)
+            try
             {
-                screenSummary.Add($"{(s.Primary ? "[主]" : "[副]")}{s.Bounds.Width}x{s.Bounds.Height}");
-            }
-            MonitorInfoText.Text = $"显示器 ({screens.Length}): {string.Join(" / ", screenSummary)}";
+                System.Drawing.Icon? icon = LoadTrayIcon();
+                var menu = new Forms.ContextMenuStrip();
+                menu.Items.Add("打开个人工作台", null, (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray)));
+                menu.Items.Add("彻底退出", null, (_, _) => Dispatcher.BeginInvoke(new Action(RequestExit)));
 
-            (bool medOk, string medName) = VerifyDrawnFont(PrototypeTitle, 500);
-            (bool regOk, string regName) = VerifyDrawnFont(StatusText, 400);
-            FontCheckText.Text = $"字体实绘: Medium(500)={(medOk ? "OK" : "FAIL")} [{medName}] | Regular(400)={(regOk ? "OK" : "FAIL")} [{regName}]";
-
-            StartupTimingText.Text =
-                $"启动耗时: AppInit={_app.AppInitMs:0.0}ms | BAML={_app.MainWindowBamlMs:0.0}ms | FirstFrame={_firstFrameMs:0.0}ms | Total={_totalStartupMs:0.0}ms";
-        }
-
-        private async Task<PrototypeBenchmarkReport> RunSelfVerificationAsync()
-        {
-            var errors = new List<string>();
-            DpiScale dpi = VisualTreeHelper.GetDpi(this);
-            int tier = RenderCapability.Tier >> 16;
-
-            (bool medOk, string medName) = VerifyDrawnFont(PrototypeTitle, 500);
-            (bool regOk, string regName) = VerifyDrawnFont(StatusText, 400);
-            if (!medOk) errors.Add($"Medium(500) 字体未命中 HarmonyOS Sans SC: {medName}");
-            if (!regOk) errors.Add($"Regular(400) 字体未命中 HarmonyOS Sans SC: {regName}");
-
-            // 1. 退订防泄漏 5 帧自检（期望 1,1,1,1,1）
-            var leakCounts = new List<int>(5);
-            for (int i = 0; i < 5; i++)
-            {
-                int fired = 0;
-                var tcs = new TaskCompletionSource<bool>();
-                EventHandler? handler = null;
-                handler = (_, _) =>
+                _trayIcon = new Forms.NotifyIcon
                 {
-                    fired++;
-                    CompositionTarget.Rendering -= handler;
-                    tcs.TrySetResult(true);
+                    Text = "个人工作台",
+                    Icon = icon ?? System.Drawing.SystemIcons.Application,
+                    ContextMenuStrip = menu,
+                    Visible = true
                 };
-                CompositionTarget.Rendering += handler;
-                InvalidateVisual();
-                await tcs.Task;
-                leakCounts.Add(fired);
+                _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
             }
-            bool leakFree = true;
-            foreach (int c in leakCounts)
+            catch
             {
-                if (c != 1) leakFree = false;
+                _trayIcon = null;
             }
-            if (!leakFree) errors.Add("CompositionTarget.Rendering 退订计数异常: " + string.Join(",", leakCounts));
+        }
 
-            // 2. 切主题 10 轮热测（预热 2 轮），并校验 ItemsSource 引用零变化
-            object? sourceBefore = TaskGrid.ItemsSource;
-            bool zeroSourceSwap = true;
-            var themeSamples = new List<double>(10);
-            var sw = new Stopwatch();
-            for (int i = 0; i < 12; i++)
+        public void DisposeTrayIcon()
+        {
+            if (_trayIcon != null)
             {
-                PrototypeTheme next = _app.CurrentTheme == PrototypeTheme.Light ? PrototypeTheme.Dark : PrototypeTheme.Light;
-                sw.Restart();
-                _app.ApplyTheme(next);
-                UpdateThemeLabels();
-                await WaitNextRenderFrameAsync();
-                sw.Stop();
-                if (!ReferenceEquals(sourceBefore, TaskGrid.ItemsSource)) zeroSourceSwap = false;
-                if (i >= 2) themeSamples.Add(sw.Elapsed.TotalMilliseconds);
-            }
-            if (!zeroSourceSwap) errors.Add("切主题导致 TaskGrid.ItemsSource 引用发生变化");
-
-            // 3. 筛选 All <-> Today 20 轮热测（预热 2 轮），原地增量更新零换源
-            var filterSamples = new List<double>(20);
-            for (int i = 0; i < 22; i++)
-            {
-                bool todayOnly = (i % 2 == 0);
-                sw.Restart();
-                _coordinator.SetFilter(todayOnly);
-                UpdateFilterLabel();
-                await WaitNextRenderFrameAsync();
-                sw.Stop();
-                if (!ReferenceEquals(sourceBefore, TaskGrid.ItemsSource)) zeroSourceSwap = false;
-                if (i >= 2) filterSamples.Add(sw.Elapsed.TotalMilliseconds);
-            }
-            _coordinator.SetFilter(false);
-            UpdateFilterLabel();
-            await WaitNextRenderFrameAsync();
-
-            int realizedRows = CountVisualDescendants<DataGridRow>(TaskGrid);
-            var monitors = new List<MonitorSnapshot>();
-            foreach (Forms.Screen s in Forms.Screen.AllScreens)
-            {
-                monitors.Add(new MonitorSnapshot
+                try
                 {
-                    DeviceName = s.DeviceName,
-                    Primary = s.Primary,
-                    Bounds = $"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width}x{s.Bounds.Height}",
-                    WorkingArea = $"{s.WorkingArea.X},{s.WorkingArea.Y},{s.WorkingArea.Width}x{s.WorkingArea.Height}"
-                });
-            }
-
-            return new PrototypeBenchmarkReport
-            {
-                OsVersion = Environment.OSVersion.VersionString,
-                DotNetVersion = Environment.Version.ToString(),
-                RenderMode = _app.Options.RenderMode.ToString(),
-                WpfRenderTier = tier,
-                IsRemoteSession = SystemParameters.IsRemoteSession,
-                DpiScale = $"{dpi.DpiScaleX:0.##}x ({dpi.DpiScaleY:0.##}y)",
-                StateDir = _app.Options.StateDir,
-                SingleInstanceSuffix = SingleInstanceIdentity.ComputeSuffix(_app.Options.StateDir),
-                TrayInitialized = _trayIcon != null,
-                FontMediumVerified = medOk,
-                FontRegularVerified = regOk,
-                FontMediumFamily = medName,
-                FontRegularFamily = regName,
-                RenderingLeakFree = leakFree,
-                RenderingLeakCounts = string.Join(",", leakCounts),
-                RealizedDataGridRows = realizedRows,
-                TotalTaskRows = _coordinator.TotalTaskCount,
-                TotalLinkRows = _coordinator.TotalLinkCount,
-                ThemeSwitchZeroSourceSwap = zeroSourceSwap,
-                AppInitMs = _app.AppInitMs,
-                MainWindowBamlMs = _app.MainWindowBamlMs,
-                FirstFrameMs = _firstFrameMs,
-                TotalStartupMs = _totalStartupMs,
-                ThemeSwitchMs = MetricSummary.FromSamples(themeSamples),
-                FilterSwitchMs = MetricSummary.FromSamples(filterSamples),
-                Monitors = monitors,
-                Errors = errors
-            };
-        }
-
-        private static (bool Ok, string Detail) VerifyDrawnFont(TextBlock textBlock, int expectedWeight)
-        {
-            var tf = new Typeface(textBlock.FontFamily, textBlock.FontStyle, textBlock.FontWeight, textBlock.FontStretch);
-            if (!tf.TryGetGlyphTypeface(out GlyphTypeface? glyph) || glyph == null)
-            {
-                return (false, "TryGetGlyphTypeface=false");
-            }
-
-            string uri = glyph.FontUri?.ToString() ?? string.Empty;
-            int weight = glyph.Weight.ToOpenTypeWeight();
-            bool familyHit = uri.IndexOf("HarmonyOS_Sans_SC", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool weightHit = weight == expectedWeight;
-            return (familyHit && weightHit, $"{Path.GetFileName(uri)} ({weight})");
-        }
-
-        private Task WaitNextRenderFrameAsync()
-        {
-            var tcs = new TaskCompletionSource<bool>();
-            EventHandler? handler = null;
-            handler = (_, _) =>
-            {
-                CompositionTarget.Rendering -= handler;
-                tcs.TrySetResult(true);
-            };
-            CompositionTarget.Rendering += handler;
-            InvalidateVisual();
-            return tcs.Task;
-        }
-
-        private static int CountVisualDescendants<T>(DependencyObject root) where T : DependencyObject
-        {
-            int count = 0;
-            int n = VisualTreeHelper.GetChildrenCount(root);
-            for (int i = 0; i < n; i++)
-            {
-                DependencyObject child = VisualTreeHelper.GetChild(root, i);
-                if (child is T) count++;
-                count += CountVisualDescendants<T>(child);
-            }
-            return count;
-        }
-
-        private void ToggleTheme()
-        {
-            PrototypeTheme next = _app.CurrentTheme == PrototypeTheme.Light
-                ? PrototypeTheme.Dark
-                : PrototypeTheme.Light;
-            _app.ApplyTheme(next);
-            UpdateThemeLabels();
-        }
-
-        private void UpdateThemeLabels()
-        {
-            bool isLight = _app.CurrentTheme == PrototypeTheme.Light;
-            ThemeToggleBtn.Content = isLight ? "深色主题" : "浅色主题";
-            ThemeStatusText.Text = isLight ? "冷白主题" : "深岩主题";
-        }
-
-        private void UpdateFilterLabel()
-        {
-            FilterToggleBtn.Content = _coordinator.FilterTodayOnly
-                ? $"筛选：本日 ({_coordinator.VisibleTasks.Count})"
-                : $"筛选：全部 ({_coordinator.VisibleTasks.Count})";
-        }
-
-        private void OnThemeToggleClick(object sender, RoutedEventArgs e) => ToggleTheme();
-
-        private void OnFilterToggleClick(object sender, RoutedEventArgs e)
-        {
-            _coordinator.SetFilter(!_coordinator.FilterTodayOnly);
-            UpdateFilterLabel();
-        }
-
-        private void OnFolderPickerClick(object sender, RoutedEventArgs e)
-        {
-            var dlg = new Microsoft.Win32.OpenFolderDialog
-            {
-                Title = "选择测试目录（.NET 10 原生 WPF 目录选择器）"
-            };
-            if (dlg.ShowDialog(this) == true)
-            {
-                FolderResultText.Text = "已选择目录：" + dlg.FolderName;
-            }
-        }
-
-        private void OnHideToTrayClick(object sender, RoutedEventArgs e)
-        {
-            if (_trayIcon != null)
-            {
-                Hide();
-                StatusText.Text = "已隐藏到托盘（双击托盘图标可恢复）";
-            }
-        }
-
-        private void OnWindowClosed(object? sender, EventArgs e)
-        {
-            if (_hwndSource != null)
-            {
-                try { _hwndSource.RemoveHook(WndProcHook); } catch { }
-                _hwndSource = null;
-            }
-
-            if (_trayIcon != null)
-            {
-                try { _trayIcon.Visible = false; } catch { }
-                try { _trayIcon.ContextMenuStrip?.Dispose(); } catch { }
-                try { _trayIcon.Dispose(); } catch { }
+                    _trayIcon.Visible = false;
+                    _trayIcon.ContextMenuStrip?.Dispose();
+                    _trayIcon.Dispose();
+                }
+                catch
+                {
+                }
                 _trayIcon = null;
             }
 
             if (_trayIconHandle != null)
             {
-                try { _trayIconHandle.Dispose(); } catch { }
+                if (_ownsTrayIconHandle)
+                {
+                    try { _trayIconHandle.Dispose(); } catch { }
+                }
                 _trayIconHandle = null;
+                _ownsTrayIconHandle = false;
+            }
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
+            _hwndSource?.AddHook(WndProcHook);
+            if (!NoTray) InitializeTrayIcon();
+        }
+
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            base.OnPreviewKeyDown(e);
+            if (!e.Handled && TryHandleShortcut(e.Key, Keyboard.Modifiers))
+            {
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnStateChanged(EventArgs e)
+        {
+            base.OnStateChanged(e);
+            if (WinMaximize != null)
+            {
+                bool maximized = WindowState == WindowState.Maximized;
+                WinMaximize.Content = maximized ? "\uE923" : "\uE922";
+                WinMaximize.ToolTip = maximized ? "还原" : "最大化";
+            }
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (_closingForExit || Environment.HasShutdownStarted) return;
+
+            if (!ConfirmCloseOnExit)
+            {
+                if (CloseToTrayPreference && !NoTray)
+                {
+                    e.Cancel = true;
+                    HideToTray();
+                }
+                return;
             }
 
-            if (_closingForExit)
+            e.Cancel = true;
+            if (_closePromptActive) return;
+            _closePromptActive = true;
+            try
             {
-                _app.Shutdown();
+                var dlg = new DialogCloseConfirmWindow { TrayAvailable = !NoTray };
+                DialogCloseChoice choice;
+                bool remember;
+                if (CloseConfirmChooser != null)
+                {
+                    choice = CloseConfirmChooser(dlg);
+                    remember = dlg.RememberChoice || dlg.DontAsk;
+                }
+                else
+                {
+                    choice = dlg.ShowModal(this);
+                    remember = dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision decision
+                        ? decision.RememberChoice
+                        : dlg.RememberChoice;
+                    if (dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision d) choice = d.Choice;
+                }
+
+                bool effectiveTray = choice == DialogCloseChoice.MinimizeToTray && !NoTray;
+                if (remember)
+                {
+                    ConfirmCloseOnExit = false;
+                    CloseToTrayPreference = effectiveTray;
+                }
+
+                if (choice == DialogCloseChoice.Cancel) return;
+                if (effectiveTray)
+                {
+                    HideToTray();
+                }
+                else
+                {
+                    ForceClose();
+                }
             }
+            finally
+            {
+                _closePromptActive = false;
+            }
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            if (_hwndSource != null)
+            {
+                _hwndSource.RemoveHook(WndProcHook);
+                _hwndSource = null;
+            }
+
+            DisposeTrayIcon();
+            foreach (FrameworkElement page in _pageCache.Values)
+            {
+                if (page is IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+            }
+            _pageCache.Clear();
+
+            base.OnClosed(e);
+        }
+
+        private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (WakeMessageId != 0 && (uint)msg == WakeMessageId)
+            {
+                HandleWakeMessage();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private UserPreferences LoadPreferencesSafe()
+        {
+            try
+            {
+                return _services.Preferences.Load() ?? new UserPreferences();
+            }
+            catch
+            {
+                return new UserPreferences();
+            }
+        }
+
+        private void ToggleMaximize()
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void OnTitleBarMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed) return;
+            if (e.ClickCount == 2)
+            {
+                ToggleMaximize();
+                e.Handled = true;
+                return;
+            }
+
+            try { DragMove(); } catch (InvalidOperationException) { }
+        }
+
+        private FrameworkElement CreateDefaultPage(WorkbenchPageId pageId)
+        {
+            switch (pageId)
+            {
+                case WorkbenchPageId.Overview:
+                    return new TaskGridPageView(_services.TaskRowSync, WorkbenchPageId.Overview);
+                case WorkbenchPageId.Todo:
+                    return new TaskGridPageView(_services.TaskRowSync, WorkbenchPageId.Todo);
+                case WorkbenchPageId.Links:
+                    var vm = new LinksViewModel(
+                        _services.LinkStore,
+                        _services.LinkUrlValidator,
+                        _services.LinkLauncher,
+                        _services.LinkLayoutPlanner,
+                        _services.DialogService ?? new LinkDialogService(),
+                        Dispatcher)
+                    {
+                        OwnerWindow = this
+                    };
+                    return new LinksView(vm);
+                case WorkbenchPageId.Nand:
+                    return new PlaceholderPageView(pageId, "NAND 计时", "NAND 测试计时与完成判定将在后续里程碑从现有工作台迁入。当前为 M1 壳层占位页。");
+                case WorkbenchPageId.Bake:
+                    return new PlaceholderPageView(pageId, "Bake 取样", "Bake 取样计划与提醒将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                case WorkbenchPageId.Dppm:
+                    return new PlaceholderPageView(pageId, "DPPM 计算", "DPPM 不良率计算工具将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                case WorkbenchPageId.Usage:
+                    return new PlaceholderPageView(pageId, "AI 用量", "AI 用量统计与展示将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                case WorkbenchPageId.Settings:
+                    return new PlaceholderPageView(pageId, "设置", "应用设置与数据源配置将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                case WorkbenchPageId.UsedBlocks:
+                default:
+                    return new PlaceholderPageView(pageId, "已用块清单", "已用块清单（预留 M3 迁入，M1 占位页）。");
+            }
+        }
+
+        private void UpdateTodoBadgeFromCachedPages()
+        {
+            if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? todoView) && todoView is TaskGridPageView todoPage)
+            {
+                SetTodoBadgeCount(todoPage.PrimaryRows.Count(r => !r.IsDone));
+            }
+            else if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ovView) && ovView is TaskGridPageView overviewPage)
+            {
+                SetTodoBadgeCount(overviewPage.SecondaryRows.Count(r => !r.IsDone) > 0 ? overviewPage.UnfinishedCount : 0);
+            }
+        }
+
+        private static string GetPageTitle(WorkbenchPageId pageId) => pageId switch
+        {
+            WorkbenchPageId.Overview => "总览",
+            WorkbenchPageId.Nand => "NAND 计时",
+            WorkbenchPageId.Bake => "Bake 取样",
+            WorkbenchPageId.Todo => "待办",
+            WorkbenchPageId.Dppm => "DPPM 计算",
+            WorkbenchPageId.Usage => "AI 用量",
+            WorkbenchPageId.Links => "常用网址",
+            WorkbenchPageId.Settings => "设置",
+            WorkbenchPageId.UsedBlocks => "已用块清单",
+            _ => pageId.ToString()
+        };
+
+        private System.Drawing.Icon? LoadTrayIcon()
+        {
+            try
+            {
+                var uri = new Uri("pack://application:,,,/Workbench.Desktop;component/Assets/app.ico", UriKind.Absolute);
+                System.Windows.Resources.StreamResourceInfo? info = Application.GetResourceStream(uri);
+                if (info?.Stream != null)
+                {
+                    using (info.Stream)
+                    {
+                        using (var ms = new MemoryStream())
+                        {
+                            info.Stream.CopyTo(ms);
+                            ms.Position = 0;
+                            _trayIconHandle = new System.Drawing.Icon(ms);
+                            _ownsTrayIconHandle = true;
+                            return _trayIconHandle;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return System.Drawing.SystemIcons.Application;
         }
     }
 }

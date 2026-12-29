@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Workbench.Core.Common;
+using Workbench.Core.Contracts;
 using Workbench.Core.Domain;
 using Workbench.Core.Infrastructure;
 using Workbench.Desktop.Shell;
@@ -96,7 +97,7 @@ namespace Workbench.Desktop
 
     public partial class App : System.Windows.Application
     {
-        private const int ThemeDictionarySlotIndex = 1;
+        public const int ThemeSlotIndex = ThemeResources.ThemeSlotIndex;
         private static readonly IntPtr HwndBroadcast = new IntPtr(0xFFFF);
 
         private readonly Stopwatch _startupWatch = Stopwatch.StartNew();
@@ -106,7 +107,8 @@ namespace Workbench.Desktop
         private bool _mutexOwned;
 
         public PrototypeLaunchOptions Options { get; private set; } = new PrototypeLaunchOptions();
-        public PrototypeTheme CurrentTheme { get; private set; } = PrototypeTheme.Light;
+        public WorkbenchTheme CurrentTheme { get; private set; } = WorkbenchTheme.Light;
+        public WorkbenchServices? Services { get; set; }
         public uint WakeMessageId => _wakeMessageId;
         public double AppInitMs { get; private set; }
         public double MainWindowBamlMs { get; private set; }
@@ -169,33 +171,22 @@ namespace Workbench.Desktop
             AppInitMs = Math.Round(_startupWatch.Elapsed.TotalMilliseconds, 2);
 
             double tBeforeWindow = _startupWatch.Elapsed.TotalMilliseconds;
-            var mainWindow = new MainWindow(this);
+            var mainWindow = new MainWindow(this, Services ?? WorkbenchServices.CreateDefault(Options.StateDir));
             MainWindowBamlMs = Math.Round(_startupWatch.Elapsed.TotalMilliseconds - tBeforeWindow, 2);
             MainWindow = mainWindow;
             mainWindow.Show();
         }
 
-        public void ApplyTheme(PrototypeTheme theme)
+        public void ApplyTheme(WorkbenchTheme theme)
         {
             CurrentTheme = theme;
-            string source = theme == PrototypeTheme.Dark
-                ? "Resources/Theme.Dark.xaml"
-                : "Resources/Theme.Light.xaml";
+            ThemeResources.ApplyGlobalTheme(theme, Resources);
+            ThemeResources.SwapThemeSlot(Resources, theme);
+        }
 
-            var nextDict = new ResourceDictionary
-            {
-                Source = new Uri(source, UriKind.Relative)
-            };
-
-            var merged = Resources.MergedDictionaries;
-            if (merged.Count > ThemeDictionarySlotIndex)
-            {
-                merged[ThemeDictionarySlotIndex] = nextDict;
-            }
-            else
-            {
-                merged.Add(nextDict);
-            }
+        public void ApplyTheme(PrototypeTheme theme)
+        {
+            ApplyTheme(theme == PrototypeTheme.Dark ? WorkbenchTheme.Dark : WorkbenchTheme.Light);
         }
 
         protected override void OnExit(ExitEventArgs e)
