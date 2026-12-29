@@ -1,0 +1,93 @@
+<UserControl x:Class="Workbench.Desktop.Shell.TaskGridPageView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource Brush.Canvas}"
+             FontFamily="{DynamicResource Font.UI}"
+             TextElement.Foreground="{DynamicResource Brush.Text}">
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="pack://application:,,,/Workbench.Desktop;component/Resources/Controls.xaml"/>
+        <ResourceDictionary Source="pack://application:,,,/Workbench.Desktop;component/Resources/Theme.Light.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </UserControl.Resources>
+
+  <Grid Margin="16,12,16,12">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+
+    <StackPanel Grid.Row="0" Margin="0,0,0,10">
+      <TextBlock x:Name="TaskPageTitle" Text="总览" Style="{StaticResource Text.H1}"/>
+      <TextBlock x:Name="TaskPageSummary" Style="{StaticResource Text.Caption}" Margin="0,4,0,0"/>
+    </StackPanel>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="3*" MinWidth="320"/>
+        <ColumnDefinition Width="10"/>
+        <ColumnDefinition Width="2*" MinWidth="240"/>
+      </Grid.ColumnDefinitions>
+
+      <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="38"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <DockPanel Grid.Row="0" Margin="12,0" LastChildFill="False">
+            <TextBlock Text="任务动态（增量同步主表）" Style="{StaticResource Text.Section}" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+            <TextBlock x:Name="PrimaryCountText" Text="" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Right" DockPanel.Dock="Right"/>
+          </DockPanel>
+          <DataGrid x:Name="TaskGrid" Grid.Row="1" Style="{StaticResource DataGrid.Base}"
+                    EnableRowVirtualization="True" EnableColumnVirtualization="True">
+            <DataGrid.Columns>
+              <DataGridTemplateColumn Header="" Width="36" CanUserSort="False">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <CheckBox IsChecked="{Binding Done, Mode=OneWay}" Style="{StaticResource CheckBox.Grid}" IsHitTestVisible="False" Focusable="False"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="类型" Binding="{Binding Kind}" Width="68" ElementStyle="{StaticResource DataGrid.Text}"/>
+              <DataGridTextColumn Header="标题" Binding="{Binding Title}" Width="*" ElementStyle="{StaticResource Task.TitleText}"/>
+              <DataGridTemplateColumn Header="状态" Width="100" CanUserSort="False">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <Border Style="{StaticResource Task.StatusPill}">
+                      <TextBlock Text="{Binding WorkStatusText}" Style="{StaticResource Task.StatusPillText}"/>
+                    </Border>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="到期" Binding="{Binding Due}" Width="168" ElementStyle="{StaticResource Task.DueText}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </Border>
+
+      <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="38"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <DockPanel Grid.Row="0" Margin="12,0" LastChildFill="False">
+            <TextBlock Text="重点关注（副表）" Style="{StaticResource Text.Section}" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+            <TextBlock x:Name="SecondaryCountText" Text="" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Right" DockPanel.Dock="Right"/>
+          </DockPanel>
+          <DataGrid x:Name="SecondaryTaskGrid" Grid.Row="1" Style="{StaticResource DataGrid.Base}"
+                    EnableRowVirtualization="True" EnableColumnVirtualization="True">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="类型" Binding="{Binding Kind}" Width="56" ElementStyle="{StaticResource DataGrid.Text}"/>
+              <DataGridTextColumn Header="标题" Binding="{Binding Title}" Width="*" ElementStyle="{StaticResource Task.TitleText}"/>
+              <DataGridTextColumn Header="到期" Binding="{Binding Due}" Width="140" ElementStyle="{StaticResource Task.DueText}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

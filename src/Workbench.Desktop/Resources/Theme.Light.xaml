@@ -19,7 +19,23 @@
   <SolidColorBrush x:Key="Brush.Green" Color="#18753B"/>
   <SolidColorBrush x:Key="Brush.GreenSoft" Color="#E8F7ED"/>
   <SolidColorBrush x:Key="Brush.Done" Color="#6D6D77"/>
-  <SolidColorBrush x:Key="Brush.Star" Color="#D97706"/>
+  <SolidColorBrush x:Key="Brush.WarnBg" Color="#FFF5E5"/>
+  <SolidColorBrush x:Key="Brush.NavSelected" Color="#DCE9FA"/>
+  <SolidColorBrush x:Key="Brush.NavIcon" Color="#50647A"/>
+  <SolidColorBrush x:Key="Brush.GridAlt" Color="#FAFAFC"/>
   <SolidColorBrush x:Key="Brush.WindowBorder" Color="#C7C7CF"/>
   <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="Brush.CaptionHover" Color="#14000000"/>
+  <SolidColorBrush x:Key="Brush.CaptionPressed" Color="#24000000"/>
+  <SolidColorBrush x:Key="Brush.Star" Color="#D97706"/>
+  <SolidColorBrush x:Key="Brush.StarMuted" Color="#D0D0D8"/>
+  <SolidColorBrush x:Key="Brush.TagBg" Color="#EEF2F8"/>
+  <SolidColorBrush x:Key="Brush.TagFg" Color="#3B4A62"/>
+  <SolidColorBrush x:Key="Brush.DppmSampleSurface" Color="#FCFDFE"/>
+  <SolidColorBrush x:Key="Brush.DppmStrip" Color="#F2F6FA"/>
+  <SolidColorBrush x:Key="Brush.DppmPassIcon" Color="#15803D"/>
+  <SolidColorBrush x:Key="Brush.DppmWarnIcon" Color="#B45309"/>
+  <SolidColorBrush x:Key="Brush.DppmFailIcon" Color="#DC2626"/>
+  <SolidColorBrush x:Key="Brush.UsageChart" Color="#0891B2"/>
+  <SolidColorBrush x:Key="Brush.Scrim" Color="#5C000000"/>
 </ResourceDictionary>

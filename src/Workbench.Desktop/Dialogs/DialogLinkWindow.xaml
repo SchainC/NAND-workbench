@@ -1,0 +1,43 @@
+<Window x:Class="Workbench.Desktop.Dialogs.DialogLinkWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="新增网址" Width="480"
+        WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize"
+        ShowInTaskbar="False" SizeToContent="WidthAndHeight"
+        WindowStartupLocation="CenterScreen"
+        Background="Transparent" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        FontFamily="{DynamicResource Font.UI}" TextElement.Foreground="{DynamicResource Brush.Text}">
+  <Window.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="pack://application:,,,/Workbench.Desktop;component/Resources/Controls.xaml"/>
+        <ResourceDictionary Source="pack://application:,,,/Workbench.Desktop;component/Resources/Theme.Light.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Window.Resources>
+
+  <Border x:Name="LinkDialogPanel" Style="{StaticResource Dialog.Floating}" Width="480">
+    <StackPanel>
+      <TextBlock x:Name="LinkDialogHeading" Text="新增网址" Style="{StaticResource Text.H2}" Margin="0,0,0,14"/>
+      <TextBlock Text="显示名称 *" Style="{StaticResource Text.Caption}" Margin="0,0,0,4"/>
+      <TextBox x:Name="LinkNameInput" Style="{StaticResource TextBox.Base}" MaxLength="80" AutomationProperties.Name="网址显示名称"/>
+      <TextBlock Text="网址链接 *" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <TextBox x:Name="LinkUrlInput" Style="{StaticResource TextBox.Base}"
+               ToolTip="支持 https:// 或 http://；直接输入域名时默认补全 https://" AutomationProperties.Name="网址链接"/>
+      <Grid Margin="0,10,0,4">
+        <TextBlock Text="分组（可选）" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="LinkGroupHint" Text="留空归入「常用网址」" Style="{StaticResource Text.Caption}"
+                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+      </Grid>
+      <ComboBox x:Name="LinkGroupCombo" IsEditable="True" Style="{StaticResource ComboBox.Editable}"
+                MaxDropDownHeight="200" AutomationProperties.Name="网址分组"/>
+      <TextBlock Text="备注说明（可选）" Style="{StaticResource Text.Caption}" Margin="0,10,0,4"/>
+      <TextBox x:Name="LinkNoteInput" Style="{StaticResource TextBox.Base}" MaxLength="160" AutomationProperties.Name="网址备注"/>
+      <TextBlock x:Name="LinkError" Text="" Style="{StaticResource Text.Error}" Margin="0,6,0,0" MinHeight="18"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <Button x:Name="LinkCancel" Content="取消" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,8,0"/>
+        <Button x:Name="LinkOk" Content="保存" Style="{StaticResource Button.Primary}" MinWidth="84"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
