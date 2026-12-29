@@ -31,7 +31,9 @@ namespace Workbench.Core.Links
             }
 
             string candidate = trimmed;
-            if (trimmed.IndexOf("://", StringComparison.Ordinal) < 0)
+            int schemeSepIdx = trimmed.IndexOf("://", StringComparison.Ordinal);
+            int authorityStart;
+            if (schemeSepIdx < 0)
             {
                 if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) ||
                     trimmed.StartsWith("//", StringComparison.Ordinal) ||
@@ -41,23 +43,30 @@ namespace Workbench.Core.Links
                     return false;
                 }
 
-                int slashIdx = trimmed.IndexOfAny(new[] { '/', '?', '#' });
-                string authority = slashIdx >= 0 ? trimmed.Substring(0, slashIdx) : trimmed;
-                int colonIdx = authority.IndexOf(':');
-                if (colonIdx >= 0)
+                authorityStart = 0;
+                candidate = "https://" + trimmed;
+            }
+            else
+            {
+                string scheme = trimmed.Substring(0, schemeSepIdx);
+                if (!string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 {
-                    string portText = authority.Substring(colonIdx + 1);
-                    if (colonIdx == 0 ||
-                        !int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out int port) ||
-                        port < 1 ||
-                        port > 65535)
-                    {
-                        error = "仅支持 http:// 或 https:// 网址链接。";
-                        return false;
-                    }
+                    error = "仅支持 http:// 或 https:// 网址链接。";
+                    return false;
                 }
 
-                candidate = "https://" + trimmed;
+                authorityStart = schemeSepIdx + 3;
+            }
+
+            int delimIdx = trimmed.IndexOfAny(new[] { '/', '?', '#' }, authorityStart);
+            string authority = delimIdx >= 0
+                ? trimmed.Substring(authorityStart, delimIdx - authorityStart)
+                : trimmed.Substring(authorityStart);
+            if (!IsValidAuthorityPort(authority))
+            {
+                error = "仅支持 http:// 或 https:// 网址链接。";
+                return false;
             }
 
             if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri))
@@ -76,6 +85,66 @@ namespace Workbench.Core.Links
 
             normalized = uri.AbsoluteUri;
             return true;
+        }
+
+        private static bool IsValidAuthorityPort(string authority)
+        {
+            int atIdx = authority.LastIndexOf('@');
+            string hostPort = atIdx >= 0 ? authority.Substring(atIdx + 1) : authority;
+            if (hostPort.Length == 0)
+            {
+                return true;
+            }
+
+            if (hostPort.StartsWith("[", StringComparison.Ordinal))
+            {
+                int closeBracketIdx = hostPort.IndexOf(']');
+                if (closeBracketIdx <= 1)
+                {
+                    return false;
+                }
+
+                string afterBracket = hostPort.Substring(closeBracketIdx + 1);
+                if (afterBracket.Length == 0)
+                {
+                    return true;
+                }
+
+                return afterBracket[0] == ':' && IsValidPort(afterBracket.Substring(1));
+            }
+
+            int colonIdx = hostPort.IndexOf(':');
+            if (colonIdx < 0)
+            {
+                return true;
+            }
+
+            if (colonIdx == 0)
+            {
+                return false;
+            }
+
+            return IsValidPort(hostPort.Substring(colonIdx + 1));
+        }
+
+        private static bool IsValidPort(string portText)
+        {
+            if (portText.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (char ch in portText)
+            {
+                if (ch < '0' || ch > '9')
+                {
+                    return false;
+                }
+            }
+
+            return int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out int port) &&
+                   port >= 1 &&
+                   port <= 65535;
         }
 
         public string SanitizeUrlForLog(string? url)

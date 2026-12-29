@@ -4,7 +4,6 @@ using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Workbench.Core.Contracts;
 using Workbench.Core.Infrastructure;
 
@@ -16,11 +15,18 @@ namespace Workbench.Core.Shell
         private const string SidebarCollapsedKey = "sidebarCollapsed";
 
         private static readonly UTF8Encoding StrictUtf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-        private static readonly JsonSerializerOptions SerializerOptions = new JsonSerializerOptions
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        private static readonly JsonWriterOptions WriterOptions = new JsonWriterOptions
         {
-            WriteIndented = true,
+            Indented = true,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
+
+        private sealed class ExistingPreferencesData
+        {
+            public UserPreferences Preferences { get; } = new UserPreferences();
+            public List<KeyValuePair<string, JsonElement>> UnknownProperties { get; } = new List<KeyValuePair<string, JsonElement>>();
+        }
 
         public string FilePath { get; }
 
@@ -36,35 +42,8 @@ namespace Workbench.Core.Shell
 
         public UserPreferences Load()
         {
-            var prefs = new UserPreferences();
-            JsonObject? root = TryReadExistingObject();
-            if (root == null)
-            {
-                return prefs;
-            }
-
-            if (TryGetPropertyIgnoreCase(root, ThemeKey, out JsonNode? themeNode) &&
-                themeNode is JsonValue themeVal &&
-                themeVal.TryGetValue(out string? themeText))
-            {
-                if (string.Equals(themeText, nameof(WorkbenchTheme.Dark), StringComparison.OrdinalIgnoreCase))
-                {
-                    prefs.Theme = WorkbenchTheme.Dark;
-                }
-                else if (string.Equals(themeText, nameof(WorkbenchTheme.Light), StringComparison.OrdinalIgnoreCase))
-                {
-                    prefs.Theme = WorkbenchTheme.Light;
-                }
-            }
-
-            if (TryGetPropertyIgnoreCase(root, SidebarCollapsedKey, out JsonNode? sidebarNode) &&
-                sidebarNode is JsonValue sidebarVal &&
-                sidebarVal.TryGetValue(out bool collapsed))
-            {
-                prefs.SidebarCollapsed = collapsed;
-            }
-
-            return prefs;
+            ExistingPreferencesData? existing = TryReadExistingData();
+            return existing != null ? existing.Preferences : new UserPreferences();
         }
 
         public void Save(UserPreferences preferences)
@@ -74,43 +53,36 @@ namespace Workbench.Core.Shell
                 throw new ArgumentNullException(nameof(preferences));
             }
 
-            JsonObject root = TryReadExistingObject() ?? new JsonObject();
-
-            var keysToRemove = new List<string>();
-            foreach (KeyValuePair<string, JsonNode?> kvp in root)
-            {
-                if (string.Equals(kvp.Key, ThemeKey, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(kvp.Key, SidebarCollapsedKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    keysToRemove.Add(kvp.Key);
-                }
-            }
-
-            foreach (string key in keysToRemove)
-            {
-                root.Remove(key);
-            }
+            ExistingPreferencesData? existing = TryReadExistingData();
 
             string themeName = preferences.Theme == WorkbenchTheme.Dark
                 ? nameof(WorkbenchTheme.Dark)
                 : nameof(WorkbenchTheme.Light);
 
-            var ordered = new JsonObject
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
             {
-                [ThemeKey] = themeName,
-                [SidebarCollapsedKey] = preferences.SidebarCollapsed
-            };
+                writer.WriteStartObject();
+                writer.WriteString(ThemeKey, themeName);
+                writer.WriteBoolean(SidebarCollapsedKey, preferences.SidebarCollapsed);
 
-            foreach (KeyValuePair<string, JsonNode?> kvp in root)
-            {
-                ordered[kvp.Key] = kvp.Value?.DeepClone();
+                if (existing != null)
+                {
+                    foreach (KeyValuePair<string, JsonElement> kvp in existing.UnknownProperties)
+                    {
+                        writer.WritePropertyName(kvp.Key);
+                        kvp.Value.WriteTo(writer);
+                    }
+                }
+
+                writer.WriteEndObject();
             }
 
-            string json = ordered.ToJsonString(SerializerOptions);
+            string json = Utf8NoBom.GetString(buffer.ToArray());
             AtomicJsonWriter.WriteAtomic(FilePath, json);
         }
 
-        private JsonObject? TryReadExistingObject()
+        private ExistingPreferencesData? TryReadExistingData()
         {
             try
             {
@@ -126,27 +98,140 @@ namespace Workbench.Core.Shell
                     text = text.Substring(1);
                 }
 
-                JsonNode? node = JsonNode.Parse(text);
-                return node as JsonObject;
+                using JsonDocument doc = JsonDocument.Parse(text);
+                JsonElement root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
+                if (!ValidateJsonElement(root))
+                {
+                    return null;
+                }
+
+                var data = new ExistingPreferencesData();
+                bool seenTheme = false;
+                bool seenSidebar = false;
+
+                foreach (JsonProperty prop in root.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, ThemeKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (seenTheme)
+                        {
+                            return null;
+                        }
+                        seenTheme = true;
+
+                        if (prop.Value.ValueKind == JsonValueKind.String)
+                        {
+                            string? themeText = prop.Value.GetString();
+                            if (string.Equals(themeText, nameof(WorkbenchTheme.Dark), StringComparison.OrdinalIgnoreCase))
+                            {
+                                data.Preferences.Theme = WorkbenchTheme.Dark;
+                            }
+                            else if (string.Equals(themeText, nameof(WorkbenchTheme.Light), StringComparison.OrdinalIgnoreCase))
+                            {
+                                data.Preferences.Theme = WorkbenchTheme.Light;
+                            }
+                        }
+                    }
+                    else if (string.Equals(prop.Name, SidebarCollapsedKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (seenSidebar)
+                        {
+                            return null;
+                        }
+                        seenSidebar = true;
+
+                        if (prop.Value.ValueKind == JsonValueKind.True || prop.Value.ValueKind == JsonValueKind.False)
+                        {
+                            data.Preferences.SidebarCollapsed = prop.Value.GetBoolean();
+                        }
+                    }
+                    else
+                    {
+                        data.UnknownProperties.Add(new KeyValuePair<string, JsonElement>(prop.Name, prop.Value.Clone()));
+                    }
+                }
+
+                return data;
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is JsonException || ex is DecoderFallbackException)
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is UnauthorizedAccessException ||
+                ex is JsonException ||
+                ex is ArgumentException ||
+                ex is FormatException ||
+                ex is InvalidOperationException ||
+                ex is DecoderFallbackException)
             {
                 return null;
             }
         }
 
-        private static bool TryGetPropertyIgnoreCase(JsonObject obj, string name, out JsonNode? value)
+        private static bool ValidateJsonElement(JsonElement element)
         {
-            foreach (KeyValuePair<string, JsonNode?> kvp in obj)
+            switch (element.ValueKind)
             {
-                if (string.Equals(kvp.Key, name, StringComparison.OrdinalIgnoreCase))
+                case JsonValueKind.Object:
+                    var keys = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (JsonProperty prop in element.EnumerateObject())
+                    {
+                        if (HasUnpairedSurrogate(prop.Name) || !keys.Add(prop.Name))
+                        {
+                            return false;
+                        }
+                        if (!ValidateJsonElement(prop.Value))
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+
+                case JsonValueKind.Array:
+                    foreach (JsonElement item in element.EnumerateArray())
+                    {
+                        if (!ValidateJsonElement(item))
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+
+                case JsonValueKind.String:
+                    return !HasUnpairedSurrogate(element.GetString());
+
+                default:
+                    return true;
+            }
+        }
+
+        private static bool HasUnpairedSurrogate(string? s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsHighSurrogate(c))
                 {
-                    value = kvp.Value;
+                    if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1]))
+                    {
+                        return true;
+                    }
+                    i++;
+                }
+                else if (char.IsLowSurrogate(c))
+                {
                     return true;
                 }
             }
 
-            value = null;
             return false;
         }
     }

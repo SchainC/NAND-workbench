@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Workbench.Core.Contracts;
 using Workbench.Core.Links;
@@ -56,6 +57,22 @@ namespace Workbench.Tests.Core.M1
             Assert.True(validator.TryNormalizeUrl("http://10.0.0.10:8080/lab", out string norm2, out _));
             Assert.Equal("http://10.0.0.10:8080/lab", norm2);
 
+            string[] goodUrls =
+            {
+                "https://example.com",
+                "https://example.com:80",
+                "https://example.com:443",
+                "http://example.com:8080/x",
+                "https://[::1]:8080/x",
+                "https://[::1]/x"
+            };
+            foreach (string good in goodUrls)
+            {
+                Assert.True(validator.TryNormalizeUrl(good, out string ng, out string eg), $"Should accept [{good}]: {eg}");
+                Assert.False(string.IsNullOrEmpty(ng));
+                Assert.Equal(string.Empty, eg);
+            }
+
             string[] badUrls =
             {
                 "",
@@ -73,7 +90,16 @@ namespace Workbench.Tests.Core.M1
                 "example.com:65536",
                 "example.com:abc",
                 "example.com:+80",
-                ":8080"
+                ":8080",
+                "https://example.com:0",
+                "http://example.com:0/path",
+                "https://example.com:",
+                "https://example.com:/a",
+                "https://example.com:70000",
+                "https://example.com:abc",
+                "https://[::1]:0",
+                "https://[::1]:",
+                "http://user@example.com:0/"
             };
 
             foreach (string bad in badUrls)
@@ -168,18 +194,32 @@ namespace Workbench.Tests.Core.M1
 
             // Capacity 1 fills while worker is blocked on the first item
             Assert.True(launcher.EnqueueOpenUrl("https://second.example", "Second", out _, out _));
-            Assert.False(launcher.EnqueueOpenUrl("https://third.example", "Third", out _, out string err));
-            Assert.False(string.IsNullOrEmpty(err));
+            Assert.False(launcher.EnqueueOpenUrl("https://third.example", "Third", out long rejectedUrlSeq, out string errUrl));
+            Assert.False(string.IsNullOrEmpty(errUrl));
+            Assert.False(launcher.EnqueueOpenDataFolder(Path.Combine(_runDir, "links.json"), _runDir, out long rejectedFolderSeq, out string errFolder));
+            Assert.False(string.IsNullOrEmpty(errFolder));
+            Assert.True(launcher.HasPendingWork);
 
             gate.Set();
             var deadline = DateTime.UtcNow.AddSeconds(5);
-            int total = 0;
-            while (total < 2 && DateTime.UtcNow < deadline)
+            var drained = new List<LinkLaunchResult>();
+            while (drained.Count < 4 && DateTime.UtcNow < deadline)
             {
-                total += launcher.DrainResults().Count;
+                drained.AddRange(launcher.DrainResults());
                 Thread.Sleep(10);
             }
-            Assert.Equal(2, total);
+            Assert.Equal(4, drained.Count);
+            Assert.False(launcher.HasPendingWork);
+
+            LinkLaunchResult rejectedUrl = Assert.Single(drained, r => r.RequestSeq == rejectedUrlSeq);
+            Assert.Equal(LinkLaunchStatus.RejectedQueueFull, rejectedUrl.Status);
+            Assert.Equal(LinkLaunchKind.Url, rejectedUrl.Kind);
+            Assert.Equal(errUrl, rejectedUrl.Message);
+
+            LinkLaunchResult rejectedFolder = Assert.Single(drained, r => r.RequestSeq == rejectedFolderSeq);
+            Assert.Equal(LinkLaunchStatus.RejectedQueueFull, rejectedFolder.Status);
+            Assert.Equal(LinkLaunchKind.DataFolder, rejectedFolder.Kind);
+            Assert.Equal(errFolder, rejectedFolder.Message);
         }
 
         [Fact]
@@ -195,7 +235,7 @@ namespace Workbench.Tests.Core.M1
             string existingDir = Path.Combine(_runDir, "existing-dir");
             Directory.CreateDirectory(existingDir);
             string existingFile = Path.Combine(existingDir, "links.json");
-            File.WriteAllText(existingFile, "{}");
+            File.WriteAllText(existingFile, "{}", new UTF8Encoding(false));
 
             Assert.True(launcher.EnqueueOpenDataFolder(existingFile, existingDir, out _, out _));
             LinkLaunchResult rFile = WaitForSingleResult(launcher);

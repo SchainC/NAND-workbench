@@ -819,5 +819,285 @@ namespace Workbench.Tests.Core.M1
             Assert.Contains(finalItems, x => x.Id == "seed");
             Assert.Empty(GetOwnTempAndLockFiles(dir));
         }
+
+        [Fact]
+        public void ExternallyCreatedFutureVersion_AfterEmptyLoad_ReportsFutureVersionAcrossAllFiveWrites()
+        {
+            foreach (string target in new[] { "primary", "backup" })
+            {
+                foreach (string kind in new[] { "Save", "Upsert", "Delete", "RenameGroup", "MoveInGroup" })
+                {
+                    string dir = SubDir($"empty-load-v2-{target}-{kind}");
+                    var store = new LinkStore(dir);
+                    Assert.Empty(store.Load());
+                    Assert.Equal(LinkLoadErrorKind.Missing, store.LastLoadErrorKind);
+
+                    string tamperPath = target == "primary" ? store.FilePath : store.BackupPath;
+                    WriteUtf8(tamperPath, "{\"version\":2,\"items\":[]}");
+                    byte[]? mainSnap = ReadBytesOrNull(store.FilePath);
+                    byte[]? bakSnap = ReadBytesOrNull(store.BackupPath);
+
+                    var probe = NewLink("新", "https://new.example", "测试源组", "", "probe-id");
+                    Assert.ThrowsAny<InvalidOperationException>(() => InvokeWriteEntry(kind, store, probe));
+                    Assert.True(store.RecoveryRequired, $"{target}/{kind} must set RecoveryRequired=true");
+                    Assert.Equal(LinkLoadErrorKind.FutureVersion, store.LastLoadErrorKind);
+                    Assert.Equal(mainSnap, ReadBytesOrNull(store.FilePath));
+                    Assert.Equal(bakSnap, ReadBytesOrNull(store.BackupPath));
+                }
+            }
+        }
+
+        [Fact]
+        public void ExternallyCreatedFutureVersionBackup_AfterV1LoadWithoutBackup_PrioritizesFutureVersion()
+        {
+            foreach (bool alsoModifyPrimaryToV1 in new[] { false, true })
+            {
+                foreach (string kind in new[] { "Save", "Upsert", "Delete", "RenameGroup", "MoveInGroup" })
+                {
+                    string dir = SubDir($"v1-nobak-v2bak-{alsoModifyPrimaryToV1}-{kind}");
+                    WriteUtf8(Path.Combine(dir, "links.json"), @"{
+  ""version"": 1,
+  ""items"": [
+    { ""id"": ""probe-id"", ""name"": ""初始"", ""url"": ""https://one.example"", ""group"": ""测试源组"", ""note"": """", ""sortOrder"": 0, ""createdAt"": """", ""updatedAt"": """" }
+  ]
+}");
+                    var store = new LinkStore(dir);
+                    Assert.Single(store.Load());
+                    Assert.False(File.Exists(store.BackupPath));
+
+                    if (alsoModifyPrimaryToV1)
+                    {
+                        WriteUtf8(store.FilePath, @"{
+  ""version"": 1,
+  ""items"": [
+    { ""id"": ""ext-v1"", ""name"": ""外部v1"", ""url"": ""https://ext.example"", ""group"": ""其他"", ""note"": """", ""sortOrder"": 0, ""createdAt"": """", ""updatedAt"": """" }
+  ]
+}");
+                    }
+
+                    WriteUtf8(store.BackupPath, "{\"version\":2,\"items\":[]}");
+                    byte[]? mainSnap = ReadBytesOrNull(store.FilePath);
+                    byte[]? bakSnap = ReadBytesOrNull(store.BackupPath);
+
+                    var probe = NewLink("新", "https://new.example", "测试源组", "", "probe-id");
+                    Assert.ThrowsAny<InvalidOperationException>(() => InvokeWriteEntry(kind, store, probe));
+                    Assert.True(store.RecoveryRequired, $"modifyPrimary={alsoModifyPrimaryToV1}/{kind} must set RecoveryRequired=true");
+                    Assert.Equal(LinkLoadErrorKind.FutureVersion, store.LastLoadErrorKind);
+                    Assert.Equal(mainSnap, ReadBytesOrNull(store.FilePath));
+                    Assert.Equal(bakSnap, ReadBytesOrNull(store.BackupPath));
+                }
+            }
+        }
+
+        [Fact]
+        public void UpsertDeleteMoveInGroup_RejectWhitespacePaddedIds_AndLeaveExistingUntouched()
+        {
+            string dir = SubDir("ws-id-reject");
+            var store = new LinkStore(dir);
+            store.Load();
+            store.Upsert(NewLink("Alpha", "https://alpha.example", "G1", "", "a"));
+            store.Upsert(NewLink("Beta", "https://beta.example", "G1", "", "b"));
+            byte[] mainBefore = File.ReadAllBytes(store.FilePath);
+            byte[] bakBefore = File.ReadAllBytes(store.BackupPath);
+
+            foreach (string badId in new[] { " a ", "\ta", "a ", "   " })
+            {
+                Assert.Throws<ArgumentException>(() => store.Upsert(NewLink("Overwrite", "https://evil.example", "G1", "", badId)));
+                Assert.Throws<ArgumentException>(() => store.Delete(badId));
+                Assert.Throws<ArgumentException>(() => store.MoveInGroup(badId, 1));
+                Assert.False(store.RecoveryRequired);
+                Assert.Equal(mainBefore, File.ReadAllBytes(store.FilePath));
+                Assert.Equal(bakBefore, File.ReadAllBytes(store.BackupPath));
+            }
+
+            // Blank/null ID in Upsert still generates a new ID per existing contract
+            LinkItem addedEmpty = store.Upsert(NewLink("BlankId", "https://blank.example", "G1", "", ""));
+            Assert.False(string.IsNullOrWhiteSpace(addedEmpty.Id));
+            Assert.NotEqual("a", addedEmpty.Id);
+            LinkItem addedNull = store.Upsert(NewLink("NullId", "https://null.example", "G1", "", null!));
+            Assert.False(string.IsNullOrWhiteSpace(addedNull.Id));
+            Assert.Equal(4, new LinkStore(dir).Load().Count);
+        }
+
+        private (LinkStore Store, byte[] PrimaryBefore, byte[] BackupBefore) CreateTwoSaveSeedStore(string name)
+        {
+            string dir = SubDir(name);
+            var store = new LinkStore(dir);
+            store.Load();
+            store.Upsert(NewLink("One", "https://one.example", "G1", "", "1"));
+            store.Upsert(NewLink("Two", "https://two.example", "G1", "", "2"));
+            return (store, File.ReadAllBytes(store.FilePath), File.ReadAllBytes(store.BackupPath));
+        }
+
+        [Fact]
+        public void KeepEvictedOldPrimary_NotClearedOnIoError_AfterPrimaryRollbackFailure()
+        {
+            (LinkStore store, byte[] priBefore, _) = CreateTwoSaveSeedStore("keep-evicted-line693");
+            LinkStore.CommitState? captured = null;
+            int evictedProbeCount = 0;
+
+            store.TestCommitHook = (stage, commit) =>
+            {
+                captured = commit;
+                if (stage == "before-backup-replace")
+                {
+                    WriteUtf8(store.BackupPath, "{\"version\":2,\"items\":[]}");
+                }
+                else if (stage == "before-primary-rollback")
+                {
+                    WriteUtf8(store.FilePath, "{\"version\":2,\"items\":[]}");
+                }
+            };
+            store.TestPathPresenceProbe = (string path, out string error) =>
+            {
+                error = string.Empty;
+                if (captured != null && string.Equals(path, captured.EvictedOldPrimary, StringComparison.OrdinalIgnoreCase))
+                {
+                    evictedProbeCount++;
+                    if (evictedProbeCount == 1)
+                    {
+                        return LinkStore.DiskReadStatus.Ok;
+                    }
+                    error = "simulated probe IO failure";
+                    return LinkStore.DiskReadStatus.IoError;
+                }
+                return File.Exists(path) ? LinkStore.DiskReadStatus.Ok : LinkStore.DiskReadStatus.Missing;
+            };
+
+            Assert.ThrowsAny<InvalidOperationException>(() =>
+                store.Upsert(NewLink("Three", "https://three.example", "G1", "", "3")));
+
+            Assert.NotNull(captured);
+            Assert.True(evictedProbeCount >= 2);
+            Assert.True(captured!.KeepEvictedOldPrimary);
+            Assert.True(File.Exists(captured.EvictedOldPrimary));
+            Assert.Equal(priBefore, File.ReadAllBytes(captured.EvictedOldPrimary));
+        }
+
+        [Fact]
+        public void KeepEvictedOldPrimary_NotClearedOnIoError_InFallbackBranch()
+        {
+            (LinkStore store, byte[] priBefore, _) = CreateTwoSaveSeedStore("keep-evicted-line706");
+            LinkStore.CommitState? captured = null;
+            int evictedProbeCount = 0;
+
+            store.TestCommitHook = (stage, commit) =>
+            {
+                captured = commit;
+                if (stage == "before-backup-replace")
+                {
+                    WriteUtf8(store.BackupPath, "{\"version\":2,\"items\":[]}");
+                }
+            };
+            store.TestPathPresenceProbe = (string path, out string error) =>
+            {
+                error = string.Empty;
+                if (captured != null && string.Equals(path, captured.EvictedOldPrimary, StringComparison.OrdinalIgnoreCase))
+                {
+                    evictedProbeCount++;
+                    error = "simulated probe IO failure";
+                    return LinkStore.DiskReadStatus.IoError;
+                }
+                return File.Exists(path) ? LinkStore.DiskReadStatus.Ok : LinkStore.DiskReadStatus.Missing;
+            };
+
+            Assert.ThrowsAny<InvalidOperationException>(() =>
+                store.Upsert(NewLink("Three", "https://three.example", "G1", "", "3")));
+
+            Assert.NotNull(captured);
+            Assert.True(evictedProbeCount >= 2);
+            Assert.True(captured!.KeepEvictedOldPrimary);
+            Assert.True(File.Exists(captured.EvictedOldPrimary));
+            Assert.Equal(priBefore, File.ReadAllBytes(captured.EvictedOldPrimary));
+            Assert.Contains("无法确认", store.LastLoadError);
+        }
+
+        [Fact]
+        public void KeepEvictedOldPrimary_NotClearedOnIoError_InRestoreStagingBak()
+        {
+            (LinkStore store, byte[] priBefore, _) = CreateTwoSaveSeedStore("keep-evicted-line1025");
+            LinkStore.CommitState? captured = null;
+            FileStream? evictedLock = null;
+            int evictedProbeCount = 0;
+
+            try
+            {
+                store.TestCommitHook = (stage, commit) =>
+                {
+                    captured = commit;
+                    if (stage == "before-backup-replace")
+                    {
+                        WriteUtf8(store.BackupPath, "{\"version\":2,\"items\":[]}");
+                    }
+                    else if (stage == "after-restore-replace")
+                    {
+                        evictedLock = new FileStream(commit.EvictedOldPrimary, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    }
+                };
+                store.TestPathPresenceProbe = (string path, out string error) =>
+                {
+                    error = string.Empty;
+                    if (captured != null && string.Equals(path, captured.EvictedOldPrimary, StringComparison.OrdinalIgnoreCase))
+                    {
+                        evictedProbeCount++;
+                        error = "simulated probe IO failure";
+                        return LinkStore.DiskReadStatus.IoError;
+                    }
+                    return File.Exists(path) ? LinkStore.DiskReadStatus.Ok : LinkStore.DiskReadStatus.Missing;
+                };
+
+                Assert.ThrowsAny<InvalidOperationException>(() =>
+                    store.Upsert(NewLink("Three", "https://three.example", "G1", "", "3")));
+            }
+            finally
+            {
+                evictedLock?.Dispose();
+            }
+
+            Assert.NotNull(captured);
+            Assert.True(evictedProbeCount >= 1);
+            Assert.True(captured!.KeepEvictedOldPrimary);
+            Assert.True(File.Exists(captured.EvictedOldPrimary));
+            Assert.Equal(priBefore, File.ReadAllBytes(captured.EvictedOldPrimary));
+        }
+
+        [Fact]
+        public void KeepStagingBak_NotClearedOnIoError_AfterBackupRestoreRefused()
+        {
+            (LinkStore store, _, _) = CreateTwoSaveSeedStore("keep-staging-bak-line648");
+            LinkStore.CommitState? captured = null;
+            bool inPostRestore = false;
+
+            store.TestCommitHook = (stage, commit) =>
+            {
+                captured = commit;
+                if (stage == "before-backup-replace")
+                {
+                    WriteUtf8(store.BackupPath, "{\"version\":1,\"items\":[{\"id\":\"alt\",\"name\":\"Alt\",\"url\":\"https://alt.example\"}]}");
+                }
+                else if (stage == "before-restore-staging-bak")
+                {
+                    WriteUtf8(store.BackupPath, "{\"version\":2,\"items\":[]}");
+                    inPostRestore = true;
+                }
+            };
+            store.TestPathPresenceProbe = (string path, out string error) =>
+            {
+                error = string.Empty;
+                if (inPostRestore && captured != null && string.Equals(path, captured.StagingBak, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "simulated stagingBak probe IO failure";
+                    return LinkStore.DiskReadStatus.IoError;
+                }
+                return File.Exists(path) ? LinkStore.DiskReadStatus.Ok : LinkStore.DiskReadStatus.Missing;
+            };
+
+            Assert.ThrowsAny<InvalidOperationException>(() =>
+                store.Upsert(NewLink("Three", "https://three.example", "G1", "", "3")));
+
+            Assert.NotNull(captured);
+            Assert.True(captured!.KeepStagingBak);
+            Assert.True(File.Exists(captured.StagingBak));
+        }
     }
 }
