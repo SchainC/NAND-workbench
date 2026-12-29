@@ -455,21 +455,23 @@ namespace Workbench.Desktop.Shell
             {
                 var dlg = new DialogCloseConfirmWindow { TrayAvailable = !NoTray };
                 DialogCloseChoice choice;
-                bool remember;
                 if (CloseConfirmChooser != null)
                 {
                     choice = CloseConfirmChooser(dlg);
-                    remember = dlg.RememberChoice || dlg.DontAsk;
                 }
                 else
                 {
                     choice = dlg.ShowModal(this);
-                    remember = dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision decision
-                        ? decision.RememberChoice
-                        : dlg.RememberChoice;
                     if (dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision d) choice = d.Choice;
                 }
 
+                if (choice == DialogCloseChoice.Cancel) return;
+
+                bool remember = CloseConfirmChooser != null
+                    ? (dlg.RememberChoice || dlg.DontAsk)
+                    : (dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision decision
+                        ? decision.RememberChoice
+                        : dlg.RememberChoice);
                 bool effectiveTray = choice == DialogCloseChoice.MinimizeToTray && !NoTray;
                 if (remember)
                 {
@@ -477,14 +479,15 @@ namespace Workbench.Desktop.Shell
                     CloseToTrayPreference = effectiveTray;
                 }
 
-                if (choice == DialogCloseChoice.Cancel) return;
                 if (effectiveTray)
                 {
+                    e.Cancel = true;
                     HideToTray();
                 }
                 else
                 {
-                    ForceClose();
+                    _closingForExit = true;
+                    e.Cancel = false;
                 }
             }
             finally
@@ -796,10 +799,6 @@ namespace Workbench.Desktop.Shell
             if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? todoView) && todoView is TaskGridPageView todoPage)
             {
                 SetTodoBadgeCount(todoPage.PrimaryRows.Count(r => !r.IsDone));
-            }
-            else if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ovView) && ovView is TaskGridPageView overviewPage)
-            {
-                SetTodoBadgeCount(overviewPage.SecondaryRows.Count(r => !r.IsDone) > 0 ? overviewPage.UnfinishedCount : 0);
             }
         }
 

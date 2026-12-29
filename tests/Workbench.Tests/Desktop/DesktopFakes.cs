@@ -235,6 +235,8 @@ namespace Workbench.Tests.Desktop
         public int DeleteCalls { get; private set; }
         public int RenameCalls { get; private set; }
         public int MoveCalls { get; private set; }
+        public Action<string>? BeforeWriteHook { get; set; }
+        public Action<string>? AfterWriteHook { get; set; }
 
         public List<LinkItem> Snapshot() => _items.Select(i => i.Clone()).ToList();
 
@@ -253,7 +255,7 @@ namespace Workbench.Tests.Desktop
         public void Save(IEnumerable<LinkItem> items)
         {
             SaveCalls++;
-            EnsureWritable();
+            EnsureWritable("Save");
             _items.Clear();
             int order = 0;
             foreach (LinkItem item in items ?? Enumerable.Empty<LinkItem>())
@@ -263,12 +265,13 @@ namespace Workbench.Tests.Desktop
                 copy.SortOrder = order++;
                 _items.Add(copy);
             }
+            AfterWriteHook?.Invoke("Save");
         }
 
         public LinkItem Upsert(LinkItem input)
         {
             UpsertCalls++;
-            EnsureWritable();
+            EnsureWritable("Upsert");
             if (input == null) throw new ArgumentNullException(nameof(input));
             string name = (input.Name ?? string.Empty).Trim();
             if (name.Length == 0) throw new ArgumentException("请填写显示名称。");
@@ -290,6 +293,7 @@ namespace Workbench.Tests.Desktop
                 existing.Group = group;
                 existing.Note = input.Note ?? string.Empty;
                 existing.UpdatedAt = nowIso;
+                AfterWriteHook?.Invoke("Upsert");
                 return existing.Clone();
             }
 
@@ -306,20 +310,23 @@ namespace Workbench.Tests.Desktop
                 UpdatedAt = nowIso
             };
             _items.Add(created);
+            AfterWriteHook?.Invoke("Upsert");
             return created.Clone();
         }
 
         public bool Delete(string id)
         {
             DeleteCalls++;
-            EnsureWritable();
-            return _items.RemoveAll(i => string.Equals(i.Id, id, StringComparison.Ordinal)) > 0;
+            EnsureWritable("Delete");
+            bool removed = _items.RemoveAll(i => string.Equals(i.Id, id, StringComparison.Ordinal)) > 0;
+            AfterWriteHook?.Invoke("Delete");
+            return removed;
         }
 
         public int RenameGroup(string oldGroup, string newGroup)
         {
             RenameCalls++;
-            EnsureWritable();
+            EnsureWritable("RenameGroup");
             string source = (oldGroup ?? string.Empty).Trim();
             string target = (newGroup ?? string.Empty).Trim();
             if (source.Length == 0 || string.Equals(source, LinkItem.DefaultGroup, StringComparison.OrdinalIgnoreCase))
@@ -352,13 +359,14 @@ namespace Workbench.Tests.Desktop
                 item.Group = target;
                 item.UpdatedAt = nowIso;
             }
+            AfterWriteHook?.Invoke("RenameGroup");
             return changed.Count;
         }
 
         public bool MoveInGroup(string id, int delta)
         {
             MoveCalls++;
-            EnsureWritable();
+            EnsureWritable("MoveInGroup");
             LinkItem? targetItem = _items.FirstOrDefault(i => string.Equals(i.Id, id, StringComparison.Ordinal));
             if (targetItem == null || delta == 0) return false;
 
@@ -381,6 +389,7 @@ namespace Workbench.Tests.Desktop
                 groupItems[i].SortOrder = i;
                 groupItems[i].UpdatedAt = nowIso;
             }
+            AfterWriteHook?.Invoke("MoveInGroup");
             return true;
         }
 
@@ -459,8 +468,9 @@ namespace Workbench.Tests.Desktop
             });
         }
 
-        private void EnsureWritable()
+        private void EnsureWritable(string operation)
         {
+            BeforeWriteHook?.Invoke(operation);
             if (RecoveryRequired) throw new InvalidOperationException("RecoveryRequired: 网址数据文件恢复未完成，禁止写入。");
         }
 

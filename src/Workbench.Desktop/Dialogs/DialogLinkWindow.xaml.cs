@@ -19,12 +19,7 @@ namespace Workbench.Desktop.Dialogs
         private bool _submitAttempted;
 
         public DialogLinkWindow()
-            : this(WorkbenchServices.CreateDefault(), null)
-        {
-        }
-
-        private DialogLinkWindow(WorkbenchServices services, LinkItem? existingItem)
-            : this(services.LinkStore, services.LinkUrlValidator, existingItem)
+            : this(Array.Empty<string>(), Workbench.Core.Links.LinkValidation.Default, null)
         {
         }
 

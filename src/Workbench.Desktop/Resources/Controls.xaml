@@ -1295,7 +1295,8 @@
           <StackPanel x:Name="OpsPanel" Style="{StaticResource Links.RowOpsPanel}">
             <Button Content="打开" Style="{StaticResource Links.RowActionButton}" Margin="0,0,4,0" Tag="Open" ToolTip="打开网址"/>
             <Button Content="复制" Style="{StaticResource Links.RowActionButton}" Margin="0,0,4,0" Tag="Copy" ToolTip="复制网址"/>
-            <Button Content="编辑" Style="{StaticResource Links.RowActionButton}" Tag="Edit" ToolTip="编辑网址"/>
+            <Button Content="编辑" Style="{StaticResource Links.RowActionButton}" Tag="Edit" ToolTip="编辑网址"
+                    IsEnabled="{Binding DataContext.CanMutate, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
           </StackPanel>
         </Grid>
       </Grid>
@@ -1338,7 +1339,8 @@
               <TextBlock Text="{Binding CountText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
             </Border>
             <Button Grid.Column="3" Content="改名" Style="{StaticResource Links.GroupRenameButton}"
-                    ToolTip="重命名分组" Tag="RenameGroup" AutomationProperties.Name="{Binding RenameAutomationName}"/>
+                    ToolTip="重命名分组" Tag="RenameGroup" AutomationProperties.Name="{Binding RenameAutomationName}"
+                    IsEnabled="{Binding DataContext.CanMutate, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
           </Grid>
         </Border>
         <ItemsControl ItemsSource="{Binding Rows}" Margin="7,6,7,7" Focusable="False"

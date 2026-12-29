@@ -71,6 +71,7 @@ namespace Workbench.Desktop.Features.Links
                 item.Click += OnContextMenuItemClick;
             }
 
+            SharedContextMenu.Opened += (_, _) => SyncContextMenuItemEnablement();
             SharedContextMenu.Closed += (_, _) => ViewModel.ClearContextMenuRow();
             _menuIsOpenDescriptor = DependencyPropertyDescriptor.FromProperty(ContextMenu.IsOpenProperty, typeof(ContextMenu));
             _menuIsOpenDescriptor?.AddValueChanged(SharedContextMenu, OnSharedMenuIsOpenChanged);
@@ -206,6 +207,16 @@ namespace Workbench.Desktop.Features.Links
             ContextMenuOpenItem.IsEnabled = true;
             ContextMenuCopyItem.IsEnabled = true;
             SharedContextMenu.Tag = ViewModel.ContextMenuMeta;
+        }
+
+        private void SyncContextMenuItemEnablement()
+        {
+            bool canMutate = ViewModel.CanMutate;
+            LinkRowView? row = ViewModel.ContextMenuRow;
+            ContextMenuEditItem.IsEnabled = canMutate;
+            ContextMenuDeleteItem.IsEnabled = canMutate;
+            ContextMenuUpItem.IsEnabled = canMutate && row != null && row.CanMoveUp;
+            ContextMenuDownItem.IsEnabled = canMutate && row != null && row.CanMoveDown;
         }
 
         private void OnContextMenuItemClick(object sender, RoutedEventArgs e)
@@ -414,6 +425,7 @@ namespace Workbench.Desktop.Features.Links
             LinksRecoveryText.Text = ViewModel.RecoveryNoticeText;
             LinksAdd.IsEnabled = ViewModel.CanMutate;
             LinksEmptyAdd.IsEnabled = ViewModel.CanMutate;
+            SyncContextMenuItemEnablement();
         }
 
         private static ButtonBase? FindButtonFromSource(object? source, DependencyObject boundary)
