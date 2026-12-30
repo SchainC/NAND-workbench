@@ -8,7 +8,7 @@ $publishScript = Join-Path $repoRoot 'tools\publish-desktop.ps1'
 $switchScript = Join-Path $repoRoot 'tools\switch-workbench-entry.ps1'
 $fixtureBat = $utf8NoBom.GetBytes("@echo off`r`nrem 合成夹具：app\WorkbenchWpf.ps1`r`nexit /b 0`r`n")
 
-$tempRoot = Join-Path $env:TEMP ('wb-cutover-test-' + [Guid]::NewGuid().ToString('N'))
+$tempRoot = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) ('wb-cutover-test-' + [Guid]::NewGuid().ToString('N'))
 $failures = New-Object System.Collections.Generic.List[string]
 $caseCount = 0
 
@@ -57,6 +57,21 @@ function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs, [string]$St
     $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand $encodedCommand"
     if ($StateDir) { $psi.EnvironmentVariables['PERSONAL_WORKBENCH_STATE_DIR'] = $StateDir }
     else { $psi.EnvironmentVariables.Remove('PERSONAL_WORKBENCH_STATE_DIR') }
+    return (Invoke-CapturedProcess $psi)
+}
+
+function Invoke-SwitchedBat([string]$BatPath, [string]$UseDotnetHost) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $env:ComSpec
+    $psi.Arguments = '/d /c ""' + $BatPath + '" --smoke --no-tray"'
+    $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($BatPath)
+    $psi.EnvironmentVariables['DOTNET_ROOT'] = 'F:\dotnet'
+    $psi.EnvironmentVariables['WB_USE_DOTNET_HOST'] = $UseDotnetHost
+    $psi.EnvironmentVariables.Remove('PERSONAL_WORKBENCH_STATE_DIR')
+    return (Invoke-CapturedProcess $psi)
+}
+
+function Invoke-CapturedProcess([System.Diagnostics.ProcessStartInfo]$psi) {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true
@@ -72,8 +87,9 @@ function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs, [string]$St
         $errTask = $proc.StandardError.ReadToEndAsync()
         $proc.WaitForExit()
         return [pscustomobject]@{
-            ExitCode = $proc.ExitCode
-            Output   = ($outTask.Result + $errTask.Result)
+            ExitCode      = $proc.ExitCode
+            Output        = ($outTask.Result + $errTask.Result)
+            StandardError = $errTask.Result
         }
     } finally {
         $proc.Dispose()
@@ -90,6 +106,7 @@ function New-FakeRepo([string]$Name) {
     [IO.File]::WriteAllBytes((Join-Path $root '启动个人工作台.bat'), $fixtureBat)
     [IO.File]::WriteAllText((Join-Path $dataDir 'state.json'), '{"version":1,"items":[{"id":"t1","title":"示例"}]}', $utf8NoBom)
     [IO.File]::WriteAllText((Join-Path $dataDir 'links.json'), '{"version":1,"groups":[]}', $utf8NoBom)
+    [IO.File]::WriteAllBytes((Join-Path $usageDir 'usage.db'), [byte[]]@())
     # 放入合成敏感文件，确认不会被复制到备份或读取内容
     [IO.File]::WriteAllText((Join-Path $usageDir 'trae-credentials.json'), '{"secret":"SYNTHETIC_DO_NOT_COPY"}', $utf8NoBom)
     [IO.File]::WriteAllText((Join-Path $profileDir 'cookies.dat'), 'SYNTHETIC_PROFILE_DATA', $utf8NoBom)
@@ -223,8 +240,45 @@ try {
         Assert-True ($res.ExitCode -eq 0) "Preview 失败：$($res.Output)"
         Assert-True ($res.Output -match 'PREVIEW_READY=True') "缺少 PREVIEW_READY=True：$($res.Output)"
         Assert-True ($res.Output -match 'wb-cs-preview') "缺少隔离预览目录：$($res.Output)"
+        Assert-True ($res.Output -notmatch '--expect-existing-data') '隔离预览应允许初始化新状态目录'
         $afterBytes = [IO.File]::ReadAllBytes($fakeBat)
         Assert-True (Test-ByteArrayEqual $origFakeBatBytes $afterBytes) 'Preview 不得修改 启动个人工作台.bat'
+    }
+
+    Run-Case 'preview-and-switch-refuse-incomplete-production-state' {
+        foreach ($scenario in @('missing-state', 'missing-usage', 'missing-db', 'wrong-file-type')) {
+            $root = New-FakeRepo "repo-$scenario"
+            $state = Join-Path $root 'data'
+            $usage = Join-Path $state 'usage'
+            $db = Join-Path $usage 'usage.db'
+            $missingPath = $db
+            $diagnostic = '缺少必需路径'
+            switch ($scenario) {
+                'missing-state' {
+                    [IO.Directory]::Move($state, "$state.held")
+                    $missingPath = $state
+                }
+                'missing-usage' { [IO.Directory]::Move($usage, "$usage.held") }
+                'missing-db' { [IO.File]::Delete($db) }
+                'wrong-file-type' {
+                    [IO.File]::Delete($db)
+                    [void][IO.Directory]::CreateDirectory($db)
+                    $diagnostic = '路径类型不符'
+                }
+            }
+            $backup = Join-Path $root 'cutover-backups\attempt'
+            $launcher = Join-Path $root '启动个人工作台.bat'
+            $before = @(Get-ChildItem -LiteralPath $root -Recurse -Force | ForEach-Object FullName)
+            foreach ($mode in @('Preview', 'SwitchToCSharp')) {
+                $res = Invoke-PsScript $switchScript @('-Mode', $mode, '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+                $label = "$mode ($scenario)"
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False') "$label 应拒绝不完整的正式状态：$($res.Output)"
+                Assert-True ($res.Output -match $diagnostic -and $res.Output.Contains($missingPath)) "$label 缺少状态路径诊断：$($res.Output)"
+                $after = @(Get-ChildItem -LiteralPath $root -Recurse -Force | ForEach-Object FullName)
+                Assert-True ($null -eq (Compare-Object $before $after)) "$label 不得创建目录或锁文件"
+                Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes($launcher))) "$label 不得改写入口"
+            }
+        }
     }
 
     # 4. Active .workbench.lock & trae-sync.lock refusal on SwitchToCSharp
@@ -288,7 +342,9 @@ try {
         Assert-True ($switchedText -match 'Workbench\.Desktop\.exe') '缺少 Workbench.Desktop.exe'
         Assert-True ($switchedText -match 'Workbench\.Desktop\.dll') '缺少 Workbench.Desktop.dll'
         Assert-True ($switchedText -match 'WB_USE_DOTNET_HOST') '缺少 WB_USE_DOTNET_HOST 回退支持'
-        Assert-True ($switchedText -match '--state-dir "%WB_APP%data"') '缺少 --state-dir "%WB_APP%data"'
+        foreach ($target in @('exe', 'dll')) {
+            Assert-True ($switchedText -match "Workbench\.Desktop\.$target`" --state-dir `"%WB_APP%data`" --expect-existing-data %\*") "BAT 的 $target 分支缺少正式状态门禁参数或用户参数转发"
+        }
         Assert-True ($switchedText -match 'if "%WB_RC%"=="5" exit /b 0') '缺少重复实例退出码 5 干净退出处理'
 
         # Status 报告 CSharp
@@ -300,6 +356,39 @@ try {
         $dupRes = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $fakeRepo, '-PublishDir', $pubDir, '-BackupDir', $backupDir)
         Assert-True ($dupRes.ExitCode -ne 0) '重复 SwitchToCSharp 应被拒绝'
         Assert-True (Test-ByteArrayEqual $origFakeBatBytes ([IO.File]::ReadAllBytes($bakBat))) '重复切换不得覆盖原始 BAT 备份'
+    }
+
+    Run-Case 'switched-bat-requires-existing-production-state' {
+        $root = New-FakeRepo 'repo-bat-smoke'
+        $backup = Join-Path $tempRoot 'backup-bat-smoke'
+        $launcher = Join-Path $root '启动个人工作台.bat'
+        $state = Join-Path $root 'data'
+        $db = Join-Path $state 'usage\usage.db'
+        $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        Assert-True ($res.ExitCode -eq 0) "BAT 冒烟测试的切换失败：$($res.Output)"
+
+        foreach ($useDotnetHost in @('0', '1')) {
+            $label = "WB_USE_DOTNET_HOST=$useDotnetHost"
+            $res = Invoke-SwitchedBat $launcher $useDotnetHost
+            Assert-True ($res.ExitCode -eq 0) "$label 完整状态启动应成功，实际退出码 $($res.ExitCode)：$($res.Output)"
+            foreach ($lock in @('.workbench.lock', '.workbench.lock.info')) {
+                Assert-True (-not (Test-Path -LiteralPath (Join-Path $state $lock))) "$label 退出后不得残留 $lock"
+            }
+
+            # WPF 的 EXE 在无控制台时可能以系统代码页将诊断写入 stderr。
+            # 用诊断中的 ASCII 路径和退出码断言，避免依赖机器代码页。
+            [IO.File]::Move($db, "$db.held")
+            $res = Invoke-SwitchedBat $launcher $useDotnetHost
+            Assert-True ($res.ExitCode -eq 6 -and $res.StandardError -match '--state-dir[^\r\n]*usage/usage\.db') "$label 缺少用量库时应以 6 退出并报告缺失路径，实际退出码 $($res.ExitCode)：$($res.Output)"
+            Assert-True (-not (Test-Path -LiteralPath $db)) "$label 不得补建用量库"
+            [IO.File]::Move("$db.held", $db)
+
+            [IO.Directory]::Move($state, "$state.held")
+            $res = Invoke-SwitchedBat $launcher $useDotnetHost
+            Assert-True ($res.ExitCode -eq 6 -and $res.StandardError -match '--state-dir[^\r\n]*state\.json.*links\.json.*usage/usage\.db') "$label 缺少状态目录时应以 6 退出并报告缺失文件，实际退出码 $($res.ExitCode)：$($res.Output)"
+            Assert-True (-not (Test-Path -LiteralPath $state)) "$label 不得重建状态目录"
+            [IO.Directory]::Move("$state.held", $state)
+        }
     }
 
     # 6. Active .workbench.lock refusal on RollbackToPs
@@ -409,7 +498,6 @@ try {
         $secret = Join-Path $hidden 'ordinary-name.json'
         [IO.File]::WriteAllText($secret, 'synthetic excluded state', $utf8NoBom)
         $db = Join-Path $root 'data\usage\usage.db'
-        [IO.File]::WriteAllText($db, 'synthetic db', $utf8NoBom)
         $handle = [IO.File]::Open($secret, 'Open', 'ReadWrite', 'None')
         try {
             $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
@@ -448,6 +536,18 @@ try {
         }
 
         $argsForSwitch = @('-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        $expectedDb = Join-Path $root 'data\usage\usage.db'
+        [IO.File]::Delete($expectedDb)
+        $null = New-Item -ItemType Junction -Path $expectedDb -Target $dest
+        try {
+            foreach ($mode in @('Preview', 'SwitchToCSharp')) {
+                $res = Invoke-PsScript $switchScript (@('-Mode', $mode) + $argsForSwitch)
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False' -and $res.Output -match 'reparse point' -and $res.Output.Contains($expectedDb)) "$mode 未拒绝正式状态文件位置上的重解析点：$($res.Output)"
+            }
+        } finally {
+            [IO.Directory]::Delete($expectedDb, $false)
+            [IO.File]::WriteAllBytes($expectedDb, [byte[]]@())
+        }
         foreach ($entry in @((Join-Path $root 'data\nested-link'), (Join-Path $pubDir 'nested-link'))) {
             $null = New-Item -ItemType Junction -Path $entry -Target $dest
             try {

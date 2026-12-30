@@ -58,6 +58,19 @@ function Get-LockStatus([string]$Path) {
     }
 }
 
+function Assert-ProductionState([string]$Path) {
+    Assert-WorkbenchPathType $Path $true -Required
+    # 与 StartupPathGuard.ExpectedStateFiles 保持一致。
+    $issues = @(foreach ($relativePath in @('state.json', 'links.json', 'usage\usage.db')) {
+        try {
+            Assert-WorkbenchPathType ([IO.Path]::Combine($Path, $relativePath)) $false -Required
+        } catch {
+            "$relativePath ($($_.Exception.Message))"
+        }
+    })
+    if ($issues.Count -gt 0) { throw "正式状态文件校验失败：$($issues -join '；')" }
+}
+
 function Read-VerifiedPublish {
     Assert-WorkbenchPathType $PublishManifestPath $false -Required
     $bytes = [IO.File]::ReadAllBytes($PublishManifestPath)
@@ -227,14 +240,14 @@ function New-CSharpLauncherBatBytes([string]$Root, [string]$PubDir, [string]$Sta
         'if defined DOTNET_ROOT (set "WB_DOTNET=%DOTNET_ROOT%\dotnet.exe") else (set "WB_DOTNET=F:\dotnet\dotnet.exe")',
         'if "%WB_USE_DOTNET_HOST%"=="1" goto :use_dotnet',
         'if not exist "%WB_CS_DIR%Workbench.Desktop.exe" goto :missing_app',
-        "`"%WB_CS_DIR%Workbench.Desktop.exe`" --state-dir `"$stateExpr`" %*",
+        "`"%WB_CS_DIR%Workbench.Desktop.exe`" --state-dir `"$stateExpr`" --expect-existing-data %*",
         'set "WB_RC=%ERRORLEVEL%"',
         'goto :handle_rc',
         '',
         ':use_dotnet',
         'if not exist "%WB_DOTNET%" goto :missing_dotnet',
         'if not exist "%WB_CS_DIR%Workbench.Desktop.dll" goto :missing_app',
-        "`"%WB_DOTNET%`" `"%WB_CS_DIR%Workbench.Desktop.dll`" --state-dir `"$stateExpr`" %*",
+        "`"%WB_DOTNET%`" `"%WB_CS_DIR%Workbench.Desktop.dll`" --state-dir `"$stateExpr`" --expect-existing-data %*",
         'set "WB_RC=%ERRORLEVEL%"',
         'goto :handle_rc',
         '',
@@ -244,7 +257,8 @@ function New-CSharpLauncherBatBytes([string]$Root, [string]$PubDir, [string]$Sta
         'chcp 65001 >nul',
         'echo.',
         'echo   个人工作台 C# 桌面版异常退出（退出码 %WB_RC%）。',
-        'echo   如需回退，请先确认工作台及同步进程已退出且锁文件已释放，再按切换手册执行回退。',
+        'echo   如需回退，请先退出工作台及同步进程。',
+        'echo   确认锁文件已释放后，按切换手册执行回退。',
         'echo.',
         'pause',
         'exit /b %WB_RC%',
@@ -360,8 +374,12 @@ try {
         Resolve-WorkbenchPath $env:PERSONAL_WORKBENCH_STATE_DIR
     } else { $repoData }
     $usageDir = [IO.Path]::Combine($stateDir, 'usage')
-    Assert-WorkbenchPathType $stateDir $true
-    Assert-WorkbenchPathType $usageDir $true
+    if ($Mode -in @('Preview', 'SwitchToCSharp')) {
+        Assert-ProductionState $stateDir
+    } else {
+        Assert-WorkbenchPathType $stateDir $true
+        Assert-WorkbenchPathType $usageDir $true
+    }
     if (Test-WorkbenchPathWithin $RepoRoot $stateDir) { throw "状态目录不得为仓库根或其祖先：$stateDir" }
 
     if (-not $PublishDir) { $PublishDir = Get-DefaultWorkbenchPublishDir $RepoRoot }
@@ -444,17 +462,12 @@ try {
     if ($Mode -eq 'SwitchToCSharp') {
         # 完成发布预检后才可在状态目录创建文件。发布互斥保持到操作结束。
         $publishSha = Read-VerifiedPublish
+        Assert-ProductionState $stateDir
         $publishVerified = $true
         Assert-EmptyBackupDir
-        Assert-WorkbenchPathType $stateDir $true
-        [void][IO.Directory]::CreateDirectory($stateDir)
     }
     Assert-WorkbenchPathType $stateDir $true -Required
     $workbenchHandle = Open-CutoverLock $workbenchLockPath
-    if ($Mode -eq 'SwitchToCSharp') {
-        Assert-WorkbenchPathType $usageDir $true
-        [void][IO.Directory]::CreateDirectory($usageDir)
-    }
     Assert-WorkbenchPathType $usageDir $true -Required
     $traeHandle = Open-CutoverLock $traeSyncLockPath
 
