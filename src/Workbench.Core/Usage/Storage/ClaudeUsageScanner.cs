@@ -1,22 +1,32 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 using Workbench.Core.Contracts;
 
 namespace Workbench.Core.Usage.Storage
 {
     public sealed class ClaudeUsageScanner : IClaudeUsageScanner
     {
-        public const int CanonicalVersion = 3;
+        public const int CanonicalVersion = 4;
+        internal const int MaxLineBytes = 4 * 1024 * 1024;
+        internal const int MaxWarnings = 100;
 
         private const int BoundaryBytes = 4096;
         private const int StreamBufferSize = 65536;
+        private const uint ReadDirectory = 0x81; // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
+        private const uint GenericRead = 0x80000000;
+        private const uint OpenExisting = 3;
+        private const uint BackupSemantics = 0x02000000;
+        private const uint OpenReparsePoint = 0x00200000;
 
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -117,12 +127,17 @@ namespace Workbench.Core.Usage.Storage
                             return null;
                         }
 
-                        if (shortVal.HasValue && longVal.HasValue && cacheWrite.HasValue)
+                        if (cacheWrite is long writeTotal)
                         {
-                            decimal ttlSum = (decimal)shortVal.Value + longVal.Value;
-                            if (ttlSum == cacheWrite.Value)
+                            // The store represents the 5m split as the total minus the 1h split.
+                            if (longVal is long longTokens && longTokens <= writeTotal &&
+                                (shortVal == null || shortVal == writeTotal - longTokens))
                             {
-                                write1h = longVal.Value;
+                                write1h = longTokens;
+                            }
+                            else if (longVal == null && shortVal is long shortTokens && shortTokens <= writeTotal)
+                            {
+                                write1h = writeTotal - shortTokens;
                             }
                         }
                     }
@@ -184,7 +199,8 @@ namespace Workbench.Core.Usage.Storage
             var rowsById = new Dictionary<string, UsageEventRecord>(StringComparer.Ordinal);
             var warnings = new List<string>();
 
-            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root) || IsReparsePoint(root))
+            using ScanRoot? scanRoot = TryOpenScanRoot(root);
+            if (scanRoot == null)
             {
                 warnings.Add("Claude projects directory is missing or unavailable.");
                 return new UsageClaudeScanResult
@@ -197,33 +213,25 @@ namespace Workbench.Core.Usage.Storage
                 };
             }
 
-            List<string> files = DiscoverJsonlFiles(root);
+            List<string> files = DiscoverJsonlFiles(scanRoot);
             foreach (string path in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    if (IsReparsePoint(path))
-                    {
-                        throw new IOException("reparse point");
-                    }
-
-                    using var stream = new FileStream(
-                        path,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
+                    using var directories = new DirectoryHandles();
+                    scanRoot.PinDescendants(Path.GetDirectoryName(path)!, directories);
+                    EnsureOrdinaryComponent(path, directory: false);
+                    using SafeFileHandle handle = OpenPath(path, GenericRead, FileShare.ReadWrite | FileShare.Delete, OpenReparsePoint);
+                    ValidateJsonlHandle(handle, scanRoot.PhysicalPath);
+                    using var stream = new FileStream(handle, FileAccess.Read);
                     long snapshotSize = stream.Length;
-                    if (IsReparsePoint(path))
-                    {
-                        throw new IOException("reparse point");
-                    }
 
-                    long mtime = File.GetLastWriteTimeUtc(path).Ticks;
+                    long mtime = File.GetLastWriteTimeUtc(handle).Ticks;
                     nextCursors.TryGetValue(path, out UsageCursorState? oldCursor);
                     long offset = oldCursor?.Offset ?? 0L;
 
-                    // Replay v1/v2 cursors once so equal-rank cache facts reach the store.
+                    // Replay older cursors once so equal-rank cache facts reach the store.
                     bool rewritten = oldCursor == null
                         || oldCursor.CanonicalVersion < CanonicalVersion
                         || offset < 0
@@ -270,7 +278,7 @@ namespace Workbench.Core.Usage.Storage
                 }
                 catch
                 {
-                    warnings.Add("A Claude JSONL file could not be read; its previous cursor was retained.");
+                    AddWarning(warnings, "A Claude JSONL file could not be read; its previous cursor was retained.");
                 }
             }
 
@@ -307,8 +315,31 @@ namespace Workbench.Core.Usage.Storage
             byte[] buffer = new byte[Math.Min(StreamBufferSize, remaining)];
             using var lineBuffer = new MemoryStream();
             long committed = offset;
-            long lineStartOffset = offset;
             long position = offset;
+            bool oversized = false;
+
+            void AppendChunk(int start, int length)
+            {
+                if (oversized || length == 0)
+                {
+                    return;
+                }
+
+                int required = (int)lineBuffer.Length + length;
+                if (required > MaxLineBytes)
+                {
+                    oversized = true;
+                    lineBuffer.SetLength(0);
+                    return;
+                }
+
+                if (required > lineBuffer.Capacity)
+                {
+                    lineBuffer.Capacity = Math.Max(required, Math.Min(MaxLineBytes, Math.Max(256, 2 * lineBuffer.Capacity)));
+                }
+
+                lineBuffer.Write(buffer, start, length);
+            }
 
             while (remaining > 0)
             {
@@ -331,56 +362,53 @@ namespace Workbench.Core.Usage.Storage
                     }
 
                     int chunkLen = i - chunkStart;
-                    if (lineBuffer.Length == 0)
+                    if (!oversized && lineBuffer.Length == 0)
                     {
-                        int trimmedLen = chunkLen;
-                        if (trimmedLen > 0 && buffer[chunkStart + trimmedLen - 1] == (byte)'\r')
-                        {
-                            trimmedLen--;
-                        }
-
-                        if (trimmedLen > 0)
-                        {
-                            ProcessLineBytes(buffer, chunkStart, trimmedLen, rowsById, warnings);
-                        }
+                        ProcessIfNonEmpty(buffer, chunkStart, chunkLen);
                     }
                     else
                     {
-                        if (chunkLen > 0)
+                        AppendChunk(chunkStart, chunkLen);
+                        if (oversized)
                         {
-                            lineBuffer.Write(buffer, chunkStart, chunkLen);
+                            AddWarning(warnings, "An oversized Claude JSONL line was skipped at its newline.");
                         }
-
-                        byte[] lineBytes = lineBuffer.GetBuffer();
-                        int trimmedLen = (int)lineBuffer.Length;
-                        if (trimmedLen > 0 && lineBytes[trimmedLen - 1] == (byte)'\r')
+                        else
                         {
-                            trimmedLen--;
-                        }
-
-                        if (trimmedLen > 0)
-                        {
-                            ProcessLineBytes(lineBytes, 0, trimmedLen, rowsById, warnings);
+                            ProcessIfNonEmpty(lineBuffer.GetBuffer(), 0, (int)lineBuffer.Length);
                         }
 
                         lineBuffer.SetLength(0);
+                        oversized = false;
                     }
 
                     committed = position + i + 1;
-                    lineStartOffset = committed;
                     chunkStart = i + 1;
                 }
 
-                if (chunkStart < read)
-                {
-                    lineBuffer.Write(buffer, chunkStart, read - chunkStart);
-                }
-
+                AppendChunk(chunkStart, read - chunkStart);
                 position += read;
             }
 
-            _ = lineStartOffset;
+            if (oversized)
+            {
+                AddWarning(warnings, "An oversized Claude JSONL line is pending a newline; its cursor was retained at the start of the line.");
+            }
+
             return committed;
+
+            void ProcessIfNonEmpty(byte[] bytes, int start, int length)
+            {
+                if (length > 0 && bytes[start + length - 1] == (byte)'\r')
+                {
+                    length--;
+                }
+
+                if (length > 0)
+                {
+                    ProcessLineBytes(bytes, start, length, rowsById, warnings);
+                }
+            }
         }
 
         private void ProcessLineBytes(
@@ -405,35 +433,43 @@ namespace Workbench.Core.Usage.Storage
                 {
                     rowsById[row.Id] = row;
                 }
+                else if (existing.IsFinal == row.IsFinal && existing.OutputTokens == row.OutputTokens &&
+                    (existing.CacheWriteTokens ?? 0L) == (row.CacheWriteTokens ?? 0L) &&
+                    (existing.CacheReadTokens ?? 0L) == (row.CacheReadTokens ?? 0L) &&
+                    (existing.CacheWrite1hTokens == null || row.CacheWrite1hTokens == null ||
+                        existing.CacheWrite1hTokens == row.CacheWrite1hTokens))
+                {
+                    // Keep the winning event. Only merge compatible cache facts, matching the store.
+                    existing.CacheWrite1hTokens ??= row.CacheWrite1hTokens;
+                    if (row.CacheBreakdownKnown)
+                    {
+                        existing.CacheWriteTokens ??= row.CacheWriteTokens;
+                        existing.CacheReadTokens ??= row.CacheReadTokens;
+                        existing.CacheBreakdownKnown = true;
+                    }
+                }
             }
-            catch
+            catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
             {
-                warnings.Add("A malformed Claude JSONL record was skipped.");
+                AddWarning(warnings, "A malformed Claude JSONL record was skipped.");
             }
         }
 
-        private static List<string> DiscoverJsonlFiles(string root)
+        private static void AddWarning(List<string> warnings, string message)
+        {
+            if (warnings.Count < MaxWarnings)
+            {
+                warnings.Add(message);
+            }
+        }
+
+        private static List<string> DiscoverJsonlFiles(ScanRoot root)
         {
             var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (IsReparsePoint(root))
+            foreach (string projectDir in EnumerateEntriesSafe(root, root.FullPath, directories: true))
             {
-                return new List<string>();
-            }
-
-            foreach (string projectDir in EnumerateEntriesSafe(root, directories: true))
-            {
-                if (IsReparsePoint(projectDir))
+                foreach (string entry in EnumerateEntriesSafe(root, projectDir, directories: null))
                 {
-                    continue;
-                }
-
-                foreach (string entry in EnumerateFileSystemEntriesSafe(projectDir))
-                {
-                    if (IsReparsePoint(entry))
-                    {
-                        continue;
-                    }
-
                     FileAttributes attrs;
                     try
                     {
@@ -460,83 +496,254 @@ namespace Workbench.Core.Usage.Storage
                     }
 
                     string subagentsDir = Path.Combine(entry, "subagents");
-                    if (!Directory.Exists(subagentsDir) || IsReparsePoint(subagentsDir))
-                    {
-                        continue;
-                    }
-
-                    foreach (string agentFile in EnumerateEntriesSafe(subagentsDir, directories: false))
-                    {
-                        if (!IsReparsePoint(agentFile) &&
-                            string.Equals(Path.GetExtension(agentFile), ".jsonl", StringComparison.OrdinalIgnoreCase))
-                        {
-                            found.Add(agentFile);
-                        }
-                    }
+                    AddJsonlFiles(subagentsDir);
 
                     string workflowsDir = Path.Combine(subagentsDir, "workflows");
-                    if (!Directory.Exists(workflowsDir) || IsReparsePoint(workflowsDir))
+                    foreach (string wfDir in EnumerateEntriesSafe(root, workflowsDir, directories: true))
                     {
-                        continue;
-                    }
-
-                    foreach (string wfDir in EnumerateEntriesSafe(workflowsDir, directories: true))
-                    {
-                        if (IsReparsePoint(wfDir))
-                        {
-                            continue;
-                        }
-
-                        foreach (string wfFile in EnumerateEntriesSafe(wfDir, directories: false))
-                        {
-                            if (!IsReparsePoint(wfFile) &&
-                                string.Equals(Path.GetExtension(wfFile), ".jsonl", StringComparison.OrdinalIgnoreCase))
-                            {
-                                found.Add(wfFile);
-                            }
-                        }
+                        AddJsonlFiles(wfDir);
                     }
                 }
             }
 
             return found.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+
+            void AddJsonlFiles(string directory)
+            {
+                foreach (string file in EnumerateEntriesSafe(root, directory, directories: false))
+                {
+                    if (string.Equals(Path.GetExtension(file), ".jsonl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        found.Add(file);
+                    }
+                }
+            }
         }
 
-        private static IEnumerable<string> EnumerateEntriesSafe(string dir, bool directories)
+        private static string[] EnumerateEntriesSafe(ScanRoot root, string directory, bool? directories)
         {
             try
             {
-                return directories ? Directory.GetDirectories(dir) : Directory.GetFiles(dir);
+                using var handles = new DirectoryHandles();
+                root.PinDescendants(directory, handles);
+                return directories switch
+                {
+                    true => Directory.GetDirectories(directory),
+                    false => Directory.GetFiles(directory),
+                    null => Directory.GetFileSystemEntries(directory)
+                };
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return Array.Empty<string>();
             }
         }
 
-        private static IEnumerable<string> EnumerateFileSystemEntriesSafe(string dir)
+        private sealed class ScanRoot(string fullPath, string physicalPath, DirectoryHandles ancestors) : IDisposable
         {
+            public string FullPath { get; } = fullPath;
+            public string PhysicalPath { get; } = physicalPath;
+
+            public void PinDescendants(string directory, DirectoryHandles handles)
+            {
+                if (string.Equals(directory, FullPath, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                string prefix = DirectoryPrefix(FullPath);
+                if (!directory.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    throw new IOException("Claude JSONL directory is outside the scan root.");
+                }
+
+                handles.PinPath(FullPath, directory[prefix.Length..]);
+            }
+
+            public void Dispose() => ancestors.Dispose();
+        }
+
+        private static ScanRoot? TryOpenScanRoot(string root)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                return null;
+            }
+
+            DirectoryHandles? ancestors = new DirectoryHandles();
             try
             {
-                return Directory.GetFileSystemEntries(dir);
+                string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+                // Device paths can bypass ordinary Win32 path normalization.
+                if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                string volumeRoot = Path.GetPathRoot(fullPath)!;
+                SafeFileHandle handle = ancestors.PinDirectory(volumeRoot);
+                if (fullPath.Length > volumeRoot.Length)
+                {
+                    handle = ancestors.PinPath(volumeRoot, fullPath[volumeRoot.Length..]);
+                }
+
+                var result = new ScanRoot(fullPath, GetPhysicalPath(handle), ancestors);
+                ancestors = null; // Ownership transferred to the scan root.
+                return result;
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                return Array.Empty<string>();
+                return null;
+            }
+            finally
+            {
+                ancestors?.Dispose();
             }
         }
 
-        private static bool IsReparsePoint(string path)
+        private sealed class DirectoryHandles : IDisposable
         {
-            try
+            private readonly List<SafeFileHandle> _handles = new();
+
+            public SafeFileHandle PinPath(string parent, string relative)
             {
-                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+                foreach (string component in relative.Split(Path.DirectorySeparatorChar))
+                {
+                    parent = Path.Combine(parent, component);
+                    PinDirectory(parent);
+                }
+
+                return _handles[^1];
             }
-            catch
+
+            public SafeFileHandle PinDirectory(string directory)
             {
-                return true;
+                EnsureOrdinaryComponent(directory, directory: true);
+                // Open each component without following its final link, then deny delete sharing
+                // so the validated ancestor cannot be swapped out during a descent or read.
+                SafeFileHandle handle = OpenPath(directory, ReadDirectory, FileShare.Read, BackupSemantics | OpenReparsePoint);
+                try
+                {
+                    _ = GetOrdinaryHandleInfo(handle, directory: true);
+                    _handles.Add(handle);
+                    return handle;
+                }
+                catch
+                {
+                    handle.Dispose();
+                    throw;
+                }
+            }
+
+            public void Dispose()
+            {
+                for (int i = _handles.Count - 1; i >= 0; i--)
+                {
+                    _handles[i].Dispose();
+                }
             }
         }
+
+        private static void EnsureOrdinaryComponent(string path, bool directory)
+        {
+            EnsureOrdinaryAttributes(File.GetAttributes(path), directory);
+        }
+
+        private static void EnsureOrdinaryAttributes(FileAttributes attributes, bool directory)
+        {
+            if ((attributes & FileAttributes.ReparsePoint) != 0 || attributes.HasFlag(FileAttributes.Directory) != directory)
+            {
+                throw new IOException("Claude JSONL path contains a reparse point or unexpected file type.");
+            }
+        }
+
+        internal static void ValidateJsonlHandle(SafeFileHandle handle, string physicalRoot)
+        {
+            HandleInfo info = GetOrdinaryHandleInfo(handle, directory: false);
+            if (!GetPhysicalPath(handle).StartsWith(DirectoryPrefix(physicalRoot), StringComparison.Ordinal))
+            {
+                throw new IOException("Claude JSONL file resolves outside the scan root.");
+            }
+
+            // A hard link can report an in-root name even though the same file has an outside alias.
+            if (info.NumberOfLinks != 1)
+            {
+                throw new IOException("Claude JSONL file has multiple hard links.");
+            }
+        }
+
+        private static string DirectoryPrefix(string directory) => Path.EndsInDirectorySeparator(directory)
+            ? directory
+            : directory + Path.DirectorySeparatorChar;
+
+        internal static string GetPhysicalPath(SafeFileHandle handle)
+        {
+            // FILE_NAME_NORMALIZED and VOLUME_NAME_DOS (the same namespace for root and files).
+            var path = new StringBuilder(512);
+            uint length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+            if (length >= path.Capacity)
+            {
+                path = new StringBuilder(checked((int)length + 1));
+                length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+            }
+
+            if (length == 0 || length >= path.Capacity)
+            {
+                throw new IOException("Unable to resolve a Claude JSONL handle.", new Win32Exception());
+            }
+
+            return path.ToString();
+        }
+
+        private static HandleInfo GetOrdinaryHandleInfo(SafeFileHandle handle, bool directory)
+        {
+            if (!GetFileInformationByHandle(handle, out HandleInfo info))
+            {
+                throw new IOException("Unable to validate a Claude JSONL handle.", new Win32Exception());
+            }
+
+            EnsureOrdinaryAttributes(info.Attributes, directory);
+            return info;
+        }
+
+        private static SafeFileHandle OpenPath(string path, uint access, FileShare share, uint flags)
+        {
+            SafeFileHandle handle = CreateFile(path, access, share, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                var error = new Win32Exception();
+                handle.Dispose();
+                throw new IOException("Unable to open a Claude JSONL path.", error);
+            }
+
+            return handle;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HandleInfo
+        {
+            public FileAttributes Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+            public uint VolumeSerialNumber;
+            public uint FileSizeHigh;
+            public uint FileSizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr securityAttributes,
+            uint creationDisposition, uint flags, IntPtr templateFile);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleInfo info);
 
         private static string ComputeBoundaryHash(FileStream stream, long offset)
         {

@@ -279,6 +279,7 @@ namespace Workbench.Core.Usage.Sync
             string fullDbPath = Path.GetFullPath(dbPath);
             string usageDir = Path.GetDirectoryName(fullDbPath)
                 ?? throw new ArgumentException("DbPath must include a directory.", nameof(dbPath));
+            using FileStream lockStream = AcquireSyncLock(fullDbPath);
             string browserPath = ResolveDefaultBrowserPath();
             string profileDir = Path.Combine(
                 usageDir,
@@ -286,7 +287,6 @@ namespace Workbench.Core.Usage.Sync
                 Path.GetFileNameWithoutExtension(browserPath));
             Directory.CreateDirectory(profileDir);
 
-            using FileStream lockStream = AcquireSyncLock(fullDbPath);
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
             string? devToolsBase = null;
 

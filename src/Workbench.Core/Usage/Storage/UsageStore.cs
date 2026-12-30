@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -8,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Xml;
 using Workbench.Core.Contracts;
 using Workbench.Core.Infrastructure;
@@ -18,11 +20,19 @@ namespace Workbench.Core.Usage.Storage
     {
         internal const int SchemaVersion = 1;
         internal const string UtcFormat = "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'";
+        internal const int MaxWorkbookFileBytes = 16 * 1024 * 1024;
+        internal const int MaxWorkbookEntries = 1024;
+        internal const int MaxWorkbookPartBytes = 16 * 1024 * 1024;
+        internal const int MaxWorkbookExpandedBytes = 32 * 1024 * 1024;
+        internal const int MaxWorkbookXmlCharacters = 8 * 1024 * 1024;
         internal static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
 
         private const string OfficeRelsNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         private const string StrictOfficeRelsNs = "http://purl.oclc.org/ooxml/officeDocument/relationships";
         private const string PackageRelsNs = "http://schemas.openxmlformats.org/package/2006/relationships";
+        private const string TraeReportMirrorName = "trae-usage-latest.json";
+        private const int ErrorSharingViolation = unchecked((int)0x80070020);
+        private static readonly TimeSpan ReportCommitLockTimeout = TimeSpan.FromSeconds(30);
 
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
@@ -65,6 +75,7 @@ namespace Workbench.Core.Usage.Storage
         };
 
         private static readonly JsonSerializerOptions TraeReportJsonOptions = CreateTraeReportJsonOptions();
+        private static readonly string[] InitializeSchemaSql = CreateInitializeSchemaSql();
 
         internal Action<string, string>? BeforeReportReplaceHook { get; set; }
 
@@ -77,39 +88,53 @@ namespace Workbench.Core.Usage.Storage
                 Directory.CreateDirectory(dir);
             }
 
-            List<Dictionary<string, object?>> schemaRows = UsageSqliteClient.Query(
-                fullPath,
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='usage_schema_v1'");
-            int version = schemaRows.Count > 0 ? SchemaVersion : 0;
+            UsageSqliteClient.Batch(fullPath, InitializeSchemaSql);
+        }
 
-            if (version == 0)
+        private static string[] CreateInitializeSchemaSql()
+        {
+            // The temporary CHECK constraints abort the same BEGIN IMMEDIATE batch
+            // that creates an empty database. Validate before any IF NOT EXISTS can fill gaps.
+            const string hasMarker = "EXISTS (SELECT 1 FROM main.sqlite_master WHERE name='usage_schema_v1' COLLATE NOCASE AND type='table')";
+            return new[]
             {
-                List<Dictionary<string, object?>> existing = UsageSqliteClient.Query(
-                    fullPath,
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-                if (existing.Count > 0)
+                "CREATE TEMP TABLE usage_schema_check (valid INTEGER CONSTRAINT \"Usage database has unknown schema version\" CHECK(valid=1))",
+                $"INSERT INTO temp.usage_schema_check SELECT {hasMarker} OR NOT EXISTS (SELECT 1 FROM main.sqlite_master WHERE name NOT GLOB 'sqlite_*')",
+                "CREATE TEMP TABLE usage_layout_check (valid INTEGER CONSTRAINT \"Invalid usage_schema_v1 layout\" CHECK(valid=1))",
+                ValidateLayout("usage_schema_v1", null, "version"),
+                ValidateLayout("usage_events", ("id", "TEXT"), "session_id", "timestamp_utc", "model", "input_tokens", "output_tokens",
+                    "cache_write_tokens", "cache_read_tokens", "cache_write_1h_tokens", "stop_reason", "cache_breakdown_known", "is_final"),
+                ValidateLayout("usage_cursors", ("path", "TEXT"), "cursor_json"),
+                ValidateLayout("trae_snapshots", ("id", "INTEGER"), "captured_utc", "unit", "total", "used", "period_start", "period_end", "reset_text", "source"),
+                ValidateLayout("trae_report", ("id", "INTEGER"), "payload"),
+                "CREATE TABLE IF NOT EXISTS usage_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, timestamp_utc TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_1h_tokens INTEGER, stop_reason TEXT, cache_breakdown_known INTEGER NOT NULL, is_final INTEGER NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS usage_events_time_model ON usage_events(timestamp_utc, model)",
+                "CREATE TABLE IF NOT EXISTS usage_cursors (path TEXT PRIMARY KEY, cursor_json TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS trae_snapshots (id INTEGER PRIMARY KEY, captured_utc TEXT NOT NULL, unit TEXT, total TEXT, used TEXT, period_start TEXT, period_end TEXT, reset_text TEXT, source TEXT)",
+                "CREATE TABLE IF NOT EXISTS usage_schema_v1 (version INTEGER NOT NULL)",
+                $"INSERT INTO temp.usage_schema_check SELECT NOT EXISTS (SELECT 1 FROM main.usage_schema_v1 WHERE version IS NOT {SchemaVersion})"
+            };
+
+            static string ValidateLayout(string table, (string Name, string Type)? primaryKey, params string[] columns)
+            {
+                string requiredColumns = string.Join(",", columns.Select(column => $"'{column}'"));
+                string columnInfo = $"pragma_table_info('{table}', 'main')";
+                string tableExists = $"SELECT 1 FROM main.sqlite_master WHERE name='{table}' COLLATE NOCASE";
+                string expectedKey = primaryKey is { } key
+                    ? $"(SELECT COUNT(*) FROM {columnInfo} WHERE pk<>0)=1 AND EXISTS (SELECT 1 FROM {columnInfo} WHERE name='{key.Name}' COLLATE NOCASE AND type='{key.Type}' COLLATE NOCASE AND pk=1)"
+                    : $"NOT EXISTS (SELECT 1 FROM {columnInfo} WHERE pk<>0)";
+                if (primaryKey?.Type == "INTEGER")
                 {
-                    string found = string.Join(", ", existing.Select(r => ReadString(r, "name")));
-                    throw new InvalidOperationException(
-                        $"Usage database has unknown schema version {version}; refusing to overwrite existing data. Found: {found}");
+                    // Snapshot inserts rely on a rowid alias, not an indexed (e.g. DESC) or WITHOUT ROWID key.
+                    expectedKey += $" AND NOT EXISTS (SELECT 1 FROM pragma_index_list('{table}', 'main') WHERE origin='pk')";
                 }
+                string skip = table == "trae_report" ? $"NOT EXISTS ({tableExists})" : $"NOT {hasMarker}";
 
-                string[] schemaSql =
-                {
-                    "CREATE TABLE usage_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, timestamp_utc TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_1h_tokens INTEGER, stop_reason TEXT, cache_breakdown_known INTEGER NOT NULL, is_final INTEGER NOT NULL)",
-                    "CREATE INDEX usage_events_time_model ON usage_events(timestamp_utc, model)",
-                    "CREATE TABLE usage_cursors (path TEXT PRIMARY KEY, cursor_json TEXT NOT NULL)",
-                    "CREATE TABLE trae_snapshots (id INTEGER PRIMARY KEY, captured_utc TEXT NOT NULL, unit TEXT, total TEXT, used TEXT, period_start TEXT, period_end TEXT, reset_text TEXT, source TEXT)",
-                    "CREATE TABLE usage_schema_v1 (version INTEGER NOT NULL)"
-                };
-                UsageSqliteClient.Batch(fullPath, schemaSql);
+                return $"INSERT INTO temp.usage_layout_check SELECT {skip} OR (" +
+                    $"EXISTS ({tableExists} AND type='table') AND " +
+                    $"(SELECT COUNT(*) FROM {columnInfo} WHERE name COLLATE NOCASE IN ({requiredColumns}))={columns.Length} AND " +
+                    $"{expectedKey})";
             }
-            else if (version != SchemaVersion)
-            {
-                throw new InvalidOperationException($"Unsupported usage database schema version: {version}");
-            }
-
-            _ = UsageSqliteClient.Query(fullPath, "SELECT id FROM usage_events LIMIT 0");
         }
 
         public void SaveClaudeScan(
@@ -137,8 +162,16 @@ namespace Workbench.Core.Usage.Storage
                 "UPDATE usage_events SET session_id=?,timestamp_utc=?,model=?,input_tokens=?,output_tokens=?,cache_write_tokens=?,cache_read_tokens=?,cache_write_1h_tokens=?,stop_reason=COALESCE(?,stop_reason),cache_breakdown_known=?,is_final=? WHERE id=? AND (? > is_final OR (? = is_final AND ? > output_tokens))";
             const string insertSql =
                 "INSERT OR IGNORE INTO usage_events(id,session_id,timestamp_utc,model,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,cache_write_1h_tokens,stop_reason,cache_breakdown_known,is_final) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)";
-            const string enrichSql =
-                "UPDATE usage_events SET cache_breakdown_known=1,cache_write_1h_tokens=COALESCE(cache_write_1h_tokens,?) WHERE id=? AND is_final=? AND output_tokens=? AND cache_breakdown_known=0 AND ?=1 AND cache_write_tokens=? AND cache_read_tokens=? AND (? IS NULL OR cache_write_1h_tokens IS NULL OR cache_write_1h_tokens=?)";
+            // v1 stores only the 1h split; the 5m count is total cache writes minus 1h.
+            const string enrichSql = """
+                UPDATE usage_events
+                SET cache_breakdown_known=MAX(cache_breakdown_known, ?1),
+                    cache_write_1h_tokens=COALESCE(cache_write_1h_tokens, ?2)
+                WHERE id=?3 AND is_final=?4 AND output_tokens=?5
+                  AND cache_write_tokens=?6 AND cache_read_tokens=?7
+                  AND ((cache_breakdown_known=0 AND ?1=1) OR (cache_write_1h_tokens IS NULL AND ?2 IS NOT NULL))
+                  AND (?2 IS NULL OR cache_write_1h_tokens IS NULL OR cache_write_1h_tokens=?2)
+                """;
             const string cursorSql =
                 "INSERT OR REPLACE INTO usage_cursors(path,cursor_json) VALUES(?,?)";
 
@@ -179,7 +212,7 @@ namespace Workbench.Core.Usage.Storage
                 sqlList.Add(enrichSql);
                 argList.Add(new object?[]
                 {
-                    cacheWrite1h, row.Id, isFinal, outputTokens, known, cacheWrite, cacheRead, cacheWrite1h, cacheWrite1h
+                    known, cacheWrite1h, row.Id, isFinal, outputTokens, cacheWrite, cacheRead
                 });
             }
 
@@ -577,9 +610,11 @@ namespace Workbench.Core.Usage.Storage
         {
             InitializeDb(dbPath);
             string fullPath = NormalizeDbPath(dbPath);
+            string usageDir = Path.GetDirectoryName(fullPath)!;
+            using FileStream commitLock = AcquireReportCommitLock(usageDir);
             List<Dictionary<string, object?>> exists = UsageSqliteClient.Query(
                 fullPath,
-                "SELECT name FROM sqlite_master WHERE name='trae_report'");
+                "SELECT name FROM sqlite_master WHERE name='trae_report' COLLATE NOCASE AND type='table'");
             if (exists.Count == 0)
             {
                 return null;
@@ -599,19 +634,21 @@ namespace Workbench.Core.Usage.Storage
                 return null;
             }
 
-            return DeserializeTraeReport(payload);
+            TraeReportPayload? report = DeserializeTraeReport(payload);
+            if (report != null)
+            {
+                string jsonPath = Path.Combine(usageDir, TraeReportMirrorName);
+                byte[] bytes = Utf8NoBom.GetBytes(payload);
+                if (!ReportMirrorMatches(jsonPath, bytes))
+                {
+                    WriteReportMirror(jsonPath, bytes);
+                }
+            }
+
+            return report;
         }
 
         public void SaveTraeReport(string dbPath, TraeReportPayload report, bool skipSnapshot = false)
-        {
-            SaveTraeReportCore(dbPath, report, skipSnapshot, BeforeReportReplaceHook);
-        }
-
-        internal void SaveTraeReportCore(
-            string dbPath,
-            TraeReportPayload report,
-            bool skipSnapshot,
-            Action<string, string>? beforeReplaceHook)
         {
             if (report == null)
             {
@@ -621,6 +658,7 @@ namespace Workbench.Core.Usage.Storage
             InitializeDb(dbPath);
             string fullDbPath = NormalizeDbPath(dbPath);
             string usageDir = Path.GetDirectoryName(fullDbPath)!;
+            using FileStream commitLock = AcquireReportCommitLock(usageDir);
             string time = ConvertToUtcString(DateTimeOffset.UtcNow);
             string unit = string.IsNullOrEmpty(report.Unit) ? "元" : report.Unit;
 
@@ -649,19 +687,10 @@ namespace Workbench.Core.Usage.Storage
             };
 
             string json = JsonSerializer.Serialize(details, TraeReportJsonOptions);
-            string jsonPath = Path.Combine(usageDir, "trae-usage-latest.json");
-            string tmpPath = jsonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             bool writeSnapshot = !skipSnapshot && !report.SkipSnapshot && report.Total.HasValue && report.Used.HasValue;
 
-            try
+            WriteReportMirror(Path.Combine(usageDir, TraeReportMirrorName), Utf8NoBom.GetBytes(json), (tmpPath, jsonPath) =>
             {
-                byte[] bytes = Utf8NoBom.GetBytes(json);
-                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    fs.Write(bytes, 0, bytes.Length);
-                    fs.Flush(flushToDisk: true);
-                }
-
                 var sqlList = new List<string>(3)
                 {
                     "CREATE TABLE IF NOT EXISTS trae_report (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)",
@@ -692,8 +721,79 @@ namespace Workbench.Core.Usage.Storage
                 // Commit SQLite first so a crash before JSON replace leaves the DB consistent.
                 UsageSqliteClient.Batch(fullDbPath, sqlList, argList);
 
-                beforeReplaceHook?.Invoke(tmpPath, jsonPath);
+                BeforeReportReplaceHook?.Invoke(tmpPath, jsonPath);
+            });
+        }
 
+        private static FileStream AcquireReportCommitLock(string usageDir)
+        {
+            // File sharing applies to the lock file itself, including when the
+            // same physical directory is reached through a different spelling or alias.
+            // This lock is separate from trae-sync.lock, which sync callers may already hold.
+            string lockPath = Path.Combine(usageDir, "trae-report-commit.lock");
+            long start = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                try
+                {
+                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+                }
+                catch (IOException ex) when (ex.HResult == ErrorSharingViolation)
+                {
+                    if (Stopwatch.GetElapsedTime(start) >= ReportCommitLockTimeout)
+                    {
+                        throw new IOException("Timed out waiting for the TRAE report commit lock.", ex);
+                    }
+
+                    Thread.Sleep(25);
+                }
+            }
+        }
+
+        private static bool ReportMirrorMatches(string path, byte[] expected)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (stream.Length != expected.Length)
+                {
+                    return false;
+                }
+
+                Span<byte> buffer = stackalloc byte[4096];
+                for (int offset = 0; offset < expected.Length;)
+                {
+                    int length = Math.Min(buffer.Length, expected.Length - offset);
+                    Span<byte> chunk = buffer[..length];
+                    if (stream.ReadAtLeast(chunk, length, throwOnEndOfStream: false) != length ||
+                        !chunk.SequenceEqual(expected.AsSpan(offset, length)))
+                    {
+                        return false;
+                    }
+
+                    offset += length;
+                }
+
+                return stream.ReadByte() == -1;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+        }
+
+        private static void WriteReportMirror(string jsonPath, byte[] bytes, Action<string, string>? beforeReplace = null)
+        {
+            string tmpPath = jsonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                beforeReplace?.Invoke(tmpPath, jsonPath);
                 if (File.Exists(jsonPath))
                 {
                     File.Replace(tmpPath, jsonPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
@@ -906,12 +1006,18 @@ namespace Workbench.Core.Usage.Storage
             }
 
             string fullPath = Path.GetFullPath(xlsxPath);
-            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxWorkbookFileBytes)
+            {
+                throw new InvalidDataException("TRAE workbook exceeds the compressed file size limit.");
+            }
 
-            XmlDocument workbookDoc = ReadWorkbookXmlPart(archive, "xl/workbook.xml");
-            Dictionary<string, RelationshipInfo> relationships = ReadWorkbookRelationships(archive, "xl/_rels/workbook.xml.rels");
-            List<string> sharedStrings = ReadSharedStrings(archive);
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
+            var parts = new WorkbookParts(archive);
+
+            XmlDocument workbookDoc = ReadWorkbookXmlPart(parts, "xl/workbook.xml");
+            Dictionary<string, RelationshipInfo> relationships = ReadWorkbookRelationships(parts, "xl/_rels/workbook.xml.rels");
+            List<string> sharedStrings = ReadSharedStrings(parts);
 
             var rows = new List<TraeReportRow>();
             var periods = new List<Dictionary<string, string?>>();
@@ -943,7 +1049,7 @@ namespace Workbench.Core.Usage.Storage
                 }
 
                 string part = ResolveInternalPart("xl/workbook.xml", rel);
-                XmlDocument sheetDoc = ReadWorkbookXmlPart(archive, part);
+                XmlDocument sheetDoc = ReadWorkbookXmlPart(parts, part);
                 var headers = new Dictionary<string, string>(StringComparer.Ordinal);
 
                 foreach (XmlElement rowEl in FindElementsByLocalName(sheetDoc.DocumentElement, "row"))
@@ -1411,37 +1517,64 @@ namespace Workbench.Core.Usage.Storage
             return dict.TryGetValue(key, out string? value) ? value : null;
         }
 
-        private static XmlReader CreateSafeXmlReader(ZipArchive archive, string part)
+        private sealed class WorkbookParts
         {
-            ZipArchiveEntry? entry = archive.GetEntry(part)
-                ?? archive.GetEntry(part.TrimStart('/'));
-            if (entry == null)
+            private readonly ZipArchive _archive;
+            private long _remainingBytes = MaxWorkbookExpandedBytes;
+
+            public WorkbookParts(ZipArchive archive)
             {
-                throw new InvalidDataException($"工作簿缺少部件：{part}。");
+                if (archive.Entries.Count > MaxWorkbookEntries)
+                {
+                    throw new InvalidDataException("TRAE workbook exceeds the ZIP entry count limit.");
+                }
+
+                _archive = archive;
             }
 
-            var settings = new XmlReaderSettings
-            {
-                CloseInput = true,
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null
-            };
+            public bool Contains(string part) => _archive.GetEntry(part) != null;
 
-            Stream stream = entry.Open();
-            try
+            public XmlReader OpenXml(string part)
             {
-                return XmlReader.Create(stream, settings);
-            }
-            catch
-            {
-                stream.Dispose();
-                throw;
+                ZipArchiveEntry entry = _archive.GetEntry(part)
+                    ?? throw new InvalidDataException($"工作簿缺少部件：{part}。");
+                if (entry.Length > MaxWorkbookPartBytes)
+                {
+                    throw new InvalidDataException($"TRAE workbook part exceeds the expanded size limit: {part}");
+                }
+
+                if (entry.Length > _remainingBytes)
+                {
+                    throw new InvalidDataException("TRAE workbook exceeds the total expanded size limit.");
+                }
+
+                // ZIP metadata can understate the expanded size. Read into a fixed
+                // buffer and probe for excess output before giving it to the parser.
+                byte[] bytes = new byte[(int)entry.Length];
+                using (Stream expanded = entry.Open())
+                {
+                    if (expanded.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length ||
+                        expanded.ReadByte() != -1)
+                    {
+                        throw new InvalidDataException($"TRAE workbook part has an invalid expanded size: {part}");
+                    }
+                }
+
+                _remainingBytes -= bytes.Length;
+                var settings = new XmlReaderSettings
+                {
+                    CloseInput = true,
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null,
+                    MaxCharactersInDocument = MaxWorkbookXmlCharacters
+                };
+                return XmlReader.Create(new MemoryStream(bytes, writable: false), settings);
             }
         }
 
-        private static XmlDocument ReadWorkbookXmlPart(ZipArchive archive, string part)
+        private static XmlDocument ReadWorkbookXmlPart(WorkbookParts parts, string part)
         {
-            using XmlReader reader = CreateSafeXmlReader(archive, part);
+            using XmlReader reader = parts.OpenXml(part);
             var doc = new XmlDocument
             {
                 XmlResolver = null
@@ -1457,10 +1590,10 @@ namespace Workbench.Core.Usage.Storage
             public bool External { get; init; }
         }
 
-        private static Dictionary<string, RelationshipInfo> ReadWorkbookRelationships(ZipArchive archive, string part)
+        private static Dictionary<string, RelationshipInfo> ReadWorkbookRelationships(WorkbookParts parts, string part)
         {
             var result = new Dictionary<string, RelationshipInfo>(StringComparer.Ordinal);
-            using XmlReader reader = CreateSafeXmlReader(archive, part);
+            using XmlReader reader = parts.OpenXml(part);
             reader.MoveToContent();
             if (!reader.IsStartElement("Relationships", PackageRelsNs))
             {
@@ -1515,25 +1648,62 @@ namespace Workbench.Core.Usage.Storage
             if (rel.External ||
                 string.IsNullOrEmpty(rel.Target) ||
                 InvalidTargetCharsRegex.IsMatch(rel.Target) ||
-                rel.Target.StartsWith("//", StringComparison.Ordinal))
+                !string.Equals(rel.Target, rel.Target.Trim(), StringComparison.Ordinal))
             {
                 throw new InvalidDataException("工作簿关系必须指向文件内部的部件。");
             }
 
-            var baseUri = new Uri("https://xlsx.invalid/" + fromPart);
-            var resolved = new Uri(baseUri, rel.Target);
-            return resolved.GetComponents(UriComponents.Path, UriFormat.UriEscaped).TrimStart('/');
+            // A single leading slash is package-relative; it supplies no parent segments to pop.
+            bool absolute = rel.Target.StartsWith('/');
+            var segments = absolute
+                ? new List<string>()
+                : fromPart[..fromPart.LastIndexOf('/')].Split('/').ToList();
+            foreach (string segment in (absolute ? rel.Target[1..] : rel.Target).Split('/'))
+            {
+                string decoded = Uri.UnescapeDataString(segment);
+                if (decoded.Length == 0 || decoded.Contains('/') || decoded.Contains('%') ||
+                    InvalidTargetCharsRegex.IsMatch(decoded) || decoded.Any(char.IsControl))
+                {
+                    throw new InvalidDataException("工作簿关系包含无效的部件路径。");
+                }
+
+                if ((decoded == "." || decoded == "..") && decoded != segment)
+                {
+                    throw new InvalidDataException("工作簿关系包含转义的路径遍历段。");
+                }
+
+                if (decoded == "..")
+                {
+                    if (segments.Count == 0)
+                    {
+                        throw new InvalidDataException("工作簿关系路径超出包根目录。");
+                    }
+
+                    segments.RemoveAt(segments.Count - 1);
+                }
+                else if (decoded != ".")
+                {
+                    segments.Add(Uri.EscapeDataString(decoded));
+                }
+            }
+
+            if (segments.Count == 0)
+            {
+                throw new InvalidDataException("工作簿关系缺少部件路径。");
+            }
+
+            return string.Join('/', segments);
         }
 
-        private static List<string> ReadSharedStrings(ZipArchive archive)
+        private static List<string> ReadSharedStrings(WorkbookParts parts)
         {
             var strings = new List<string>();
-            if (archive.GetEntry("xl/sharedStrings.xml") == null)
+            if (!parts.Contains("xl/sharedStrings.xml"))
             {
                 return strings;
             }
 
-            XmlDocument sst = ReadWorkbookXmlPart(archive, "xl/sharedStrings.xml");
+            XmlDocument sst = ReadWorkbookXmlPart(parts, "xl/sharedStrings.xml");
             foreach (XmlElement si in FindElementsByLocalName(sst.DocumentElement, "si"))
             {
                 strings.Add(ReadRichText(si));
