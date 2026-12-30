@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -13,6 +14,7 @@ using System.Threading;
 using System.Xml;
 using Workbench.Core.Contracts;
 using Workbench.Core.Infrastructure;
+using Workbench.Core.Shell;
 
 namespace Workbench.Core.Usage.Storage
 {
@@ -30,6 +32,7 @@ namespace Workbench.Core.Usage.Storage
         private const string OfficeRelsNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         private const string StrictOfficeRelsNs = "http://purl.oclc.org/ooxml/officeDocument/relationships";
         private const string PackageRelsNs = "http://schemas.openxmlformats.org/package/2006/relationships";
+        private const string WorkbookRelationshipsPart = "xl/_rels/workbook.xml.rels";
         private const string TraeReportMirrorName = "trae-usage-latest.json";
         private const int ErrorSharingViolation = unchecked((int)0x80070020);
         private static readonly TimeSpan ReportCommitLockTimeout = TimeSpan.FromSeconds(30);
@@ -78,6 +81,8 @@ namespace Workbench.Core.Usage.Storage
         private static readonly string[] InitializeSchemaSql = CreateInitializeSchemaSql();
 
         internal Action<string, string>? BeforeReportReplaceHook { get; set; }
+
+        public string? LastMirrorSyncWarning { get; private set; }
 
         public void InitializeDb(string dbPath)
         {
@@ -608,10 +613,46 @@ namespace Workbench.Core.Usage.Storage
 
         public TraeReportPayload? GetTraeReport(string dbPath)
         {
-            InitializeDb(dbPath);
             string fullPath = NormalizeDbPath(dbPath);
             string usageDir = Path.GetDirectoryName(fullPath)!;
-            using FileStream commitLock = AcquireReportCommitLock(usageDir);
+            ValidateReportCommitLockPath(usageDir);
+            InitializeDb(fullPath);
+
+            string? payload = ReadTraeReportPayload(fullPath);
+            TraeReportPayload? report = payload == null ? null : DeserializeTraeReport(payload);
+            if (report != null)
+            {
+                TrySyncReportMirror(fullPath, usageDir, payload!, out _);
+            }
+
+            return report;
+        }
+
+        public bool TryReconcileTraeMirror(string dbPath, out string? error)
+        {
+            string fullPath = NormalizeDbPath(dbPath);
+            string usageDir = Path.GetDirectoryName(fullPath)!;
+            try
+            {
+                ValidateReportCommitLockPath(usageDir);
+                InitializeDb(fullPath);
+                string? payload = ReadTraeReportPayload(fullPath);
+                if (payload == null || DeserializeTraeReport(payload) == null)
+                {
+                    error = "SQLite has no valid TRAE report to reconcile.";
+                    return false;
+                }
+
+                return TrySyncReportMirror(fullPath, usageDir, payload, out error);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return ReportMirrorSyncFailed(usageDir, ex, out error);
+            }
+        }
+
+        private static string? ReadTraeReportPayload(string fullPath)
+        {
             List<Dictionary<string, object?>> exists = UsageSqliteClient.Query(
                 fullPath,
                 "SELECT name FROM sqlite_master WHERE name='trae_report' COLLATE NOCASE AND type='table'");
@@ -623,29 +664,51 @@ namespace Workbench.Core.Usage.Storage
             List<Dictionary<string, object?>> saved = UsageSqliteClient.Query(
                 fullPath,
                 "SELECT payload FROM trae_report WHERE id=1");
-            if (saved.Count == 0)
-            {
-                return null;
-            }
+            string? payload = saved.Count == 0 ? null : ReadStringOrNull(saved[0], "payload");
+            return string.IsNullOrWhiteSpace(payload) ? null : payload;
+        }
 
-            string? payload = ReadStringOrNull(saved[0], "payload");
-            if (string.IsNullOrWhiteSpace(payload))
+        private bool TrySyncReportMirror(string dbPath, string usageDir, string payload, out string? error)
+        {
+            string jsonPath = Path.Combine(usageDir, TraeReportMirrorName);
+            try
             {
-                return null;
-            }
-
-            TraeReportPayload? report = DeserializeTraeReport(payload);
-            if (report != null)
-            {
-                string jsonPath = Path.Combine(usageDir, TraeReportMirrorName);
-                byte[] bytes = Utf8NoBom.GetBytes(payload);
-                if (!ReportMirrorMatches(jsonPath, bytes))
+                byte[] expected = Utf8NoBom.GetBytes(payload);
+                if (!ReportMirrorMatches(jsonPath, expected))
                 {
-                    WriteReportMirror(jsonPath, bytes);
-                }
-            }
+                    using FileStream commitLock = AcquireReportCommitLock(usageDir, waitForRelease: false);
+                    // A writer may have committed since the initial read. Mirror its latest commit under the same lock.
+                    string? latest = ReadTraeReportPayload(dbPath);
+                    if (!string.Equals(latest, payload, StringComparison.Ordinal))
+                    {
+                        if (latest == null || DeserializeTraeReport(latest) == null)
+                        {
+                            throw new IOException("SQLite has no valid TRAE report to reconcile.");
+                        }
 
-            return report;
+                        expected = Utf8NoBom.GetBytes(latest);
+                    }
+
+                    if (!ReportMirrorMatches(jsonPath, expected))
+                    {
+                        WriteReportMirror(jsonPath, expected);
+                    }
+                }
+
+                LastMirrorSyncWarning = error = null;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return ReportMirrorSyncFailed(usageDir, ex, out error);
+            }
+        }
+
+        private bool ReportMirrorSyncFailed(string usageDir, Exception failure, out string? error)
+        {
+            string jsonPath = Path.Combine(usageDir, TraeReportMirrorName);
+            LastMirrorSyncWarning = error = $"Could not synchronize TRAE report mirror \"{jsonPath}\": {failure.Message}";
+            return false;
         }
 
         public void SaveTraeReport(string dbPath, TraeReportPayload report, bool skipSnapshot = false)
@@ -655,9 +718,10 @@ namespace Workbench.Core.Usage.Storage
                 throw new ArgumentNullException(nameof(report));
             }
 
-            InitializeDb(dbPath);
             string fullDbPath = NormalizeDbPath(dbPath);
             string usageDir = Path.GetDirectoryName(fullDbPath)!;
+            ValidateReportCommitLockPath(usageDir);
+            InitializeDb(fullDbPath);
             using FileStream commitLock = AcquireReportCommitLock(usageDir);
             string time = ConvertToUtcString(DateTimeOffset.UtcNow);
             string unit = string.IsNullOrEmpty(report.Unit) ? "元" : report.Unit;
@@ -723,23 +787,37 @@ namespace Workbench.Core.Usage.Storage
 
                 BeforeReportReplaceHook?.Invoke(tmpPath, jsonPath);
             });
+            LastMirrorSyncWarning = null;
         }
 
-        private static FileStream AcquireReportCommitLock(string usageDir)
+        private static string ValidateReportCommitLockPath(string usageDir)
+        {
+            string lockPath = Path.Combine(usageDir, "trae-report-commit.lock");
+            // The guard walks all ancestors, including the usage directory.
+            ReparsePointGuard.ValidatePath(lockPath);
+            return lockPath;
+        }
+
+        private static FileStream AcquireReportCommitLock(string usageDir, bool waitForRelease = true)
         {
             // File sharing applies to the lock file itself, including when the
             // same physical directory is reached through a different spelling or alias.
             // This lock is separate from trae-sync.lock, which sync callers may already hold.
-            string lockPath = Path.Combine(usageDir, "trae-report-commit.lock");
             long start = Stopwatch.GetTimestamp();
             while (true)
             {
+                string lockPath = ValidateReportCommitLockPath(usageDir);
                 try
                 {
                     return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
                 }
                 catch (IOException ex) when (ex.HResult == ErrorSharingViolation)
                 {
+                    if (!waitForRelease)
+                    {
+                        throw new IOException($"The TRAE report commit lock is held: \"{lockPath}\".", ex);
+                    }
+
                     if (Stopwatch.GetElapsedTime(start) >= ReportCommitLockTimeout)
                     {
                         throw new IOException("Timed out waiting for the TRAE report commit lock.", ex);
@@ -1012,11 +1090,19 @@ namespace Workbench.Core.Usage.Storage
                 throw new InvalidDataException("TRAE workbook exceeds the compressed file size limit.");
             }
 
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
-            var parts = new WorkbookParts(archive);
+            byte[] workbookBytes = new byte[(int)stream.Length];
+            stream.ReadExactly(workbookBytes);
+            var parts = new WorkbookParts(workbookBytes);
 
             XmlDocument workbookDoc = ReadWorkbookXmlPart(parts, "xl/workbook.xml");
-            Dictionary<string, RelationshipInfo> relationships = ReadWorkbookRelationships(parts, "xl/_rels/workbook.xml.rels");
+            Dictionary<string, string> relationships = ReadWorkbookRelationships(parts, WorkbookRelationshipsPart);
+            foreach (string part in parts.RelationshipParts)
+            {
+                if (part != WorkbookRelationshipsPart)
+                {
+                    ReadWorkbookRelationships(parts, part);
+                }
+            }
             List<string> sharedStrings = ReadSharedStrings(parts);
 
             var rows = new List<TraeReportRow>();
@@ -1043,12 +1129,11 @@ namespace Workbench.Core.Usage.Storage
                     relId = sheet.GetAttribute("r:id");
                 }
 
-                if (string.IsNullOrEmpty(relId) || !relationships.TryGetValue(relId, out RelationshipInfo? rel))
+                if (string.IsNullOrEmpty(relId) || !relationships.TryGetValue(relId, out string? part))
                 {
                     throw new InvalidDataException($"TRAE 工作表 {sheetName} 缺少有效关系。");
                 }
 
-                string part = ResolveInternalPart("xl/workbook.xml", rel);
                 XmlDocument sheetDoc = ReadWorkbookXmlPart(parts, part);
                 var headers = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -1519,48 +1604,107 @@ namespace Workbench.Core.Usage.Storage
 
         private sealed class WorkbookParts
         {
-            private readonly ZipArchive _archive;
-            private long _remainingBytes = MaxWorkbookExpandedBytes;
+            private const uint EndOfCentralDirectorySignature = 0x06054B50;
+            private const uint CentralHeaderSignature = 0x02014B50;
+            private const uint LocalHeaderSignature = 0x04034B50;
+            private const uint DataDescriptorSignature = 0x08074B50;
+            private const int EndOfCentralDirectorySize = 22;
+            private const int CentralHeaderSize = 46;
+            private const int LocalHeaderSize = 30;
+            private const ushort HasDataDescriptor = 0x0008;
+            private const ushort SupportedFlags = 0x080E; // UTF-8, data descriptor, and deflate options.
+            private static readonly uint[] CrcTable = BuildCrcTable();
 
-            public WorkbookParts(ZipArchive archive)
+            private readonly Dictionary<string, byte[]> _parts;
+
+            private readonly record struct ZipEntryHeader(string Name, int NameOffset, int NameLength,
+                ushort Flags, ushort Compression, uint Crc, uint CompressedSize, uint ExpandedSize, uint LocalOffset);
+
+            public WorkbookParts(byte[] raw)
             {
-                if (archive.Entries.Count > MaxWorkbookEntries)
+                int endRecord = FindEndOfCentralDirectory(raw);
+                ushort entryCount = ReadUInt16(raw, endRecord + 10);
+                uint directorySize = ReadUInt32(raw, endRecord + 12);
+                uint directoryOffset = ReadUInt32(raw, endRecord + 16);
+                if (ReadUInt16(raw, endRecord + 4) != 0 || ReadUInt16(raw, endRecord + 6) != 0 ||
+                    ReadUInt16(raw, endRecord + 8) != entryCount || entryCount == ushort.MaxValue ||
+                    directorySize == uint.MaxValue || directoryOffset == uint.MaxValue ||
+                    (long)directoryOffset + directorySize != endRecord)
+                {
+                    throw new InvalidDataException("TRAE workbook has an invalid, multi-disk, or Zip64 central directory.");
+                }
+                if (entryCount > MaxWorkbookEntries)
                 {
                     throw new InvalidDataException("TRAE workbook exceeds the ZIP entry count limit.");
                 }
 
-                _archive = archive;
-            }
-
-            public bool Contains(string part) => _archive.GetEntry(part) != null;
-
-            public XmlReader OpenXml(string part)
-            {
-                ZipArchiveEntry entry = _archive.GetEntry(part)
-                    ?? throw new InvalidDataException($"工作簿缺少部件：{part}。");
-                if (entry.Length > MaxWorkbookPartBytes)
+                _parts = new Dictionary<string, byte[]>(entryCount, StringComparer.Ordinal);
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var localRanges = new List<(int Start, int End)>(entryCount);
+                int remainingBytes = MaxWorkbookExpandedBytes;
+                int cursor = (int)directoryOffset;
+                for (int index = 0; index < entryCount; index++)
                 {
-                    throw new InvalidDataException($"TRAE workbook part exceeds the expanded size limit: {part}");
-                }
-
-                if (entry.Length > _remainingBytes)
-                {
-                    throw new InvalidDataException("TRAE workbook exceeds the total expanded size limit.");
-                }
-
-                // ZIP metadata can understate the expanded size. Read into a fixed
-                // buffer and probe for excess output before giving it to the parser.
-                byte[] bytes = new byte[(int)entry.Length];
-                using (Stream expanded = entry.Open())
-                {
-                    if (expanded.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length ||
-                        expanded.ReadByte() != -1)
+                    ZipEntryHeader entry = ReadCentralHeader(raw, endRecord, ref cursor);
+                    string name = ValidateEntryName(entry.Name);
+                    if (!names.Add(name))
                     {
-                        throw new InvalidDataException($"TRAE workbook part has an invalid expanded size: {part}");
+                        throw new InvalidDataException($"TRAE workbook has a duplicate ZIP entry name: {name}");
+                    }
+
+                    if (entry.ExpandedSize > MaxWorkbookPartBytes)
+                    {
+                        throw new InvalidDataException($"TRAE workbook part exceeds the expanded size limit: {name}");
+                    }
+                    if (entry.ExpandedSize > remainingBytes)
+                    {
+                        throw new InvalidDataException("TRAE workbook exceeds the total expanded size limit.");
+                    }
+
+                    (int dataOffset, int localEnd) = ReadLocalHeader(raw, entry, (int)directoryOffset);
+                    localRanges.Add(((int)entry.LocalOffset, localEnd));
+                    byte[] bytes = ExpandEntry(raw, entry, dataOffset);
+                    remainingBytes -= bytes.Length;
+                    if (entry.Name.EndsWith('/'))
+                    {
+                        if (bytes.Length != 0)
+                        {
+                            throw new InvalidDataException($"TRAE workbook ZIP directory contains data: {name}");
+                        }
+                    }
+                    else
+                    {
+                        _parts.Add(name, bytes);
                     }
                 }
 
-                _remainingBytes -= bytes.Length;
+                if (cursor != endRecord)
+                {
+                    throw new InvalidDataException("TRAE workbook has an inconsistent ZIP central directory size.");
+                }
+
+                int previousEnd = 0;
+                foreach ((int start, int end) in localRanges.OrderBy(range => range.Start))
+                {
+                    if (start < previousEnd)
+                    {
+                        throw new InvalidDataException("TRAE workbook has overlapping ZIP entries.");
+                    }
+                    previousEnd = end;
+                }
+            }
+
+            public IEnumerable<string> RelationshipParts => _parts.Keys.Where(part => part.EndsWith(".rels", StringComparison.OrdinalIgnoreCase));
+
+            public bool Contains(string part) => _parts.ContainsKey(part);
+
+            public XmlReader OpenXml(string part)
+            {
+                if (!_parts.TryGetValue(part, out byte[]? bytes))
+                {
+                    throw new InvalidDataException($"工作簿缺少部件：{part}。");
+                }
+
                 var settings = new XmlReaderSettings
                 {
                     CloseInput = true,
@@ -1570,6 +1714,200 @@ namespace Workbench.Core.Usage.Storage
                 };
                 return XmlReader.Create(new MemoryStream(bytes, writable: false), settings);
             }
+
+            private static int FindEndOfCentralDirectory(byte[] raw)
+            {
+                int earliest = Math.Max(0, raw.Length - EndOfCentralDirectorySize - ushort.MaxValue);
+                for (int offset = raw.Length - EndOfCentralDirectorySize; offset >= earliest; offset--)
+                {
+                    if (ReadUInt32(raw, offset) == EndOfCentralDirectorySignature &&
+                        offset + EndOfCentralDirectorySize + ReadUInt16(raw, offset + 20) == raw.Length)
+                    {
+                        return offset;
+                    }
+                }
+
+                throw new InvalidDataException("TRAE workbook is missing the ZIP end of central directory.");
+            }
+
+            private static ZipEntryHeader ReadCentralHeader(byte[] raw, int directoryEnd, ref int cursor)
+            {
+                int offset = cursor;
+                if (directoryEnd - offset < CentralHeaderSize || ReadUInt32(raw, offset) != CentralHeaderSignature)
+                {
+                    throw new InvalidDataException("TRAE workbook has an invalid ZIP central directory header.");
+                }
+
+                ushort flags = ReadUInt16(raw, offset + 8);
+                ushort compression = ReadUInt16(raw, offset + 10);
+                uint crc = ReadUInt32(raw, offset + 16);
+                uint compressedSize = ReadUInt32(raw, offset + 20);
+                uint expandedSize = ReadUInt32(raw, offset + 24);
+                int nameLength = ReadUInt16(raw, offset + 28);
+                int extraLength = ReadUInt16(raw, offset + 30);
+                uint localOffset = ReadUInt32(raw, offset + 42);
+                int nameOffset = offset + CentralHeaderSize;
+                cursor = nameOffset + nameLength + extraLength + ReadUInt16(raw, offset + 32);
+                if (cursor > directoryEnd || ReadUInt16(raw, offset + 34) != 0 ||
+                    (flags & ~SupportedFlags) != 0 || compression is not (0 or 8) ||
+                    compressedSize == uint.MaxValue || expandedSize == uint.MaxValue || localOffset == uint.MaxValue)
+                {
+                    throw new InvalidDataException("TRAE workbook has an invalid or unsupported ZIP entry header.");
+                }
+
+                ValidateExtraFields(raw, nameOffset + nameLength, extraLength);
+                try
+                {
+                    string name = StrictUtf8.GetString(raw, nameOffset, nameLength);
+                    return new ZipEntryHeader(name, nameOffset, nameLength, flags, compression, crc, compressedSize,
+                        expandedSize, localOffset);
+                }
+                catch (DecoderFallbackException ex)
+                {
+                    throw new InvalidDataException("TRAE workbook has a ZIP entry name that is not valid UTF-8.", ex);
+                }
+            }
+
+            private static string ValidateEntryName(string name)
+            {
+                string normalized = name.EndsWith('/') ? name[..^1] : name;
+                if (name.Any(ch => ch is '\\' or ':' || char.IsControl(ch)) ||
+                    normalized.Split('/').Any(segment => segment is "" or "." or ".."))
+                {
+                    throw new InvalidDataException("TRAE workbook has an unsafe ZIP entry name.");
+                }
+                return normalized;
+            }
+
+            private static (int DataOffset, int LocalEnd) ReadLocalHeader(byte[] raw, ZipEntryHeader entry, int directoryOffset)
+            {
+                if ((long)entry.LocalOffset + LocalHeaderSize > directoryOffset)
+                {
+                    throw new InvalidDataException("TRAE workbook has a ZIP local header outside the entry data area.");
+                }
+
+                int offset = (int)entry.LocalOffset;
+                int nameLength = ReadUInt16(raw, offset + 26);
+                int extraLength = ReadUInt16(raw, offset + 28);
+                int nameOffset = offset + LocalHeaderSize;
+                int dataOffset = nameOffset + nameLength + extraLength;
+                long dataEnd = dataOffset + (long)entry.CompressedSize;
+                if (ReadUInt32(raw, offset) != LocalHeaderSignature || dataEnd > directoryOffset ||
+                    ReadUInt16(raw, offset + 6) != entry.Flags || ReadUInt16(raw, offset + 8) != entry.Compression ||
+                    nameLength != entry.NameLength ||
+                    !raw.AsSpan(nameOffset, nameLength).SequenceEqual(raw.AsSpan(entry.NameOffset, entry.NameLength)))
+                {
+                    throw new InvalidDataException($"TRAE workbook has inconsistent ZIP local header information: {entry.Name}");
+                }
+
+                ValidateExtraFields(raw, nameOffset + nameLength, extraLength);
+                uint crc = ReadUInt32(raw, offset + 14);
+                uint compressedSize = ReadUInt32(raw, offset + 18);
+                uint expandedSize = ReadUInt32(raw, offset + 22);
+                bool hasDescriptor = (entry.Flags & HasDataDescriptor) != 0;
+                if ((crc != entry.Crc && (!hasDescriptor || crc != 0)) ||
+                    (compressedSize != entry.CompressedSize && (!hasDescriptor || compressedSize != 0)) ||
+                    (expandedSize != entry.ExpandedSize && (!hasDescriptor || expandedSize != 0)))
+                {
+                    throw new InvalidDataException($"TRAE workbook has inconsistent ZIP local sizes or CRC-32: {entry.Name}");
+                }
+
+                int localEnd = hasDescriptor ? ReadDataDescriptor(raw, entry, (int)dataEnd, directoryOffset) : (int)dataEnd;
+                return (dataOffset, localEnd);
+            }
+
+            private static int ReadDataDescriptor(byte[] raw, ZipEntryHeader entry, int start, int directoryOffset)
+            {
+                // A signature is optional. An unsigned descriptor can have a CRC equal to the signature.
+                if (directoryOffset - start >= 16 && ReadUInt32(raw, start) == DataDescriptorSignature &&
+                    MatchesDataDescriptor(raw, entry, start + 4))
+                {
+                    return start + 16;
+                }
+                if (directoryOffset - start >= 12 && MatchesDataDescriptor(raw, entry, start))
+                {
+                    return start + 12;
+                }
+                throw new InvalidDataException($"TRAE workbook has an invalid ZIP data descriptor: {entry.Name}");
+            }
+
+            private static bool MatchesDataDescriptor(byte[] raw, ZipEntryHeader entry, int start) =>
+                ReadUInt32(raw, start) == entry.Crc && ReadUInt32(raw, start + 4) == entry.CompressedSize &&
+                ReadUInt32(raw, start + 8) == entry.ExpandedSize;
+
+            private static void ValidateExtraFields(byte[] raw, int start, int length)
+            {
+                int end = start + length;
+                for (int offset = start; offset < end;)
+                {
+                    if (end - offset < 4 || ReadUInt16(raw, offset) == 1)
+                    {
+                        throw new InvalidDataException("TRAE workbook has an invalid or Zip64 ZIP extra field.");
+                    }
+                    offset += 4 + ReadUInt16(raw, offset + 2);
+                    if (offset > end)
+                    {
+                        throw new InvalidDataException("TRAE workbook has a truncated ZIP extra field.");
+                    }
+                }
+            }
+
+            private static byte[] ExpandEntry(byte[] raw, ZipEntryHeader entry, int dataOffset)
+            {
+                int compressedSize = (int)entry.CompressedSize;
+                int expandedSize = (int)entry.ExpandedSize;
+                byte[] bytes;
+                if (entry.Compression == 0 && compressedSize == expandedSize)
+                {
+                    bytes = raw.AsSpan(dataOffset, compressedSize).ToArray();
+                }
+                else if (entry.Compression == 8 && compressedSize != 0)
+                {
+                    // Read the raw compressed segment. ZipArchiveEntry.Open() can stop at the declared size.
+                    bytes = new byte[expandedSize];
+                    using var compressed = new MemoryStream(raw, dataOffset, compressedSize, writable: false);
+                    using var expanded = new DeflateStream(compressed, CompressionMode.Decompress);
+                    if (expanded.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length ||
+                        expanded.ReadByte() != -1)
+                    {
+                        throw new InvalidDataException($"TRAE workbook part has an invalid expanded size: {entry.Name}");
+                    }
+                }
+                else
+                {
+                    throw new InvalidDataException($"TRAE workbook part has an invalid ZIP data size: {entry.Name}");
+                }
+
+                uint crc = uint.MaxValue;
+                foreach (byte value in bytes)
+                {
+                    crc = CrcTable[(crc ^ value) & 0xFF] ^ (crc >> 8);
+                }
+                if (~crc != entry.Crc)
+                {
+                    throw new InvalidDataException($"TRAE workbook part failed ZIP CRC-32 validation: {entry.Name}");
+                }
+                return bytes;
+            }
+
+            private static uint[] BuildCrcTable()
+            {
+                var table = new uint[256];
+                for (uint index = 0; index < table.Length; index++)
+                {
+                    uint crc = index;
+                    for (int bit = 0; bit < 8; bit++)
+                    {
+                        crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320u);
+                    }
+                    table[index] = crc;
+                }
+                return table;
+            }
+
+            private static ushort ReadUInt16(byte[] raw, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(offset));
+
+            private static uint ReadUInt32(byte[] raw, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
         }
 
         private static XmlDocument ReadWorkbookXmlPart(WorkbookParts parts, string part)
@@ -1583,16 +1921,15 @@ namespace Workbench.Core.Usage.Storage
             return doc;
         }
 
-        private sealed class RelationshipInfo
+        private static Dictionary<string, string> ReadWorkbookRelationships(WorkbookParts parts, string part)
         {
-            public string Id { get; init; } = string.Empty;
-            public string Target { get; init; } = string.Empty;
-            public bool External { get; init; }
-        }
-
-        private static Dictionary<string, RelationshipInfo> ReadWorkbookRelationships(WorkbookParts parts, string part)
-        {
-            var result = new Dictionary<string, RelationshipInfo>(StringComparer.Ordinal);
+            int separator = part.LastIndexOf("/_rels/", StringComparison.OrdinalIgnoreCase);
+            if (separator < 0 && !part.StartsWith("_rels/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"无效的工作簿关系部件路径：{part}。");
+            }
+            string sourceDirectory = separator < 0 ? string.Empty : part[..(separator + 1)];
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
             using XmlReader reader = parts.OpenXml(part);
             reader.MoveToContent();
             if (!reader.IsStartElement("Relationships", PackageRelsNs))
@@ -1607,92 +1944,48 @@ namespace Workbench.Core.Usage.Storage
                     continue;
                 }
 
+                string target = ResolveInternalPart(sourceDirectory, reader.GetAttribute("Target"), reader.GetAttribute("TargetMode"));
                 string? type = reader.GetAttribute("Type");
-                if (string.IsNullOrEmpty(type))
-                {
-                    continue;
-                }
-
-                int sep = type.LastIndexOf('/');
-                if (sep < 0)
-                {
-                    continue;
-                }
-
-                string ns = type.Substring(0, sep);
-                if (!string.Equals(ns, OfficeRelsNs, StringComparison.Ordinal) &&
-                    !string.Equals(ns, StrictOfficeRelsNs, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
                 string? id = reader.GetAttribute("Id");
-                string? target = reader.GetAttribute("Target");
-                bool external = string.Equals(reader.GetAttribute("TargetMode"), "External", StringComparison.Ordinal);
-                if (!string.IsNullOrEmpty(id))
+                int typeSeparator = type?.LastIndexOf('/') ?? -1;
+                if (!string.IsNullOrEmpty(id) && typeSeparator >= 0 &&
+                    type![..typeSeparator] is OfficeRelsNs or StrictOfficeRelsNs && !result.TryAdd(id, target))
                 {
-                    result[id] = new RelationshipInfo
-                    {
-                        Id = id,
-                        Target = target ?? string.Empty,
-                        External = external
-                    };
+                    throw new InvalidDataException($"工作簿关系包含重复标识：{id}。");
                 }
             }
 
             return result;
         }
 
-        private static string ResolveInternalPart(string fromPart, RelationshipInfo rel)
+        private static string ResolveInternalPart(string sourceDirectory, string? target, string? targetMode)
         {
-            if (rel.External ||
-                string.IsNullOrEmpty(rel.Target) ||
-                InvalidTargetCharsRegex.IsMatch(rel.Target) ||
-                !string.Equals(rel.Target, rel.Target.Trim(), StringComparison.Ordinal))
+            if (targetMode is not (null or "Internal") || string.IsNullOrEmpty(target) ||
+                InvalidTargetCharsRegex.IsMatch(target) || target.Any(char.IsControl) ||
+                !string.Equals(target, target.Trim(), StringComparison.Ordinal))
             {
                 throw new InvalidDataException("工作簿关系必须指向文件内部的部件。");
             }
 
-            // A single leading slash is package-relative; it supplies no parent segments to pop.
-            bool absolute = rel.Target.StartsWith('/');
-            var segments = absolute
-                ? new List<string>()
-                : fromPart[..fromPart.LastIndexOf('/')].Split('/').ToList();
-            foreach (string segment in (absolute ? rel.Target[1..] : rel.Target).Split('/'))
+            bool absolute = target.StartsWith('/');
+            if (absolute && !target.StartsWith("/xl/", StringComparison.Ordinal))
             {
-                string decoded = Uri.UnescapeDataString(segment);
-                if (decoded.Length == 0 || decoded.Contains('/') || decoded.Contains('%') ||
+                throw new InvalidDataException("工作簿关系的包根路径必须以 /xl/ 开头。");
+            }
+
+            string[] segments = (absolute ? target[1..] : target).Split('/');
+            for (int index = 0; index < segments.Length; index++)
+            {
+                string decoded = Uri.UnescapeDataString(segments[index]);
+                if (decoded is "" or "." or ".." || decoded.Contains('/') || decoded.Contains('%') ||
                     InvalidTargetCharsRegex.IsMatch(decoded) || decoded.Any(char.IsControl))
                 {
                     throw new InvalidDataException("工作簿关系包含无效的部件路径。");
                 }
-
-                if ((decoded == "." || decoded == "..") && decoded != segment)
-                {
-                    throw new InvalidDataException("工作簿关系包含转义的路径遍历段。");
-                }
-
-                if (decoded == "..")
-                {
-                    if (segments.Count == 0)
-                    {
-                        throw new InvalidDataException("工作簿关系路径超出包根目录。");
-                    }
-
-                    segments.RemoveAt(segments.Count - 1);
-                }
-                else if (decoded != ".")
-                {
-                    segments.Add(Uri.EscapeDataString(decoded));
-                }
+                segments[index] = Uri.EscapeDataString(decoded);
             }
 
-            if (segments.Count == 0)
-            {
-                throw new InvalidDataException("工作簿关系缺少部件路径。");
-            }
-
-            return string.Join('/', segments);
+            return (absolute ? string.Empty : sourceDirectory) + string.Join('/', segments);
         }
 
         private static List<string> ReadSharedStrings(WorkbookParts parts)
