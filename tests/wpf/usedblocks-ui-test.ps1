@@ -28,11 +28,9 @@ try {
         throw "Unexpected WPF marker: $($marker.SmokeError) $($marker.ErrorLog)"
     }
     $required = @(
-        'DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DataDedupOk', 'ScriptMultiSelectAndEditorOnAdd',
-        'BatchDieWriteOk', 'SingleSelectionSync', 'PerScriptIsolationOk', 'MixedScopeBlankOk', 'SwitchInvalidatesPreview',
-        'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'ScanSkipReported', 'JobStatusUpdated',
-        'ThemeZeroRebuildOk', 'AsyncExportCompleted', 'ExportedValuesOk', 'InputUntouchedAndAtomicOk', 'ExportedHighlightsAndCursorOk',
-        'EditInvalidatesPlan', 'ValidationErrorHandled'
+        'DllLoaded', 'NavPlacementOk', 'FlatLayoutAndInlineEditOk', 'MenuTagsOk', 'SessionMultiSelectDieOk', 'FolderAndJsonAutoDieOk',
+        'SwitchInvalidates', 'AsyncAnalyzeWithLockedSessionsOk', 'PlanCountsOk', 'RowSummariesOk', 'NotesInlineDetailsOk', 'ResultGridOk',
+        'ThemeZeroRebuildOk', 'RecursiveFindSessionsOk', 'ExportCompleted', 'ExportVerifiedAndAtomicOk', 'EditInvalidatesPlan', 'InlineErrorHandledOk'
     )
     $failed = @($required | Where-Object { -not [bool]$marker.UsedBlocksTest.$_ })
     if ($failed.Count) {

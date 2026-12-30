@@ -773,6 +773,37 @@ Assert-True (($dlgFlagsDefault -band 0x268) -eq 0x268) 'FolderDialog 在当前�
 $dlgFlagsSta = [Workbench.UsedBlocks.UsedBlockFolderPicker]::VerifyDialogConfigurationSta($validSub)
 Assert-True (($dlgFlagsSta -band 0x268) -eq 0x268) 'FolderDialog 在专用 STA 线程套间 COM 配置自检'
 
+# ---------------- 9. session 来源请求与空 specifiedblock 适配 ----------------
+$mixJson = '{"root":{"ok":{"CE":[0],"specifiedblock":["5-6"]},"notFixed":{"CE":[0],"specifiedblock":[]}}}'
+$sMixJson = $engine::ReadScript([Text.Encoding]::UTF8.GetBytes($mixJson))
+Assert-True ($sMixJson.Cases.Count -eq 1 -and $sMixJson.Ignored.Count -eq 1 -and $sMixJson.Ignored[0].Reason -match '非固定选块') '空 specifiedblock 跳过但保留同文件有效 case'
+
+$fbRoot = Join-Path $run 'fallback_session_dir'
+[void][IO.Directory]::CreateDirectory((Join-Path $fbRoot 'nested'))
+[IO.File]::WriteAllBytes((Join-Path $fbRoot 'session888.dat'), [Text.Encoding]::UTF8.GetBytes("<Die     > 33`r`n"))
+[IO.File]::WriteAllBytes((Join-Path $fbRoot 'session999.dat'), [byte[]]@(1))
+[IO.File]::WriteAllBytes((Join-Path $fbRoot 'other.dat'), [byte[]]@(1))
+[IO.File]::WriteAllBytes((Join-Path $fbRoot 'nested\CE_0 B_40.csv'), [byte[]]@(1))
+[IO.File]::WriteAllBytes((Join-Path $fbRoot 'nested\CE_1 B_41.csv'), [byte[]]@(1))
+$reqList = New-Object 'System.Collections.Generic.List[Workbench.UsedBlocks.UsedBlockScanRequest]'
+$reqList.Add([Workbench.UsedBlocks.UsedBlockScanRequest]::new($fbRoot, [long]33))
+$fbScan = $engine::ScanDataSources($reqList, [System.Threading.CancellationToken]::None)
+$k0 = [Workbench.UsedBlocks.CeDieKey]::new(0, 33)
+$k1 = [Workbench.UsedBlocks.CeDieKey]::new(1, 33)
+Assert-True ($fbScan.MatchedCount -eq 2 -and $fbScan.Targets.ContainsKey($k0) -and $fbScan.Targets[$k0].Contains(40) -and $fbScan.Targets[$k1].Contains(41)) '无 Die_ 目录名时按 FallbackDie 归属根及子目录 CSV'
+$fbExcel = Join-Path $run 'fb_in.xlsx'; Write-Bytes $fbExcel (New-UblRawBook)
+$fbJobs = New-UblEntryList ([string[]]@())
+$fbPlan = $engine::AnalyzeMany($fbExcel, $fbJobs, $reqList, $false, $false, [System.Threading.CancellationToken]::None)
+$fbOut = Join-Path $run 'fb_out.xlsx'
+Invoke-UblExportPlan $fbPlan $fbOut
+$fbOutWb = Read-UblWb ([IO.File]::ReadAllBytes($fbOut))
+Assert-True ($fbOutWb.Sheets[0].ColumnsByDie[33].Blocks.SetEquals([long[]]@(40)) -and $fbOutWb.Sheets[1].ColumnsByDie[33].Blocks.SetEquals([long[]]@(41))) 'FallbackDie 来源导出通过导出前重扫校验'
+
+$sessFound = @($engine::FindSessionFiles($fbRoot))
+Assert-True ($sessFound.Count -eq 2 -and $sessFound -contains (Join-Path $fbRoot 'session888.dat')) '递归查找 session*.dat 不混入其他 dat'
+Assert-ValidationError { $engine::FindSessionFiles((Join-Path $run 'no_such_dir')) } '递归查找不存在目录报错'
+Assert-True ([Workbench.UsedBlocks.UsedBlockUiBuilder]::GuessJsonDies('E:\Json\SLC EPR - SLC PE 15SB Die64.json') -eq '64' -and [Workbench.UsedBlocks.UsedBlockUiBuilder]::GuessJsonDies('E:\plain\Die_7\s.json') -eq '7' -and [Workbench.UsedBlocks.UsedBlockUiBuilder]::GuessJsonDies('E:\Json\foo.json') -eq '') 'JSON 文件名与目录自动预填 Die 规则'
+
 $summary = @($script:Failures | ForEach-Object { $_ })
 [IO.File]::WriteAllText((Join-Path $run 'results.json'), (@{ Pass = $script:Pass; Fail = $script:Fail; Failures = $summary } | ConvertTo-Json -Depth 4), $utf8NoBom)
 Write-Output "UsedBlock core tests: PASS=$($script:Pass) FAIL=$($script:Fail)"
