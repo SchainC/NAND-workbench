@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -10,6 +9,7 @@ using Workbench.Core.Common;
 using Workbench.Core.Contracts;
 using Workbench.Core.Domain;
 using Workbench.Core.Infrastructure;
+using Workbench.Core.Shell;
 using Workbench.Desktop.Shell;
 
 namespace Workbench.Desktop
@@ -19,22 +19,29 @@ namespace Workbench.Desktop
         public PrototypeRenderMode RenderMode { get; init; } = PrototypeRenderMode.SoftwareOnly;
         public PrototypeTheme InitialTheme { get; init; } = PrototypeTheme.Light;
         public bool ThemeExplicit { get; init; }
-        public string StateDir { get; init; } = string.Empty;
+        internal static string DefaultStateDir => Path.Combine(Path.GetTempPath(), "wb-cs-prototype-default");
+        internal string? CliStateDir { get; init; }
+        public string StateDir { get; internal set; } = string.Empty;
         public string? BenchOutPath { get; init; }
         public int AutoCloseMs { get; init; }
         public bool SmokeMode { get; init; }
         public bool NoTray { get; init; }
+        public bool ExpectExistingData { get; init; }
 
-        public static PrototypeLaunchOptions Parse(string[] args)
+        public static PrototypeLaunchOptions Parse(string[] args) =>
+            Parse(args, Environment.GetEnvironmentVariable(StartupPathGuard.StateDirEnvironmentVariable));
+
+        internal static PrototypeLaunchOptions Parse(string[] args, string? envStateDir)
         {
             PrototypeRenderMode renderMode = PrototypeRenderMode.SoftwareOnly;
             PrototypeTheme theme = PrototypeTheme.Light;
             bool themeExplicit = false;
-            string? stateDir = Environment.GetEnvironmentVariable("PERSONAL_WORKBENCH_STATE_DIR");
+            string? cliStateDir = null;
             string? benchOut = null;
             int autoCloseMs = 0;
             bool smoke = false;
             bool noTray = false;
+            bool expectExistingData = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -56,7 +63,7 @@ namespace Workbench.Desktop
                 }
                 else if (string.Equals(a, "--state-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
-                    stateDir = args[++i];
+                    cliStateDir = args[++i];
                 }
                 else if (string.Equals(a, "--bench-out", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
@@ -77,12 +84,10 @@ namespace Workbench.Desktop
                 {
                     noTray = true;
                 }
-            }
-
-            if (string.IsNullOrWhiteSpace(stateDir))
-            {
-                // 前置原型默认使用隔离临时目录，绝不触碰生产 data/。
-                stateDir = Path.Combine(Path.GetTempPath(), "wb-cs-prototype-default");
+                else if (string.Equals(a, "--expect-existing-data", StringComparison.OrdinalIgnoreCase))
+                {
+                    expectExistingData = true;
+                }
             }
 
             return new PrototypeLaunchOptions
@@ -90,11 +95,13 @@ namespace Workbench.Desktop
                 RenderMode = renderMode,
                 InitialTheme = theme,
                 ThemeExplicit = themeExplicit,
-                StateDir = Path.GetFullPath(stateDir),
+                CliStateDir = cliStateDir,
+                StateDir = StartupPathGuard.ResolveStateDirectory(cliStateDir, envStateDir, previewDefaultDir: DefaultStateDir).CanonicalStateDir,
                 BenchOutPath = benchOut,
                 AutoCloseMs = autoCloseMs,
                 SmokeMode = smoke,
-                NoTray = noTray
+                NoTray = noTray,
+                ExpectExistingData = expectExistingData
             };
         }
     }
@@ -105,10 +112,8 @@ namespace Workbench.Desktop
         private static readonly IntPtr HwndBroadcast = new IntPtr(0xFFFF);
 
         private readonly Stopwatch _startupWatch = Stopwatch.StartNew();
-        private Mutex? _singleInstanceMutex;
-        private StateDirectoryLock? _dirLock;
+        private CrossSessionLockCoordinator? _lockCoordinator;
         private uint _wakeMessageId;
-        private bool _mutexOwned;
 
         public PrototypeLaunchOptions Options { get; private set; } = new PrototypeLaunchOptions();
         public WorkbenchTheme CurrentTheme { get; private set; } = WorkbenchTheme.Light;
@@ -129,44 +134,45 @@ namespace Workbench.Desktop
         protected override void OnStartup(StartupEventArgs e)
         {
             AtomicJsonWriter.EnsureGbkCodePageRegistered();
-            Options = PrototypeLaunchOptions.Parse(e.Args);
+            string? envStateDir = Environment.GetEnvironmentVariable(StartupPathGuard.StateDirEnvironmentVariable);
+            StartupPathCheckResult check;
+            try
+            {
+                Options = PrototypeLaunchOptions.Parse(e.Args, envStateDir);
+                check = StartupPathGuard.Evaluate(
+                    Options.CliStateDir, envStateDir, explicitProductionDir: null,
+                    expectExistingData: Options.ExpectExistingData, previewDefaultDir: PrototypeLaunchOptions.DefaultStateDir);
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is IOException || ex is NotSupportedException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Shutdown(StartupPathGuard.RefusedExitCode);
+                return;
+            }
+            if (!check.CanProceed)
+            {
+                Console.Error.WriteLine(check.MissingExpectedDataWarning ?? check.DiagnosticSummary);
+                Shutdown(StartupPathGuard.RefusedExitCode);
+                return;
+            }
+            Options.StateDir = check.CanonicalStateDir;
 
             // 在创建任何窗口之前设定进程渲染模式（首版默认 SoftwareOnly，可通过 --render-mode Default 切换对照）。
             RenderOptions.ProcessRenderMode = Options.RenderMode == PrototypeRenderMode.Default
                 ? RenderMode.Default
                 : RenderMode.SoftwareOnly;
 
-            string mutexName = SingleInstanceIdentity.GetMutexName(Options.StateDir);
             string wakeMsgName = SingleInstanceIdentity.GetWakeMessageName(Options.StateDir);
             _wakeMessageId = RegisterWindowMessage(wakeMsgName);
 
-            _singleInstanceMutex = new Mutex(initiallyOwned: true, name: mutexName, createdNew: out bool createdNew);
-            if (!createdNew)
-            {
-                bool acquired = false;
-                try { acquired = _singleInstanceMutex.WaitOne(0); }
-                catch (AbandonedMutexException) { acquired = true; }
-
-                if (!acquired)
-                {
-                    if (_wakeMessageId != 0)
-                    {
-                        PostMessage(HwndBroadcast, _wakeMessageId, IntPtr.Zero, IntPtr.Zero);
-                    }
-                    Shutdown(SingleInstanceIdentity.DuplicateExitCode);
-                    return;
-                }
-            }
-            _mutexOwned = true;
-
-            _dirLock = StateDirectoryLock.TryAcquire(Options.StateDir);
-            if (_dirLock == null)
+            if (!CrossSessionLockCoordinator.TryAcquire(Options.StateDir, out _lockCoordinator, out LockAcquireFailure? failure))
             {
                 if (_wakeMessageId != 0)
                 {
                     PostMessage(HwndBroadcast, _wakeMessageId, IntPtr.Zero, IntPtr.Zero);
                 }
-                Shutdown(SingleInstanceIdentity.DuplicateExitCode);
+                Console.Error.WriteLine(failure?.Message);
+                Shutdown(failure?.ExitCode ?? CrossSessionLockCoordinator.DuplicateExitCode);
                 return;
             }
 
@@ -197,18 +203,8 @@ namespace Workbench.Desktop
         protected override void OnExit(ExitEventArgs e)
         {
             try { Services?.Dispose(); } catch { }
-            try { _dirLock?.Dispose(); } catch { }
-            _dirLock = null;
-
-            if (_singleInstanceMutex != null)
-            {
-                if (_mutexOwned)
-                {
-                    try { _singleInstanceMutex.ReleaseMutex(); } catch { }
-                }
-                try { _singleInstanceMutex.Dispose(); } catch { }
-                _singleInstanceMutex = null;
-            }
+            _lockCoordinator?.Dispose();
+            _lockCoordinator = null;
 
             base.OnExit(e);
         }

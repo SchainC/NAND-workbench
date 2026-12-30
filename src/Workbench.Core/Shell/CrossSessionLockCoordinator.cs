@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using System.Threading.Tasks;
 using Workbench.Core.Common;
 using Workbench.Core.Infrastructure;
 
@@ -14,7 +15,9 @@ namespace Workbench.Core.Shell
     public enum LockFailureReason
     {
         MutexHeld,
-        DirectoryLockHeld
+        DirectoryLockHeld,
+        UnsafePath,
+        DirectoryLockUnavailable
     }
 
     public sealed class LockOwnerInfo
@@ -60,11 +63,10 @@ namespace Workbench.Core.Shell
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
-        private Mutex? _mutex;
-        private StateDirectoryLock? _dirLock;
-        private bool _mutexOwned;
-        private int _ownerThreadId;
-        private int _disposed;
+        private readonly MutexOwner _mutexOwner;
+        private readonly StateDirectoryLock _dirLock;
+        private readonly object _disposeGate = new object();
+        private bool _disposed;
 
         public string StateDir { get; }
         public string MutexName { get; }
@@ -81,9 +83,8 @@ namespace Workbench.Core.Shell
             string lockFilePath,
             string lockInfoFilePath,
             LockOwnerInfo ownerInfo,
-            Mutex mutex,
+            MutexOwner mutexOwner,
             StateDirectoryLock dirLock,
-            int ownerThreadId,
             bool recoveredAbandonedMutex)
         {
             StateDir = stateDir;
@@ -92,10 +93,8 @@ namespace Workbench.Core.Shell
             LockFilePath = lockFilePath;
             LockInfoFilePath = lockInfoFilePath;
             OwnerInfo = ownerInfo;
-            _mutex = mutex;
+            _mutexOwner = mutexOwner;
             _dirLock = dirLock;
-            _mutexOwned = true;
-            _ownerThreadId = ownerThreadId;
             RecoveredAbandonedMutex = recoveredAbandonedMutex;
         }
 
@@ -110,82 +109,56 @@ namespace Workbench.Core.Shell
             string canonicalDir = StartupPathGuard.NormalizeStateDirectory(stateDir);
             string mutexName = SingleInstanceIdentity.GetMutexName(canonicalDir);
             string wakeMessageName = SingleInstanceIdentity.GetWakeMessageName(canonicalDir);
+            string lockPath = Path.Combine(canonicalDir, LockFileName);
             string lockInfoPath = Path.Combine(canonicalDir, LockInfoFileName);
-
-            Mutex? mutex = null;
-            bool mutexOwned = false;
-            bool recoveredAbandoned = false;
-            int currentThreadId = Environment.CurrentManagedThreadId;
 
             try
             {
-                mutex = new Mutex(initiallyOwned: true, name: mutexName, createdNew: out bool createdNew);
-                if (createdNew)
-                {
-                    mutexOwned = true;
-                }
-                else
-                {
-                    try
-                    {
-                        mutexOwned = mutex.WaitOne(0);
-                    }
-                    catch (AbandonedMutexException)
-                    {
-                        mutexOwned = true;
-                        recoveredAbandoned = true;
-                    }
-                }
+                ReparsePointGuard.ValidatePath(lockPath);
+                ReparsePointGuard.ValidatePath(lockInfoPath);
             }
-            catch (UnauthorizedAccessException ex)
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                SafeDisposeMutex(mutex, owned: false, currentThreadId);
-                failure = new LockAcquireFailure
-                {
-                    Reason = LockFailureReason.MutexHeld,
-                    StateDir = canonicalDir,
-                    MutexName = mutexName,
-                    WakeMessageName = wakeMessageName,
-                    ExitCode = DuplicateExitCode,
-                    ExistingOwner = TryReadOwnerInfo(canonicalDir),
-                    Message = $"无法访问单实例互斥锁 \"{mutexName}\"：{ex.Message}"
-                };
+                failure = Failure(LockFailureReason.UnsafePath, ex.Message, StartupPathGuard.RefusedExitCode);
                 return false;
             }
 
-            if (!mutexOwned || mutex == null)
-            {
-                SafeDisposeMutex(mutex, owned: false, currentThreadId);
-                failure = new LockAcquireFailure
-                {
-                    Reason = LockFailureReason.MutexHeld,
-                    StateDir = canonicalDir,
-                    MutexName = mutexName,
-                    WakeMessageName = wakeMessageName,
-                    ExitCode = DuplicateExitCode,
-                    ExistingOwner = TryReadOwnerInfo(canonicalDir),
-                    Message = $"另一个实例已持有状态目录 \"{canonicalDir}\" 的单实例互斥锁。"
-                };
-                return false;
-            }
-
+            var mutexOwner = new MutexOwner(mutexName);
             StateDirectoryLock? dirLock = null;
             try
             {
-                dirLock = StateDirectoryLock.TryAcquire(canonicalDir);
+                bool acquired;
+                bool recoveredAbandoned;
+                try
+                {
+                    (acquired, recoveredAbandoned) = mutexOwner.WaitForAcquisition();
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    failure = Failure(LockFailureReason.MutexHeld, $"无法访问单实例互斥锁 \"{mutexName}\"：{ex.Message}");
+                    return false;
+                }
+                if (!acquired)
+                {
+                    failure = Failure(LockFailureReason.MutexHeld, $"另一个实例已持有状态目录 \"{canonicalDir}\" 的单实例互斥锁。");
+                    return false;
+                }
+
+                try
+                {
+                    ReparsePointGuard.ValidatePath(lockPath);
+                    ReparsePointGuard.ValidatePath(lockInfoPath);
+                    dirLock = StateDirectoryLock.TryAcquire(canonicalDir);
+                    ReparsePointGuard.ValidatePath(lockInfoPath);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    failure = Failure(LockFailureReason.DirectoryLockUnavailable, ex.Message, StartupPathGuard.RefusedExitCode);
+                    return false;
+                }
                 if (dirLock == null)
                 {
-                    SafeDisposeMutex(mutex, owned: true, currentThreadId);
-                    failure = new LockAcquireFailure
-                    {
-                        Reason = LockFailureReason.DirectoryLockHeld,
-                        StateDir = canonicalDir,
-                        MutexName = mutexName,
-                        WakeMessageName = wakeMessageName,
-                        ExitCode = DuplicateExitCode,
-                        ExistingOwner = TryReadOwnerInfo(canonicalDir),
-                        Message = $"状态目录锁文件 \"{Path.Combine(canonicalDir, LockFileName)}\" 正被其他进程或会话占用。"
-                    };
+                    failure = Failure(LockFailureReason.DirectoryLockHeld, $"状态目录锁文件 \"{lockPath}\" 正被其他进程或会话占用。");
                     return false;
                 }
 
@@ -199,18 +172,31 @@ namespace Workbench.Core.Shell
                     dirLock.LockFilePath,
                     lockInfoPath,
                     ownerInfo,
-                    mutex,
+                    mutexOwner,
                     dirLock,
-                    currentThreadId,
                     recoveredAbandoned);
                 return true;
             }
-            catch
+            finally
             {
-                SafeDisposeLock(dirLock);
-                SafeDisposeMutex(mutex, owned: true, currentThreadId);
-                throw;
+                if (handle == null)
+                {
+                    dirLock?.Dispose();
+                    mutexOwner.Dispose();
+                }
             }
+
+            LockAcquireFailure Failure(LockFailureReason reason, string message, int exitCode = DuplicateExitCode) =>
+                new LockAcquireFailure
+                {
+                    Reason = reason,
+                    StateDir = canonicalDir,
+                    MutexName = mutexName,
+                    WakeMessageName = wakeMessageName,
+                    ExitCode = exitCode,
+                    ExistingOwner = exitCode == DuplicateExitCode ? TryReadOwnerInfo(canonicalDir) : null,
+                    Message = message
+                };
         }
 
         public static LockOwnerInfo? TryReadOwnerInfo(string stateDir)
@@ -224,6 +210,7 @@ namespace Workbench.Core.Shell
             {
                 string canonicalDir = StartupPathGuard.NormalizeStateDirectory(stateDir);
                 string infoPath = Path.Combine(canonicalDir, LockInfoFileName);
+                ReparsePointGuard.ValidatePath(infoPath);
                 if (!File.Exists(infoPath))
                 {
                     return null;
@@ -252,6 +239,7 @@ namespace Workbench.Core.Shell
         {
             string canonicalDir = StartupPathGuard.NormalizeStateDirectory(stateDir);
             string lockPath = Path.Combine(canonicalDir, "usage", "trae-sync.lock");
+            ReparsePointGuard.ValidatePath(lockPath);
             if (!File.Exists(lockPath))
             {
                 return false;
@@ -282,25 +270,19 @@ namespace Workbench.Core.Shell
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            lock (_disposeGate)
             {
-                return;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                // Remove metadata under the exclusive directory lock before releasing the mutex.
+                TryDeleteOwnerInfo(LockInfoFilePath);
+                _dirLock.Dispose();
+                _mutexOwner.Dispose();
+                _disposed = true;
             }
-
-            // Delete advisory metadata while still holding the exclusive directory lock
-            // so a waiting successor cannot have its freshly written info file deleted.
-            TryDeleteOwnerInfo(LockInfoFilePath);
-
-            StateDirectoryLock? dirLock = _dirLock;
-            _dirLock = null;
-            SafeDisposeLock(dirLock);
-
-            Mutex? mutex = _mutex;
-            bool owned = _mutexOwned;
-            int ownerThreadId = _ownerThreadId;
-            _mutex = null;
-            _mutexOwned = false;
-            SafeDisposeMutex(mutex, owned, ownerThreadId);
         }
 
         private static LockOwnerInfo CreateCurrentOwnerInfo(string canonicalDir)
@@ -338,37 +320,79 @@ namespace Workbench.Core.Shell
         {
             try
             {
-                if (File.Exists(infoPath))
-                {
-                    File.Delete(infoPath);
-                }
+                ReparsePointGuard.ValidatePath(infoPath);
+                File.Delete(infoPath);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
             }
         }
 
-        private static void SafeDisposeLock(StateDirectoryLock? dirLock)
+        private sealed class MutexOwner : IDisposable
         {
-            if (dirLock != null)
-            {
-                try { dirLock.Dispose(); } catch { }
-            }
-        }
+            private readonly ManualResetEventSlim _release = new ManualResetEventSlim();
+            private readonly TaskCompletionSource<(bool Acquired, bool RecoveredAbandoned)> _acquisition = new();
+            private readonly Thread _thread;
 
-        private static void SafeDisposeMutex(Mutex? mutex, bool owned, int ownerThreadId)
-        {
-            if (mutex == null)
+            public MutexOwner(string name)
             {
-                return;
+                _thread = new Thread(() => Run(name)) { IsBackground = true };
+                try
+                {
+                    _thread.Start();
+                }
+                catch
+                {
+                    _release.Dispose();
+                    throw;
+                }
             }
 
-            if (owned && Environment.CurrentManagedThreadId == ownerThreadId)
+            public (bool Acquired, bool RecoveredAbandoned) WaitForAcquisition() =>
+                _acquisition.Task.GetAwaiter().GetResult();
+
+            public void Dispose()
             {
-                try { mutex.ReleaseMutex(); } catch (ApplicationException) { } catch (ObjectDisposedException) { }
+                _release.Set();
+                _thread.Join();
+                _release.Dispose();
             }
 
-            try { mutex.Dispose(); } catch { }
+            private void Run(string name)
+            {
+                try
+                {
+                    using var mutex = new Mutex(initiallyOwned: false, name);
+                    bool acquired;
+                    bool recoveredAbandoned = false;
+                    try
+                    {
+                        acquired = mutex.WaitOne(0);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        acquired = true;
+                        recoveredAbandoned = true;
+                    }
+
+                    _acquisition.SetResult((acquired, recoveredAbandoned));
+                    if (acquired)
+                    {
+                        try
+                        {
+                            _release.Wait();
+                        }
+                        finally
+                        {
+                            mutex.ReleaseMutex();
+                        }
+                    }
+                }
+                catch (Exception ex) when (!_acquisition.Task.IsCompleted)
+                {
+                    _acquisition.SetException(ex);
+                }
+            }
         }
     }
 }

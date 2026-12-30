@@ -2,11 +2,13 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Workbench.Core.Common;
 using Workbench.Core.Shell;
+using Workbench.Core.Usage.Storage;
 using Xunit;
 
 namespace Workbench.Tests.Core.M5
@@ -138,9 +140,6 @@ namespace Workbench.Tests.Core.M5
                 "preferences.json",
                 "wpf-theme.json",
                 "sync-cache.json",
-                "usage/usage.db",
-                "usage/usage.db-wal",
-                "usage/usage.db-shm",
                 "usage/trae-usage-latest.json",
                 "usage/settings.json"
             };
@@ -148,6 +147,12 @@ namespace Workbench.Tests.Core.M5
             foreach (string rel in expectedAllowed)
             {
                 WriteFile(src, rel, "content:" + rel);
+            }
+
+            string[] excludedDbFiles = { "usage/usage.db", "usage/usage.db-wal", "usage/usage.db-shm", "usage/usage.db-journal", "another.db-journal" };
+            foreach (string rel in excludedDbFiles)
+            {
+                WriteFile(src, rel, "raw SQLite data");
             }
 
             WriteFile(src, "state.backup.json", "backup-state");
@@ -171,6 +176,11 @@ namespace Workbench.Tests.Core.M5
             Assert.True(defaultResult.VerifiedClean);
             Assert.Empty(defaultResult.Violations);
             Assert.Equal(expectedAllowed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), defaultResult.CopiedFiles);
+            foreach (string rel in excludedDbFiles)
+            {
+                Assert.Contains(rel, defaultResult.SkippedEntries);
+                Assert.False(File.Exists(Path.Combine(dest, rel)));
+            }
             Assert.False(File.Exists(Path.Combine(dest, "state.backup.json")));
             Assert.False(File.Exists(Path.Combine(dest, "usage", "settings.backup.json")));
             Assert.False(File.Exists(Path.Combine(dest, "usage", "trae-credentials.json")));
@@ -196,17 +206,71 @@ namespace Workbench.Tests.Core.M5
         }
 
         [Fact]
+        public void SafeStateCopier_ExplicitDatabaseBackupTakesConsistentSnapshotOfActiveWal()
+        {
+            string source = CreateSubDir("backup-source");
+            string destination = Path.Combine(_runDir, "backup-destination");
+            string sourceDb = Path.Combine(CreateSubDir("backup-source/usage"), "usage.db");
+            string snapshot = Path.Combine(destination, "usage", "usage.db");
+            const string sql = "SELECT value FROM fixture ORDER BY value";
+
+            int openResult = sqlite3_open_v2(sourceDb, out IntPtr writer, 0x02 | 0x04, IntPtr.Zero);
+            try
+            {
+                Assert.Equal(0, openResult);
+                Assert.Equal(0, sqlite3_exec(writer,
+                    "PRAGMA journal_mode=WAL; CREATE TABLE fixture(value INTEGER); INSERT INTO fixture VALUES(42); " +
+                    "BEGIN IMMEDIATE; INSERT INTO fixture VALUES(99);",
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero));
+                byte[] dbBefore = ReadSharedBytes(sourceDb);
+                byte[] walBefore = ReadSharedBytes(sourceDb + "-wal");
+
+                SafeStateCopier.BackupUsageDatabase(source, destination);
+
+                Assert.Equal(dbBefore, ReadSharedBytes(sourceDb));
+                Assert.Equal(walBefore, ReadSharedBytes(sourceDb + "-wal"));
+                Assert.False(File.Exists(snapshot + "-wal"));
+                Assert.False(File.Exists(snapshot + "-shm"));
+                Assert.False(File.Exists(snapshot + "-journal"));
+                Assert.Equal("ok", Assert.Single(UsageSqliteClient.Query(snapshot, "PRAGMA integrity_check"))["integrity_check"]);
+                Assert.Equal(42L, Assert.Single(UsageSqliteClient.Query(snapshot, sql))["value"]);
+
+                Assert.Equal(0, sqlite3_exec(writer, "COMMIT", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero));
+                Assert.Equal(2, UsageSqliteClient.Query(sourceDb, sql).Count);
+                Assert.Equal(42L, Assert.Single(UsageSqliteClient.Query(snapshot, sql))["value"]);
+                Assert.Throws<IOException>(() => SafeStateCopier.BackupUsageDatabase(source, destination));
+            }
+            finally
+            {
+                if (writer != IntPtr.Zero)
+                {
+                    sqlite3_close(writer);
+                }
+            }
+        }
+
+        private static byte[] ReadSharedBytes(string path)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var bytes = new MemoryStream();
+            file.CopyTo(bytes);
+            return bytes.ToArray();
+        }
+
+        [Fact]
         public void SafeStateCopier_DetectsPreExistingForbiddenFileInDestination()
         {
             string src = CreateSubDir("dirty-check-src");
             string dest = CreateSubDir("dirty-check-dest");
             WriteFile(src, "state.json", "{}");
             WriteFile(dest, "usage/trae-credentials.json", "pre-existing-secret");
+            WriteFile(dest, "usage/usage.db-journal", "pre-existing-journal");
 
             SafeStateCopyResult result = SafeStateCopier.Copy(src, dest);
 
             Assert.False(result.VerifiedClean);
             Assert.Contains("usage/trae-credentials.json", result.Violations);
+            Assert.Contains("usage/usage.db-journal", result.Violations);
         }
 
         [Fact]
@@ -224,12 +288,89 @@ namespace Workbench.Tests.Core.M5
             bool junctionCreated = TryCreateJunction(usageJunction, externalTarget);
             Assert.True(junctionCreated, "Failed to create NTFS directory junction in temp folder.");
 
+            StartupPathCheckResult check = StartupPathGuard.Evaluate(src);
+            Assert.False(check.CanProceed);
+            Assert.Contains(usageJunction, check.DiagnosticSummary);
+            Assert.Throws<IOException>(() => CrossSessionLockCoordinator.IsTraeSyncLockHeld(src));
+
             SafeStateCopyResult result = SafeStateCopier.Copy(src, dest);
 
             Assert.True(result.VerifiedClean);
             Assert.Equal(new[] { "state.json" }, result.CopiedFiles);
             Assert.Contains("usage", result.SkippedEntries);
             Assert.False(Directory.Exists(Path.Combine(dest, "usage")));
+        }
+
+        [Fact]
+        public void StateAccess_RejectsJunctionRootAndOrdinaryChildBelowJunction()
+        {
+            string ordinary = CreateSubDir("ordinary");
+            string target = CreateSubDir("target");
+            string child = CreateSubDir("target/child");
+            string junction = Path.Combine(_runDir, "linked-root");
+            Assert.True(TryCreateJunction(junction, target));
+            WriteFile(ordinary, "state.json", "{}");
+
+            foreach (string linked in new[] { junction, Path.Combine(junction, "child") })
+            {
+                StartupPathCheckResult check = StartupPathGuard.Evaluate(linked);
+                Assert.False(check.CanProceed);
+                Assert.Contains(junction, check.DiagnosticSummary);
+                Assert.Contains(junction, Assert.Throws<IOException>(() => SafeStateCopier.Copy(linked, ordinary)).Message);
+                Assert.Contains(junction, Assert.Throws<IOException>(() => SafeStateCopier.Copy(ordinary, linked)).Message);
+                Assert.Contains(junction, Assert.Throws<IOException>(() => SafeStateCopier.BackupUsageDatabase(linked, ordinary)).Message);
+                Assert.Contains(junction, Assert.Throws<IOException>(() => SafeStateCopier.BackupUsageDatabase(ordinary, linked)).Message);
+                Assert.False(CrossSessionLockCoordinator.TryAcquire(linked, out var coordinator, out var failure));
+                Assert.Null(coordinator);
+                Assert.NotNull(failure);
+                Assert.Equal(LockFailureReason.UnsafePath, failure.Reason);
+                Assert.Contains(junction, failure.Message);
+            }
+            Assert.Empty(Directory.EnumerateFileSystemEntries(child));
+            Assert.Empty(Directory.EnumerateFiles(target));
+        }
+
+        [Theory]
+        [InlineData("state.json")]
+        [InlineData("links.json")]
+        [InlineData("usage/usage.db")]
+        [InlineData(".workbench.lock")]
+        [InlineData(".workbench.lock.info")]
+        public void Evaluate_RejectsReparsePointsAtExpectedLeaves(string relativePath)
+        {
+            string stateDir = CreateSubDir("linked-leaf-state");
+            string target = CreateSubDir("linked-leaf-target");
+            string linked = Path.GetFullPath(Path.Combine(stateDir, relativePath));
+            Directory.CreateDirectory(Path.GetDirectoryName(linked)!);
+            Assert.True(TryCreateJunction(linked, target));
+
+            StartupPathCheckResult check = StartupPathGuard.Evaluate(stateDir);
+            Assert.False(check.CanProceed);
+            Assert.Contains(linked, check.MissingExpectedDataWarning);
+            if (relativePath.StartsWith(".workbench.lock", StringComparison.Ordinal))
+            {
+                Assert.False(CrossSessionLockCoordinator.TryAcquire(stateDir, out var coordinator, out var failure));
+                Assert.Null(coordinator);
+                Assert.NotNull(failure);
+                Assert.Equal(LockFailureReason.UnsafePath, failure.Reason);
+                Assert.Contains(linked, failure.Message);
+                Assert.Null(CrossSessionLockCoordinator.TryReadOwnerInfo(stateDir));
+            }
+            Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+        }
+
+        [Fact]
+        public void SafeStateCopier_RejectsJunctionInDestinationUsagePath()
+        {
+            string source = CreateSubDir("source");
+            string destination = CreateSubDir("destination");
+            string target = CreateSubDir("target");
+            WriteFile(source, "usage/settings.json", "{}");
+            string destinationUsage = Path.Combine(destination, "usage");
+            Assert.True(TryCreateJunction(destinationUsage, target));
+
+            Assert.Contains(destinationUsage, Assert.Throws<IOException>(() => SafeStateCopier.Copy(source, destination)).Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(target));
         }
 
         [Fact]
@@ -276,12 +417,12 @@ namespace Workbench.Tests.Core.M5
             string lockFile = handle.LockFilePath;
             string infoFile = handle.LockInfoFilePath;
 
-            // Same-thread second acquire hits the exclusive directory lock and balances its re-entrant mutex release.
+            // Each coordinator attempts acquisition on its own owner thread.
             bool secondOk = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? second, out LockAcquireFailure? secondFailure);
             Assert.False(secondOk);
             Assert.Null(second);
             Assert.NotNull(secondFailure);
-            Assert.Equal(LockFailureReason.DirectoryLockHeld, secondFailure!.Reason);
+            Assert.Equal(LockFailureReason.MutexHeld, secondFailure!.Reason);
             Assert.Equal(SingleInstanceIdentity.DuplicateExitCode, secondFailure.ExitCode);
             Assert.NotNull(secondFailure.ExistingOwner);
             Assert.Equal(Environment.ProcessId, secondFailure.ExistingOwner!.Pid);
@@ -292,12 +433,33 @@ namespace Workbench.Tests.Core.M5
             Assert.False(File.Exists(lockFile));
             Assert.False(File.Exists(infoFile));
 
-            // Subsequent acquire succeeds after disposal (confirming balanced mutex recursion count).
+            // Subsequent acquire succeeds after disposal.
             Assert.True(CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? reacquired, out LockAcquireFailure? reacquireFailure));
             Assert.Null(reacquireFailure);
             reacquired!.Dispose();
             Assert.False(File.Exists(lockFile));
             Assert.False(File.Exists(infoFile));
+        }
+
+        [Fact]
+        public void CrossSessionLockCoordinator_OffThreadDisposeReleasesNamedMutexWhileAnotherHandleStaysOpen()
+        {
+            string stateDir = CreateSubDir("off-thread-dispose");
+            Assert.True(CrossSessionLockCoordinator.TryAcquire(stateDir, out var handle, out var failure), failure?.Message);
+            Assert.NotNull(handle);
+            using var coordinator = handle;
+            using Mutex extraHandle = Mutex.OpenExisting(coordinator.MutexName);
+
+            var disposer = new Thread(coordinator.Dispose) { IsBackground = true };
+            disposer.Start();
+            Assert.True(disposer.Join(TimeSpan.FromSeconds(10)));
+            Assert.False(File.Exists(coordinator.LockInfoFilePath));
+            Assert.True(CrossSessionLockCoordinator.TryAcquire(stateDir, out var next, out var nextFailure), nextFailure?.Message);
+            Assert.NotNull(next);
+            using (next)
+            {
+                Assert.False(next.RecoveredAbandonedMutex);
+            }
         }
 
         [Fact]
@@ -498,11 +660,12 @@ namespace Workbench.Tests.Core.M5
 
         private static bool TryCreateJunction(string linkPath, string targetPath)
         {
-            var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+            var psi = new ProcessStartInfo("cmd.exe", $"/c chcp 65001 >nul & mklink /J \"{linkPath}\" \"{targetPath}\"")
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                RedirectStandardInput = true,
                 StandardOutputEncoding = Utf8NoBom,
                 StandardErrorEncoding = Utf8NoBom,
                 CreateNoWindow = true
@@ -514,11 +677,21 @@ namespace Workbench.Tests.Core.M5
                 return false;
             }
 
+            process.StandardInput.Close();
             _ = process.StandardOutput.ReadToEnd();
             _ = process.StandardError.ReadToEnd();
             process.WaitForExit(10000);
             return process.ExitCode == 0 && Directory.Exists(linkPath);
         }
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out IntPtr db, int flags, IntPtr vfs);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int sqlite3_exec(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, IntPtr callback, IntPtr arg, IntPtr error);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int sqlite3_close(IntPtr db);
 
         private static void CleanupReparsePoints(string rootDir)
         {

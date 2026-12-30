@@ -27,18 +27,39 @@ namespace Workbench.Core.Shell
     {
         public const string StateDirEnvironmentVariable = "PERSONAL_WORKBENCH_STATE_DIR";
         public const string PreviewDefaultDirectoryName = "wb-cs-preview";
+        public const int RefusedExitCode = 6;
 
-        public static readonly IReadOnlyList<string> ExpectedStateFiles = new[]
+        public static readonly IReadOnlyList<string> ExpectedStateFiles = Array.AsReadOnly(new[]
         {
             "state.json",
             "links.json",
             "usage/usage.db"
+        });
+
+        private static readonly string[] OtherStatePaths =
+        {
+            CrossSessionLockCoordinator.LockFileName,
+            CrossSessionLockCoordinator.LockInfoFileName,
+            CrossSessionLockCoordinator.TraeSyncLockRelativePath,
+            "preferences.json",
+            "wpf-theme.json",
+            "sync-cache.json",
+            "state.backup.json",
+            "links.backup.json",
+            "usage/settings.json",
+            "usage/trae-usage-latest.json",
+            "usage/trae-credentials.json",
+            "usage/trae-browser-profile",
+            "usage/usage.db-wal",
+            "usage/usage.db-shm",
+            "usage/usage.db-journal"
         };
 
         public static (string CanonicalStateDir, StateDirectorySource Source) ResolveStateDirectory(
             string? cliStateDir = null,
             string? envStateDir = null,
-            string? explicitProductionDir = null)
+            string? explicitProductionDir = null,
+            string? previewDefaultDir = null)
         {
             if (!string.IsNullOrWhiteSpace(cliStateDir))
             {
@@ -55,7 +76,7 @@ namespace Workbench.Core.Shell
                 return (NormalizeStateDirectory(explicitProductionDir), StateDirectorySource.ExplicitProductionDir);
             }
 
-            string previewDir = Path.Combine(Path.GetTempPath(), PreviewDefaultDirectoryName);
+            string previewDir = previewDefaultDir ?? Path.Combine(Path.GetTempPath(), PreviewDefaultDirectoryName);
             return (NormalizeStateDirectory(previewDir), StateDirectorySource.PreviewDefault);
         }
 
@@ -72,17 +93,44 @@ namespace Workbench.Core.Shell
             string? cliStateDir = null,
             string? envStateDir = null,
             string? explicitProductionDir = null,
-            bool expectExistingData = false)
+            bool expectExistingData = false,
+            string? previewDefaultDir = null)
         {
             (string canonicalDir, StateDirectorySource source) =
-                ResolveStateDirectory(cliStateDir, envStateDir, explicitProductionDir);
+                ResolveStateDirectory(cliStateDir, envStateDir, explicitProductionDir, previewDefaultDir);
+
+            string sourceLabel = GetSourceLabel(source);
+            try
+            {
+                ReparsePointGuard.ValidatePath(canonicalDir);
+                foreach (string relativePath in ExpectedStateFiles)
+                {
+                    ReparsePointGuard.ValidatePath(Path.Combine(canonicalDir, relativePath));
+                }
+                foreach (string relativePath in OtherStatePaths)
+                {
+                    ReparsePointGuard.ValidatePath(Path.Combine(canonicalDir, relativePath));
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                string refused = $"状态目录校验未通过（来源：{sourceLabel}）：{ex.Message}";
+                return new StartupPathCheckResult
+                {
+                    CanonicalStateDir = canonicalDir,
+                    Source = source,
+                    MissingExpectedDataWarning = refused,
+                    CanProceed = false,
+                    DiagnosticSummary = refused
+                };
+            }
 
             bool dirExists = Directory.Exists(canonicalDir);
             var missing = new List<string>(ExpectedStateFiles.Count);
 
             foreach (string relativePath in ExpectedStateFiles)
             {
-                string fullPath = CombineRelativePath(canonicalDir, relativePath);
+                string fullPath = Path.Combine(canonicalDir, relativePath);
                 if (!File.Exists(fullPath))
                 {
                     missing.Add(relativePath);
@@ -91,7 +139,6 @@ namespace Workbench.Core.Shell
 
             bool hasExistingState = missing.Count < ExpectedStateFiles.Count;
             bool canProceed = !expectExistingData || missing.Count == 0;
-            string sourceLabel = GetSourceLabel(source);
 
             string? warning = null;
             if (!canProceed)
@@ -124,18 +171,6 @@ namespace Workbench.Core.Shell
 
             string fullPath = Path.GetFullPath(stateDir.Trim());
             return Path.TrimEndingDirectorySeparator(fullPath);
-        }
-
-        private static string CombineRelativePath(string rootDir, string relativePath)
-        {
-            string[] segments = relativePath.Split('/');
-            string current = rootDir;
-            foreach (string segment in segments)
-            {
-                current = Path.Combine(current, segment);
-            }
-
-            return current;
         }
 
         private static string GetSourceLabel(StateDirectorySource source)
