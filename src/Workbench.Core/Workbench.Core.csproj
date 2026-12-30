@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Bake\BakePresets.json" />
+    <EmbeddedResource Include="Usage\Sync\TraeExport.js" />
   </ItemGroup>
 </Project>
