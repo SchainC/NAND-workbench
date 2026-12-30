@@ -23,6 +23,8 @@ using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
+using Workbench.Desktop.Features.Usage;
+using Workbench.Desktop.Features.UsedBlocks;
 using Workbench.Desktop.Shell;
 using Xunit;
 
@@ -220,14 +222,15 @@ namespace Workbench.Tests.Desktop
                             case WorkbenchPageId.Dppm:
                                 Assert.IsType<DppmView>(view);
                                 break;
+                            case WorkbenchPageId.Usage:
+                                Assert.IsType<UsageView>(view);
+                                break;
+                            case WorkbenchPageId.UsedBlocks:
+                                Assert.IsType<UsedBlocksView>(view);
+                                break;
                             default:
                                 var placeholder = Assert.IsType<PlaceholderPageView>(view);
                                 Assert.Equal(expectedLabels[i - 1], placeholder.Heading);
-                                if (id == WorkbenchPageId.UsedBlocks)
-                                {
-                                    Assert.Contains("M3", placeholder.Subtitle);
-                                    Assert.Contains("已用块清单", placeholder.Heading);
-                                }
                                 break;
                         }
 
@@ -469,11 +472,10 @@ namespace Workbench.Tests.Desktop
                     Assert.Contains(linksView.ViewModel.Items, i => i.Name == "F5新增链接");
 
                     Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
-                    var ub = Assert.IsType<PlaceholderPageView>(win.ActivePageView);
-                    Assert.Contains("M3", ub.Subtitle);
+                    var ub = Assert.IsType<UsedBlocksView>(win.ActivePageView);
+                    int beforeUbRefresh = win.RefreshCount;
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
-                    Assert.Equal(1, ub.RefreshCount);
-                    Assert.Contains("第 1 次", ub.RefreshStatusBlock.Text);
+                    Assert.Equal(beforeUbRefresh + 1, win.RefreshCount);
 
                     string stillHere = todo.PrimaryRows[0].Title!;
                     Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);

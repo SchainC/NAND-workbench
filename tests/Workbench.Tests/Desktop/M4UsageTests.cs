@@ -13,6 +13,7 @@ using System.Windows.Media;
 using Workbench.Core.Contracts;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Usage;
+using Workbench.Desktop.Features.UsedBlocks;
 using Workbench.Desktop.Shell;
 using Xunit;
 
@@ -522,5 +523,71 @@ public sealed class M4UsageTests
             View.Dispose();
             Directory.Delete(StateDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void MainWindow_M4_UsageAndUsedBlocks_RealCoreWiring_ThemeZeroRebuild_AndClosedDisposal()
+    {
+        StaRunner.Run(() =>
+        {
+            string tempStateDir = StaRunner.NewTempStateDir();
+            MainWindow? win = null;
+            try
+            {
+                ThemeResources.ApplyGlobalTheme(WorkbenchTheme.Light);
+                using WorkbenchServices services = WorkbenchServices.CreateDefault(tempStateDir);
+                Assert.IsType<Workbench.Core.UsedBlocks.UsedBlocksService>(services.UsedBlocksService);
+                Assert.IsType<Workbench.Core.Usage.Storage.UsageStore>(services.UsageStore);
+                Assert.IsType<Workbench.Core.Usage.Storage.ClaudeUsageScanner>(services.ClaudeUsageScanner);
+                Assert.IsType<Workbench.Core.Usage.Sync.TraeCredentialStore>(services.TraeCredentialStore);
+                Assert.IsType<Workbench.Core.Usage.Sync.TraeSyncService>(services.TraeSyncService);
+                Assert.IsType<Workbench.Core.Usage.Presentation.UsagePresentationEngine>(services.UsagePresentationEngine);
+
+                win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                win.SyncTimer.Stop();
+
+                Assert.True(win.TryHandleShortcut(Key.D6, ModifierKeys.Control));
+                var usageView = Assert.IsType<UsageView>(win.ActivePageView);
+                var usageHeatmapDays = Assert.IsType<Grid>(usageView.FindName("UsageHeatmapDays"));
+                Assert.Empty(usageHeatmapDays.Children);
+                var usageGrid = Assert.IsType<DataGrid>(usageView.FindName("UsageGrid"));
+                object? usageItemsBefore = usageGrid.ItemsSource;
+                Assert.NotNull(usageItemsBefore);
+
+                Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
+                var ubView = Assert.IsType<UsedBlocksView>(win.ActivePageView);
+                var ubDataGrid = Assert.IsType<DataGrid>(ubView.FindName("UsedBlocksDataGrid"));
+                object? ubItemsBefore = ubDataGrid.ItemsSource;
+                Assert.NotNull(ubItemsBefore);
+
+                win.ApplyTheme(WorkbenchTheme.Dark, persist: false);
+                StaRunner.PumpLayout();
+                win.ApplyTheme(WorkbenchTheme.Light, persist: false);
+                StaRunner.PumpLayout();
+
+                Assert.True(ReferenceEquals(usageItemsBefore, usageGrid.ItemsSource));
+                Assert.True(ReferenceEquals(ubItemsBefore, ubDataGrid.ItemsSource));
+
+                int refreshBefore = win.RefreshCount;
+                Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                Assert.Equal(refreshBefore + 1, win.RefreshCount);
+
+                win.ForceClose();
+                win = null;
+
+                Assert.True(ubView.IsDisposed);
+            }
+            finally
+            {
+                try { win?.ForceClose(); } catch (InvalidOperationException) { }
+                ThemeResources.ApplyGlobalTheme(WorkbenchTheme.Light);
+                try
+                {
+                    if (Directory.Exists(tempStateDir))
+                        Directory.Delete(tempStateDir, recursive: true);
+                }
+                catch { }
+            }
+        });
     }
 }

@@ -25,6 +25,8 @@ using Workbench.Desktop.Features.Notifications;
 using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
+using Workbench.Desktop.Features.Usage;
+using Workbench.Desktop.Features.UsedBlocks;
 using Forms = System.Windows.Forms;
 
 namespace Workbench.Desktop.Shell
@@ -246,6 +248,11 @@ namespace Workbench.Desktop.Shell
             if (!ReferenceEquals(PageHost.Content, view))
             {
                 PageHost.Content = view;
+            }
+
+            if (_pageCache.TryGetValue(WorkbenchPageId.Usage, out FrameworkElement? cachedUsage) && cachedUsage is UsageView usageView)
+            {
+                usageView.SetPageVisible(pageId == WorkbenchPageId.Usage);
             }
 
             _syncingNav = true;
@@ -1032,10 +1039,18 @@ namespace Workbench.Desktop.Shell
                 case WorkbenchPageId.Dppm:
                     return new DppmView(_services);
                 case WorkbenchPageId.Usage:
-                    return new PlaceholderPageView(pageId, "AI 用量", "AI 用量统计与展示将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                    return new UsageView(
+                        _services.UsageStore,
+                        _services.ClaudeUsageScanner,
+                        _services.TraeCredentialStore,
+                        _services.TraeSyncService,
+                        _services.UsagePresentationEngine,
+                        SyncStateDir,
+                        _services.UsageDialogs,
+                        isAutomatedRun: _app == null || _app.Options.SmokeMode || !string.IsNullOrWhiteSpace(_app.Options.BenchOutPath));
                 case WorkbenchPageId.UsedBlocks:
                 default:
-                    return new PlaceholderPageView(pageId, "已用块清单", "已用块清单（预留 M3 迁入，M1 占位页）。");
+                    return new UsedBlocksView(_services.UsedBlocksService, _services.UsedBlocksDialogs);
             }
         }
 
