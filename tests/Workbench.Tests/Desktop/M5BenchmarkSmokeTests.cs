@@ -61,6 +61,7 @@ namespace Workbench.Tests.Desktop
             Assert.Empty(report.Errors);
             Assert.Equal(9, report.LoadedPageCount);
             Assert.Equal(5, report.Scenarios.Count);
+            Assert.Equal(0, report.WaitFrameTimeouts);
             Assert.True(report.RealizedTodoDataGridRows > 0 && report.RealizedTodoDataGridRows < 500,
                 $"Expected Todo DataGrid virtualization (<500 realized rows), got {report.RealizedTodoDataGridRows}.");
 
@@ -69,9 +70,22 @@ namespace Workbench.Tests.Desktop
                 Assert.True(scenario.SampleCount > 0, $"Scenario '{scenario.ScenarioName}' produced 0 samples.");
                 Assert.True(scenario.ChecksPassed,
                     $"Scenario '{scenario.ScenarioName}' failed invariant checks: " +
-                    string.Join(", ", scenario.Checks.Where(kv => !kv.Value).Select(kv => kv.Key)));
+                    string.Join(", ", scenario.Checks.Where(kv => !kv.Value).Select(kv => kv.Key)) + "\n" + table);
                 Assert.True(scenario.P95Ms >= 0.0 && scenario.P95Ms < 5000.0,
                     $"Scenario '{scenario.ScenarioName}' P95 out of sanity range: {scenario.P95Ms:F2} ms.");
+            }
+
+            ScenarioBenchmarkResult s2 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S2:", StringComparison.Ordinal));
+            Assert.True(s2.Checks["ZeroUsageResets"]);
+            ScenarioBenchmarkResult s5 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S5:", StringComparison.Ordinal));
+            foreach (string check in new[]
+            {
+                "RealUsagePipelineRan", "ScanStartedAndActive", "InputApplied", "Todo500UnderLoadWithinBudget",
+                "RealStaleQueryDiscarded", "StaleOverwriteZero", "HostCloseCancelledActiveOps",
+                "PriorUiAndDatabaseStateIntact", "ZeroLingeringTimersAfterClose"
+            })
+            {
+                Assert.True(s5.Checks[check], check);
             }
 
             if (strictBudgets)

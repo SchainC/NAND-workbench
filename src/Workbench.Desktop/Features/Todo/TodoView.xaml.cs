@@ -154,36 +154,30 @@ namespace Workbench.Desktop.Features.Todo
         {
             var prevIds = TodoGrid.SelectedItems.OfType<TaskRowItem>().Select(r => r.Id).ToList();
             string? prevCurrentId = (TodoGrid.CurrentItem as TaskRowItem)?.Id ?? (TodoGrid.SelectedItem as TaskRowItem)?.Id;
-
-            ViewModel.Refresh(DateTimeOffset.Now);
-            SelectionRestoreResult restore = _rowSync.ResolveSelectionAfterSync(
-                ViewModel.Rows, prevIds, prevCurrentId, AnchorId, AnchorIndex);
-
-            var rowsById = new Dictionary<string, TaskRowItem>(ViewModel.Rows.Count, StringComparer.Ordinal);
-            foreach (TaskRowItem row in ViewModel.Rows)
-            {
-                rowsById[row.Id] = row;
-            }
-
-            _restoringSelection = true;
+            string? prevAnchorId = AnchorId;
+            int prevAnchorIndex = AnchorIndex;
             try
             {
+                _restoringSelection = true;
+                ViewModel.Refresh(DateTimeOffset.Now);
+                SelectionRestoreResult restore = _rowSync.ResolveSelectionAfterSync(
+                    ViewModel.Rows, prevIds, prevCurrentId, prevAnchorId, prevAnchorIndex);
+
+                var rowsById = ViewModel.Rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
                 if (TodoGrid.SelectedItems.Count > 0) TodoGrid.SelectedItems.Clear();
-                foreach (TaskRowItem r in restore.SelectedRows)
+                foreach (TaskRowItem row in restore.SelectedRows)
                 {
-                    if (rowsById.TryGetValue(r.Id, out TaskRowItem? match)) TodoGrid.SelectedItems.Add(match);
+                    if (rowsById.TryGetValue(row.Id, out TaskRowItem? match)) TodoGrid.SelectedItems.Add(match);
                 }
 
-                if (restore.CurrentRow != null &&
-                    rowsById.TryGetValue(restore.CurrentRow.Id, out TaskRowItem? cur))
+                if (restore.CurrentRow != null && rowsById.TryGetValue(restore.CurrentRow.Id, out TaskRowItem? current))
                 {
-                    try { TodoGrid.CurrentItem = cur; } catch (InvalidOperationException) { }
+                    try { TodoGrid.CurrentItem = current; } catch (InvalidOperationException) { }
                 }
 
                 if (restore.AnchorRow != null)
                 {
-                    rowsById.TryGetValue(restore.AnchorRow.Id, out TaskRowItem? anc);
-                    AnchorId = anc?.Id;
+                    AnchorId = rowsById.TryGetValue(restore.AnchorRow.Id, out TaskRowItem? anchor) ? anchor.Id : null;
                     AnchorIndex = restore.AnchorIndex;
                 }
                 else if (prevIds.Count == 0)

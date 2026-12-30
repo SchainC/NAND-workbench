@@ -49,27 +49,24 @@ namespace Workbench.Desktop.Features.Todo
         public TaskRowSyncResult Refresh(DateTimeOffset now)
         {
             List<TaskRowItem> desired = _coordinator.BuildTodoRows(BuildQuery(), now);
-            var existingById = new Dictionary<string, TaskRowItem>(Rows.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (TaskRowItem row in Rows)
+            var existingIndexById = new Dictionary<string, int>(Rows.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Rows.Count; i++)
             {
-                existingById[row.Id] = row;
+                existingIndexById[Rows[i].Id] = i;
             }
 
-            var desiredIds = new HashSet<string>(desired.Count, StringComparer.OrdinalIgnoreCase);
-            int common = 0;
+            var commonOldPositions = new List<int>(Math.Min(Rows.Count, desired.Count));
             foreach (TaskRowItem want in desired)
             {
-                desiredIds.Add(want.Id);
-                if (existingById.ContainsKey(want.Id)) common++;
+                if (existingIndexById.TryGetValue(want.Id, out int oldIndex))
+                {
+                    commonOldPositions.Add(oldIndex);
+                }
             }
 
-            int removed = 0;
-            foreach (TaskRowItem row in Rows)
-            {
-                if (!desiredIds.Contains(row.Id)) removed++;
-            }
-
+            int common = commonOldPositions.Count;
             int added = desired.Count - common;
+            int removed = Rows.Count - common;
             if ((Rows.Count + desired.Count >= 40) &&
                 (Math.Abs(desired.Count - Rows.Count) >= 32 || added + removed >= 40))
             {
@@ -78,8 +75,9 @@ namespace Workbench.Desktop.Features.Todo
                 var merged = new List<TaskRowItem>(desired.Count);
                 foreach (TaskRowItem want in desired)
                 {
-                    if (existingById.TryGetValue(want.Id, out TaskRowItem? existing))
+                    if (existingIndexById.TryGetValue(want.Id, out int oldIndex))
                     {
+                        TaskRowItem existing = Rows[oldIndex];
                         int changed = existing.CopyFrom(want);
                         if (changed > 0)
                         {
@@ -94,9 +92,24 @@ namespace Workbench.Desktop.Features.Todo
                     }
                 }
 
-                ApplyMergedInPlace(Rows, merged);
+                int minMoves = common - ComputeLisLength(commonOldPositions);
+                int moved = 0;
+                if (added == 0 && minMoves == 0)
+                {
+                    // A narrower filter with the same sort only needs removals.
+                    int keep = commonOldPositions.Count - 1;
+                    for (int i = Rows.Count - 1; i >= 0; i--)
+                    {
+                        if (keep >= 0 && i == commonOldPositions[keep]) keep--;
+                        else Rows.RemoveAt(i);
+                    }
+                }
+                else
+                {
+                    moved = ApplyMergedInPlace(Rows, merged, existingIndexById);
+                }
                 LastSyncResult = new TaskRowSyncResult(
-                    TaskRowSyncMode.BatchReset, added, removed, 0, updated, changedFields, 0, common, merged.Count);
+                    TaskRowSyncMode.Incremental, added, removed, moved, updated, changedFields, minMoves, common, Rows.Count);
             }
             else
             {
@@ -107,9 +120,26 @@ namespace Workbench.Desktop.Features.Todo
             return LastSyncResult;
         }
 
-        private static void ApplyMergedInPlace(BatchObservableCollection<TaskRowItem> rows, List<TaskRowItem> merged)
+        private static int ComputeLisLength(List<int> positions)
+        {
+            var tails = new int[positions.Count];
+            int length = 0;
+            foreach (int position in positions)
+            {
+                int index = Array.BinarySearch(tails, 0, length, position);
+                if (index < 0) index = ~index;
+                tails[index] = position;
+                if (index == length) length++;
+            }
+            return length;
+        }
+
+        private static int ApplyMergedInPlace(
+            BatchObservableCollection<TaskRowItem> rows, List<TaskRowItem> merged,
+            Dictionary<string, int> existingIndexById)
         {
             // Positional Replace/RemoveAt/Add keeps virtualized DataGridRow containers alive; Reset recreates them and blows S3 layout budgets.
+            int moved = 0;
             for (int k = 0; k < merged.Count; k++)
             {
                 if (k < rows.Count)
@@ -131,9 +161,13 @@ namespace Workbench.Desktop.Features.Todo
                 {
                     rows.Add(merged[k]);
                 }
+
+                // A common row was explicitly repositioned, including rows displaced by an earlier Replace.
+                if (existingIndexById.ContainsKey(merged[k].Id)) moved++;
             }
 
             while (rows.Count > merged.Count) rows.RemoveAt(rows.Count - 1);
+            return moved;
         }
     }
 }

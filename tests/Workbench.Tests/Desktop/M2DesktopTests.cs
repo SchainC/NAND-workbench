@@ -606,7 +606,83 @@ namespace Workbench.Tests.Desktop
         }
 
         [Fact]
-        public void Todo_500Tasks_SearchFiltering_BatchResetsAndVirtualizationAndZeroResetToggle()
+        public void Todo_MixedFilterAndSort_PreservesSurvivingAnchorSelectionAndRows()
+        {
+            StaRunner.Run(() =>
+            {
+                var coord = M2TestFactories.CreateRealCoordinator();
+                DateTimeOffset now = DateTimeOffset.Now;
+                for (int i = 0; i < 120; i++)
+                {
+                    string id = i < 40 ? $"keep-{i:D3}" : $"drop-{i:D3}";
+                    coord.AddTask(new TaskModel
+                    {
+                        Id = id,
+                        Title = id,
+                        Kind = TaskKind.Manual,
+                        Status = TaskStatusNames.NotStarted,
+                        Due = now.AddHours(i + 1).ToString("O"),
+                        Priority = i / 8 % 5
+                    }, now);
+                }
+
+                var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                var host = new Window { Width = 1100, Height = 760, Content = todo, ShowInTaskbar = false };
+                try
+                {
+                    host.Show();
+                    todo.SetFilter(TaskFilterBucket.All);
+                    StaRunner.PumpLayout();
+                    Assert.Equal(120, todo.Rows.Count);
+                    var before = todo.Rows.ToDictionary(row => row.Id);
+                    TaskRowItem anchor = before["keep-003"];
+                    TaskRowItem current = before["keep-027"];
+                    Assert.True(todo.FocusTaskById(anchor.Id));
+                    todo.PrimaryGrid.SelectedItems.Add(current);
+                    todo.PrimaryGrid.CurrentItem = current;
+                    Assert.Equal(anchor.Id, todo.AnchorId);
+                    Assert.Equal(3, todo.AnchorIndex);
+
+                    int resets = 0;
+                    todo.Rows.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resets++;
+                    };
+                    todo.ViewModel.SortMode = TaskSortMode.PriorityDesc;
+                    Assert.IsType<TextBox>(todo.FindName("TodoSearch")).Text = "keep-";
+                    StaRunner.PumpLayout();
+
+                    // Priority reverses five groups of eight while keeping due order inside each group.
+                    string[] expectedOrder = Enumerable.Range(0, 5).Reverse()
+                        .SelectMany(group => Enumerable.Range(group * 8, 8).Select(i => $"keep-{i:D3}"))
+                        .ToArray();
+                    Assert.Equal(expectedOrder, todo.Rows.Select(row => row.Id));
+                    Assert.All(todo.Rows, row => Assert.Same(before[row.Id], row));
+                    Assert.Equal(new[] { anchor.Id, current.Id },
+                        todo.PrimaryGrid.SelectedItems.OfType<TaskRowItem>().Select(row => row.Id).OrderBy(id => id));
+                    Assert.Same(current, todo.PrimaryGrid.CurrentItem);
+                    Assert.Equal(anchor.Id, todo.AnchorId);
+                    Assert.Equal(Array.IndexOf(expectedOrder, anchor.Id), todo.AnchorIndex);
+                    Assert.Equal(0, resets);
+                    TaskRowSyncResult result = Assert.IsType<TaskRowSyncResult>(todo.LastSyncResult);
+                    Assert.Equal(TaskRowSyncMode.Incremental, result.Mode);
+                    Assert.Equal(40 - 8, result.MinMoves);
+                    Assert.Equal(32, result.MovedCount);
+                    Assert.Equal(0, result.AddedCount);
+                    Assert.Equal(80, result.RemovedCount);
+                    Assert.Equal(40, result.CommonCount);
+                    Assert.Equal(40, result.FinalCount);
+                }
+                finally
+                {
+                    SafeClose(host);
+                    todo.UndoController.Dismiss();
+                }
+            });
+        }
+
+        [Fact]
+        public void Todo_500Tasks_SearchFiltering_IncrementalAndVirtualizedWithZeroResets()
         {
             StaRunner.Run(() =>
             {
@@ -665,12 +741,14 @@ namespace Workbench.Tests.Desktop
                             todo.PrimaryGrid.UpdateLayout();
 
                             Assert.Same(sourceBefore, todo.PrimaryGrid.ItemsSource);
-                            Assert.True(resetCount <= 1, $"query='{query}' emitted {resetCount} Resets");
-                            Assert.Equal(TaskRowSyncMode.BatchReset, todo.LastSyncResult?.Mode);
+                            Assert.Equal(0, resetCount);
+                            Assert.Equal(TaskRowSyncMode.Incremental, todo.LastSyncResult?.Mode);
                             int expected = string.IsNullOrEmpty(query) ? 500 : query == "性能" ? 100 : 0;
                             Assert.Equal(expected, todo.Rows.Count);
                             Assert.Equal(expected, todo.LastSyncResult!.FinalCount);
                             Assert.Equal(expected - todo.LastSyncResult.AddedCount, todo.LastSyncResult.CommonCount);
+                            Assert.Equal(0, todo.LastSyncResult.MovedCount);
+                            Assert.Equal(0, todo.LastSyncResult.MinMoves);
                             foreach (TaskRowItem row in todo.Rows)
                             {
                                 if (beforeById.TryGetValue(row.Id, out TaskRowItem? prior))
