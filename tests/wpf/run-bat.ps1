@@ -4,12 +4,21 @@
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) }
+$repoFull = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
+$tempFull = [IO.Path]::GetFullPath($TempRoot).TrimEnd('\', '/')
+if ($tempFull.Equals($repoFull, [StringComparison]::OrdinalIgnoreCase) -or $tempFull.StartsWith($repoFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "TempRoot 不能位于仓库目录内部，否则会触发递归自嵌套复制：$tempFull"
+}
 $seed = Join-Path $Repo 'tests\wpf\seed.ps1'
 $run = Join-Path $TempRoot ('run-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss'))
 [void][IO.Directory]::CreateDirectory($run)
 $rows = @()
 
 function New-RepoCopy([string]$Destination) {
+    $destFull = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/')
+    if ($destFull.Equals($repoFull, [StringComparison]::OrdinalIgnoreCase) -or $destFull.StartsWith($repoFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Destination 不能位于仓库目录内部：$destFull"
+    }
     Remove-Item -Recurse -Force $Destination -ErrorAction SilentlyContinue
     [void][IO.Directory]::CreateDirectory($Destination)
     $exclude = @('.git', 'data', 'tests')
@@ -59,7 +68,7 @@ function Invoke-Case([string]$Name, [string]$Root, [string[]]$BatArgs, [string]$
     else { try { $m = [IO.File]::ReadAllText($marker, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $fail.Add('marker JSON 无法解析') } }
     if ($m) {
         if ([string]$m.Page -ne $ExpectedPage) { $fail.Add("Page=$($m.Page) != $ExpectedPage") }
-        if ($m.Pages -ne 9) { $fail.Add("Pages=$($m.Pages)") }
+        if ($m.Pages -ne 10) { $fail.Add("Pages=$($m.Pages)") }
         if ([string]$m.SmokeError -cne '') { $fail.Add('SmokeError 非空') }
         if ([string]$m.ErrorLog -cne '') { $fail.Add('ErrorLog 非空') }
     }

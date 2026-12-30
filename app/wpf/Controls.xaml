@@ -470,6 +470,9 @@
             <Trigger Property="Tag" Value="Bake">
               <Setter TargetName="Icon" Property="Text" Value="&#xE9CA;"/>
             </Trigger>
+            <Trigger Property="Tag" Value="Schedule">
+              <Setter TargetName="Icon" Property="Text" Value="&#xE787;"/>
+            </Trigger>
             <Trigger Property="Tag" Value="UsedBlocks">
               <Setter TargetName="Icon" Property="Text" Value="&#xE8A5;"/>
             </Trigger>

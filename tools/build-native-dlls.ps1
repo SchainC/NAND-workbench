@@ -1,7 +1,7 @@
 ﻿# 统一 C# 原生 DLL 构建脚本：强制使用 Roslyn csc.exe（.NET Framework 4.8 目标，禁止回退旧 csc.exe）。
 param(
     [string]$Repo = '',
-    [ValidateSet('Links', 'UsageSqlite', 'Runtime', 'UsedBlocks')]
+    [ValidateSet('Links', 'UsageSqlite', 'Runtime', 'UsedBlocks', 'Schedule')]
     [string[]]$Targets = @('Links')
 )
 $ErrorActionPreference = 'Stop'
@@ -124,12 +124,12 @@ foreach ($target in $uniqueTargets) {
             if ($sources.Count -eq 0) { throw "显式请求编译 Runtime 目标失败：目录中没有 .cs 文件（$srcDir）。" }
             $outDll = Join-Path $outDir 'Workbench.Runtime.dll'
         }
-        'UsedBlocks' {
-            $srcDir = Join-Path $Repo 'src\Workbench.UsedBlocks'
-            if (-not [IO.Directory]::Exists($srcDir)) { throw "找不到 UsedBlocks 源码目录：$srcDir" }
+        { $_ -in @('UsedBlocks', 'Schedule') } {
+            $srcDir = Join-Path $Repo "src\Workbench.$target"
+            if (-not [IO.Directory]::Exists($srcDir)) { throw "找不到 $target 源码目录：$srcDir" }
             $sources = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
             if ($sources.Count -eq 0) { throw "目录中没有 .cs 文件：$srcDir" }
-            $outDll = Join-Path $outDir 'Workbench.UsedBlocks.dll'
+            $outDll = Join-Path $outDir "Workbench.$target.dll"
         }
     }
 
@@ -143,6 +143,12 @@ foreach ($target in $uniqueTargets) {
     if ($target -eq 'Runtime') {
         # WbFastSessionParser.StopAndDispose 负责在工作线程中停止 PowerShell 扫描。
         [void]$argsList.Add("-reference:$([System.Management.Automation.PowerShell].Assembly.Location)")
+    }
+    if ($target -eq 'Schedule') {
+        foreach ($extra in @('System.Xml.dll', 'System.Xml.Linq.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll',
+                'System.Runtime.Serialization.dll', 'System.Xaml.dll', 'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll')) {
+            [void]$argsList.Add("-reference:$(Join-Path $fxDir $extra)")
+        }
     }
     if ($target -eq 'UsedBlocks') {
         foreach ($extra in @('System.Xml.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', 'System.Numerics.dll')) {

@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Name="ScheduleRoot">
+  <Grid.Resources>
+    <Style TargetType="Button" BasedOn="{StaticResource Button.Compact}">
+      <Setter Property="Margin" Value="3,0"/>
+      <Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="Schedule.Input" TargetType="TextBox" BasedOn="{StaticResource TextBox.Base}">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="Height" Value="27"/>
+      <Setter Property="Padding" Value="4,2"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+        </Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+          <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Schedule.Choice" TargetType="ComboBox" BasedOn="{StaticResource ComboBox.Base}">
+      <Setter Property="Height" Value="27"/>
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>
+    </Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="4*" MinHeight="123"/>
+    <RowDefinition Height="9"/>
+    <RowDefinition Height="5*" MinHeight="148"/>
+    <RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+
+  <DockPanel Margin="1,0,0,10">
+    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+      <Button x:Name="ScheduleNew" Content="新建"/>
+      <Button x:Name="ScheduleFiles" Content="本地排期 ▾" ToolTip="保存副本、打开历史排期"/>
+      <Button x:Name="ScheduleTemplates" Content="模板 ▾" ToolTip="从模板创建排期或保存当前模板"/>
+      <Border Width="1" Background="{DynamicResource Brush.Border}" Margin="8,4"/>
+      <Button x:Name="ScheduleCopyImage" Content="复制图片"/>
+      <Button x:Name="SchedulePng" Content="存为 PNG"/>
+      <Button x:Name="ScheduleExcel" Style="{StaticResource Button.Primary}" Padding="12,0" Height="30" Margin="4,0,0,0" Content="导出 Excel"/>
+    </StackPanel>
+    <TextBlock Style="{StaticResource Text.H1}" VerticalAlignment="Center" Text="项目排期"/>
+  </DockPanel>
+  <Border Grid.Row="1" Style="{StaticResource Card}" Padding="12,9" Margin="0,0,0,10">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="120"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="ScheduleName" Style="{StaticResource TextBox.Base}" MaxLength="100"
+               AutomationProperties.Name="排期名称" ToolTip="排期名称" FontWeight="SemiBold"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <TextBlock Style="{StaticResource Text.Caption}" Text="开始日期" VerticalAlignment="Center" Margin="16,0,6,0"/>
+        <DatePicker x:Name="ScheduleStart" Style="{StaticResource DatePicker.Base}" Width="136" Language="zh-CN"
+                    AutomationProperties.Name="排期开始日期"/>
+        <Button x:Name="ScheduleToday" Content="今天" ToolTip="将排期起点改为今天"/>
+        <CheckBox x:Name="ScheduleSkip" Style="{StaticResource CheckBox.Base}" Margin="10,0,3,0"
+                  VerticalAlignment="Center" Content="跳过周末"/>
+        <Button x:Name="ScheduleCalendar" Content="调休" ToolTip="设置额外休息和工作日期"/>
+        <CheckBox x:Name="ScheduleCompact" Style="{StaticResource CheckBox.Base}" VerticalAlignment="Center"
+                  Margin="12,0,0,0" Content="导出时隐藏空闲休息日" ToolTip="任何项目安排了工作的日期都会保留"/>
+      </StackPanel>
+    </Grid>
+  </Border>
+
+  <Border Grid.Row="2" Style="{StaticResource Card}" x:Name="ScheduleListCard" Padding="0">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <DockPanel Margin="12,7,8,7">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="ScheduleUndo" Content="撤销" ToolTip="撤销上一步操作 (Ctrl+Z)"/>
+          <Button x:Name="ScheduleRedo" Content="重做" ToolTip="重做操作 (Ctrl+Y)"/>
+          <Border Width="1" Background="{DynamicResource Brush.Border}" Margin="6,2"/>
+          <Button x:Name="ScheduleUp" Content="上移"/>
+          <Button x:Name="ScheduleDown" Content="下移"/>
+          <Button x:Name="ScheduleDuplicate" Content="复制行"/>
+          <Button x:Name="ScheduleRemove" Content="删除"/>
+          <Button x:Name="SchedulePaste" Content="批量粘贴" ToolTip="从 Excel 复制两列，第一列名称、第二列天数"/>
+          <Button x:Name="ScheduleAdd" Content="＋ 添加项目" Foreground="{DynamicResource Brush.Accent}" FontWeight="SemiBold"/>
+        </StackPanel>
+        <TextBlock x:Name="ScheduleCount" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+      </DockPanel>
+      <DataGrid x:Name="ScheduleGrid" Grid.Row="1" Margin="1,0,1,2" Style="{StaticResource DataGrid.Base}"
+                CanUserSortColumns="False" CanUserReorderColumns="False" SelectionMode="Extended"
+                RowHeight="34" ColumnHeaderHeight="29" AutomationProperties.Name="排期项目">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Header="颜色" Width="46">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <Button Tag="Color" ToolTip="更改色块颜色" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="更改颜色">
+                  <Border Width="17" Height="17" Background="{Binding Color}" CornerRadius="4"/>
+                </Button>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="项目名称" Width="2*" MinWidth="115">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <TextBox Tag="Name" Style="{StaticResource Schedule.Input}" Text="{Binding Name,Mode=OneWay}" MaxLength="128" AutomationProperties.Name="项目名称"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="开始方式" Width="119">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <ComboBox Tag="StartMode" Style="{StaticResource Schedule.Choice}" SelectedIndex="{Binding Mode,Mode=OneWay}" IsEnabled="{Binding CanChange}" AutomationProperties.Name="开始方式">
+                  <ComboBoxItem Content="排期起点"/><ComboBoxItem Content="接上一项"/>
+                  <ComboBoxItem Content="与上项同日"/><ComboBoxItem Content="指定日期"/>
+                </ComboBox>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="开始日期" Width="105">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <TextBox Tag="Start" Style="{StaticResource Schedule.Input}" Text="{Binding Start,Mode=OneWay}" IsEnabled="{Binding CanChange}" ToolTip="直接填写 yyyy-MM-dd 将改为指定日期" AutomationProperties.Name="项目开始日期"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="工期 (天)" Width="73">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <TextBox Tag="Days" Style="{StaticResource Schedule.Input}" Text="{Binding Days,Mode=OneWay}" IsEnabled="{Binding CanChange}" MaxLength="5" AutomationProperties.Name="工期天数"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="周末规则" Width="110">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <ComboBox Tag="Calendar" Style="{StaticResource Schedule.Choice}" SelectedIndex="{Binding Calendar,Mode=OneWay}" IsEnabled="{Binding CanChange}" AutomationProperties.Name="周末规则">
+                  <ComboBoxItem Content="跟随全局"/><ComboBoxItem Content="连续运行"/><ComboBoxItem Content="跳过周末"/>
+                </ComboBox>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTextColumn Header="结束日期" Binding="{Binding End}" ElementStyle="{StaticResource DataGrid.Text}" Width="102"/>
+          <DataGridTemplateColumn Header="锁定" Width="50">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <CheckBox Tag="Lock" IsChecked="{Binding Locked,Mode=OneWay}" Style="{StaticResource CheckBox.Base}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="锁定该行日期，防止移动" AutomationProperties.Name="锁定日期"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTemplateColumn Header="备注" Width="*" MinWidth="80">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <TextBox Tag="Note" Style="{StaticResource Schedule.Input}" Text="{Binding Note,Mode=OneWay}" MaxLength="300" AutomationProperties.Name="备注"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+      <StackPanel Grid.Row="1" VerticalAlignment="Center" x:Name="ScheduleEmpty" Margin="0,25,0,0">
+        <TextBlock Style="{StaticResource Text.Body}" HorizontalAlignment="Center" Text="添加项目，或从 Excel 粘贴「项目名称」和「天数」两列"/>
+        <Button x:Name="ScheduleExample" HorizontalAlignment="Center" Margin="0,5,0,0" Content="载入 NAND 测试示例"/>
+      </StackPanel>
+    </Grid>
+  </Border>
+  <GridSplitter Grid.Row="3" ResizeDirection="Rows" HorizontalAlignment="Stretch" Background="Transparent"
+                ResizeBehavior="PreviousAndNext" ShowsPreview="True" ToolTip="拖动调整项目表和甘特图高度"/>
+  <Border Grid.Row="4" Style="{StaticResource Card}" Padding="0">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <DockPanel Margin="12,7,8,7">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="ScheduleLocate" Content="定位今天"/>
+          <Button x:Name="ScheduleZoomOut" Content="－" ToolTip="缩小时间轴" AutomationProperties.Name="缩小时间轴"/>
+          <Button x:Name="ScheduleZoomIn" Content="＋" ToolTip="放大时间轴" AutomationProperties.Name="放大时间轴"/>
+          <Button x:Name="ScheduleExpand" Content="展开"/>
+        </StackPanel>
+        <TextBlock Style="{StaticResource Text.Section}" Text="甘特图" VerticalAlignment="Center" Margin="0,0,16,0"/>
+        <TextBlock x:Name="ScheduleSummary" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Grid Grid.Row="1" Margin="1,0,1,2" x:Name="ScheduleChartHost" ClipToBounds="True"/>
+    </Grid>
+  </Border>
+  <DockPanel Grid.Row="5" Margin="2,6,2,0">
+    <TextBlock x:Name="ScheduleSaveStatus" DockPanel.Dock="Right" Style="{StaticResource Text.Caption}" Margin="12,0,0,0"/>
+    <TextBlock x:Name="ScheduleHint" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+  </DockPanel>
+</Grid>

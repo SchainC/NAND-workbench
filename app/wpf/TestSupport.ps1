@@ -2372,7 +2372,7 @@ function Capture-Screens {
     [void][System.IO.Directory]::CreateDirectory($ScreenshotDir)
     $sizes = @($ScreenshotSize.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+x\d+$' })
     $themes = @($ScreenshotThemes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Light', 'Dark') })
-    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks') })
+    $pages = @($ScreenshotPages.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks', 'Schedule') })
     $manifest = @()
     $dataPrepared = $false
     foreach ($theme in $themes) {

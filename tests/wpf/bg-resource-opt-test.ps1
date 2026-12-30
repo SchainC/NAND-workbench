@@ -311,11 +311,11 @@ try {
     function Get-UiElementsForScope($Scope, $Names) { return @() }
     function Update-NandBindActions { }
     function Set-WbUsagePageVisible([bool]$Visible) { }
-    foreach ($p in @('PageOverview', 'PageNand', 'PageBake', 'PageUsedBlocks', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage', 'PageLinks')) {
+    foreach ($p in @('PageOverview', 'PageNand', 'PageBake', 'PageUsedBlocks', 'PageSchedule', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage', 'PageLinks')) {
         $script:Ui[$p] = New-UiStub
         $script:Ui[$p] | Add-Member NoteProperty Children @()
     }
-    foreach ($n in @('NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks')) {
+    foreach ($n in @('NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavSchedule', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks')) {
         $script:Ui[$n] = New-UiStub
     }
     # 非空真实任务集：先证明首刷真实发生（行数非 0、计数 > 0、设置项真实写入），再归零测复访 0 刷新与 ItemsSource 引用不变。

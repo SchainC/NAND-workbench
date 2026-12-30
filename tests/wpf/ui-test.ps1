@@ -270,9 +270,9 @@ try {
     # 7b. DPPM 使用实际键盘和导航触发，只有首次进入才注入页面。
     Add-Result 'DPPM 未进入前不加载控件' (-not (Wait-ById $win 'DppmTarget' 300))
     $win.SetFocus()
-    [System.Windows.Forms.SendKeys]::SendWait('^5')
+    [System.Windows.Forms.SendKeys]::SendWait('^7')
     $target = Wait-ById $win 'DppmTarget'
-    Add-Result 'Ctrl+5 切换到 DPPM' ($target -and -not $target.Current.IsOffscreen)
+    Add-Result 'Ctrl+7 切换到 DPPM' ($target -and -not $target.Current.IsOffscreen)
     if ($target) {
         Invoke-ById $win 'DppmExample'
         Set-Text $win 'DppmDefective' '48.5'
@@ -289,13 +289,13 @@ try {
         }
     }
     if ($target) { $target.SetFocus() } else { $win.SetFocus() }
-    [System.Windows.Forms.SendKeys]::SendWait('^6')
+    [System.Windows.Forms.SendKeys]::SendWait('^8')
     $usage = Wait-ById $win 'UsageRange'
-    Add-Result 'Ctrl+6 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
+    Add-Result 'Ctrl+8 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
     if ($usage) { $usage.SetFocus() }
-    [System.Windows.Forms.SendKeys]::SendWait('^7')
+    [System.Windows.Forms.SendKeys]::SendWait('^9')
     $linksSearch = Wait-ById $win 'LinksSearch'
-    Add-Result 'Ctrl+7 切换到常用网址' ($linksSearch -and -not $linksSearch.Current.IsOffscreen)
+    Add-Result 'Ctrl+9 切换到常用网址' ($linksSearch -and -not $linksSearch.Current.IsOffscreen)
     Invoke-ById $win 'LinksAdd'
     $dialog = Wait-Window '新增网址'
     Set-Text $dialog 'LinkNameInput' '分组验证'
@@ -357,9 +357,9 @@ try {
     }
     $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     Add-Result '分组卡片可打开改名弹窗，取消时不写入' ($links.items[0].group -ceq '研发项目')
-    [System.Windows.Forms.SendKeys]::SendWait('^8')
+    [System.Windows.Forms.SendKeys]::SendWait('^0')
     $settings = Wait-ById $win 'SettingsRootGrid'
-    Add-Result 'Ctrl+8 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
+    Add-Result 'Ctrl+0 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
     Stop-App $win
 
     # 8. NAND 单日志计算与一键转待办

@@ -1,4 +1,4 @@
-﻿# WorkbenchWpf.ps1：个人工作台 WPF 八页入口（Windows PowerShell 5.1，STA）。
+﻿# WorkbenchWpf.ps1：个人工作台 WPF 入口（Windows PowerShell 5.1，STA）。
 # 复用 app 下既有 NandParser / NandTiming / TaskStore / BakeTiming / SessionSync。
 # 本脚本不修改任何日志或测试 JSON；状态读写复用 TaskStore 的 schema 1 合同。
 param(
@@ -8,7 +8,7 @@ param(
     [string]$ThemeRegressionDir = '',
     [string]$ScreenshotSize = '1060x680,1320x860',
     [string]$ScreenshotThemes = 'Light,Dark',
-    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Dppm,Usage,Links,Settings,UsedBlocks'
+    [string]$ScreenshotPages = 'Overview,Nand,Bake,Todo,Dppm,Usage,Links,Settings,UsedBlocks,Schedule'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +18,7 @@ $script:InitExitCode = 4
 $script:DuplicateExitCode = 5
 $script:InitPhase = 'assembly'
 $script:StateDir = $null
+$script:ScheduleView = $null
 $script:Window = $null
 $script:AppIcon = $null
 $script:AppIconPath = $null
@@ -580,10 +581,10 @@ function Set-SidebarCollapsed([bool]$Collapsed, [bool]$Animate = $false) {
         $u.SidebarToggle.ToolTip = $(if ($Collapsed) { '展开导航栏 (Ctrl+B)' } else { '收起导航栏 (Ctrl+B)' })
         [System.Windows.Automation.AutomationProperties]::SetName($u.SidebarToggle, $(if ($Collapsed) { '展开导航栏' } else { '收起导航栏' }))
     }
-    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextUsedBlocks', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage', 'NavTextLinks')) {
+    foreach ($tName in @('NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextUsedBlocks', 'NavTextSchedule', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage', 'NavTextLinks')) {
         if ($u[$tName]) { $u[$tName].Visibility = $vis }
     }
-    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks')) {
+    foreach ($nName in @('NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavSchedule', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks')) {
         if ($u[$nName]) { $u[$nName].HorizontalContentAlignment = $(if ($Collapsed) { 'Center' } else { 'Stretch' }) }
     }
     if ($u.NavTodoBadge) {
@@ -604,6 +605,7 @@ function Apply-Theme([string]$Name) {
     Apply-WbAppTheme -Theme $Name
     $script:Theme = $Name
     Update-ThemeToggleAppearance
+    if ($script:ScheduleView) { $script:ScheduleView.SetDark($Name -eq 'Dark') }
     if ($script:Ui.StatusRight) { $script:Ui.StatusRight.Text = $(if ($Name -eq 'Light') { '冷白主题' } else { '深岩主题' }) }
     if ($script:NotifyInitialized) { Update-WbTrayShadowOpacity }
 }
@@ -701,7 +703,7 @@ function Get-SelectedTodo {
 }
 
 function Show-Page([string]$Name) {
-    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks')) { return }
+    if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks', 'Schedule')) { return }
     if ($script:CurrentPage -eq 'Usage' -and $Name -ne 'Usage') { Set-WbUsagePageVisible $false }
     if ($script:CurrentPage -eq 'Links' -and $Name -ne 'Links' -and (Get-Command Flush-WbLinksSearch -ErrorAction SilentlyContinue)) {
         Flush-WbLinksSearch
@@ -709,6 +711,7 @@ function Show-Page([string]$Name) {
     if ($script:CurrentPage -eq 'Dppm' -and $Name -ne 'Dppm') {
         [void](Complete-DppmEdit); Update-DppmRecordConfidence
     }
+    if ($script:CurrentPage -eq 'Schedule' -and $script:ScheduleView) { $script:ScheduleView.Flush() }
     Ensure-PageLoaded $Name
     $script:CurrentPage = $Name
     $script:Navigating = $true
@@ -721,8 +724,9 @@ function Show-Page([string]$Name) {
         $script:Ui.PageDppm.Visibility = $(if ($Name -eq 'Dppm') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageUsage.Visibility = $(if ($Name -eq 'Usage') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageLinks.Visibility = $(if ($Name -eq 'Links') { 'Visible' } else { 'Collapsed' })
+        $script:Ui.PageSchedule.Visibility = $(if ($Name -eq 'Schedule') { 'Visible' } else { 'Collapsed' })
         $script:Ui.PageUsedBlocks.Visibility = $(if ($Name -eq 'UsedBlocks') { 'Visible' } else { 'Collapsed' })
-        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('UsedBlocks', $script:Ui.NavUsedBlocks), @('Todo', $script:Ui.NavTodo), @('Settings', $script:Ui.NavSettings), @('Dppm', $script:Ui.NavDppm), @('Usage', $script:Ui.NavUsage), @('Links', $script:Ui.NavLinks))) {
+        foreach ($pair in @(@('Overview', $script:Ui.NavOverview), @('Nand', $script:Ui.NavNand), @('Bake', $script:Ui.NavBake), @('UsedBlocks', $script:Ui.NavUsedBlocks), @('Schedule', $script:Ui.NavSchedule), @('Todo', $script:Ui.NavTodo), @('Settings', $script:Ui.NavSettings), @('Dppm', $script:Ui.NavDppm), @('Usage', $script:Ui.NavUsage), @('Links', $script:Ui.NavLinks))) {
             $pair[1].IsChecked = ($pair[0] -eq $Name)
         }
     } finally { $script:Navigating = $false }
@@ -5129,8 +5133,8 @@ $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
     'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
     'SidebarFooterPanel', 'SidebarFooterCaption',
-    'NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks',
-    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextUsedBlocks', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage', 'NavTextLinks',
+    'NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavSchedule', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks',
+    'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextUsedBlocks', 'NavTextSchedule', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage', 'NavTextLinks',
     'NavTodoBadge', 'NavTodoBadgeText', 'ThemeToggle',
     'StripPanel', 'StripText', 'StripView', 'StripOk',
     'PageOverview', 'OverviewTitle', 'OvNand', 'OvBake', 'OvCheck', 'OvNew',
@@ -5138,7 +5142,7 @@ $script:UiNamesShell = @(
     'OverviewSort', 'OvUndoBar', 'OvUndoText', 'OvUndoBtn', 'OvQuickArchiveBtn', 'OvUndoClose',
     'OvPersonalRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard', 'OvPersonalTitle', 'OvPersonalCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
-    'PageNand', 'PageBake', 'PageUsedBlocks', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage', 'PageLinks',
+    'PageNand', 'PageBake', 'PageUsedBlocks', 'PageSchedule', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage', 'PageLinks',
     'StatusText', 'StatusRight'
 )
 $script:UiNamesByPage = @{
@@ -5172,6 +5176,7 @@ $script:UiNamesByPage = @{
     Usage = @()
     Links = @()
     UsedBlocks = @()
+    Schedule = @()
     Todo = @(
         'TodoFilterAll', 'TodoFilterToday', 'TodoFilterWeek', 'TodoFilterOverdue', 'TodoSearch',
         'TodoStatusFilter', 'TodoTagFilter', 'TodoSort', 'TodoSelectAllDone',
@@ -5340,7 +5345,7 @@ function Invoke-WbPageWarmupStep([string]$Step, [string]$Page, [double]$Height =
 
 # 同一条加载路径支持空闲分步准备和点击时直接完成。首次访问才执行有副作用的操作。
 function Ensure-PageLoaded([string]$PageName, [switch]$MountOnly, [switch]$PrepareOnly) {
-    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks')) { return }
+    if ($PageName -notin @('Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks', 'Schedule')) { return }
     if ($script:PagesLoaded[$PageName]) { return }
     $hostGrid = $script:Ui['Page' + $PageName]
     $root = $null
@@ -5390,6 +5395,15 @@ function Ensure-PageLoaded([string]$PageName, [switch]$MountOnly, [switch]$Prepa
                 'Settings' { Initialize-Settings }
                 'Usage' { Initialize-WbUsageView $root }
                 'Links' { Initialize-WbLinksView $root }
+                'Schedule' {
+                    if (-not ('Workbench.Schedule.ScheduleView' -as [type])) {
+                        $dll = Join-Path $script:AppDir 'lib\Workbench.Schedule.dll'
+                        if (-not [IO.File]::Exists($dll)) { throw '缺少 Workbench.Schedule.dll，请运行 tools\build-native-dlls.ps1 -Targets Schedule。' }
+                        [void][Reflection.Assembly]::LoadFrom($dll)
+                    }
+                    $script:ScheduleView = [Workbench.Schedule.ScheduleView]::new($root, $script:StateDir)
+                    $script:ScheduleView.SetDark($script:Theme -eq 'Dark')
+                }
                 'UsedBlocks' { Initialize-WbUsedBlocksView $root }
             }
             $script:PreparedPages[$PageName] = $true
@@ -5421,7 +5435,7 @@ function Ensure-PageLoaded([string]$PageName, [switch]$MountOnly, [switch]$Prepa
 
 function Initialize-ShellAndOverview {
     $u = $script:Ui
-    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavUsedBlocks', 'UsedBlocks'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'), @('NavDppm', 'Dppm'), @('NavUsage', 'Usage'), @('NavLinks', 'Links'))) {
+    foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavUsedBlocks', 'UsedBlocks'), @('NavSchedule', 'Schedule'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'), @('NavDppm', 'Dppm'), @('NavUsage', 'Usage'), @('NavLinks', 'Links'))) {
         $u[$pair[0]].Add_Checked({ param($s, $e) if (-not $script:Navigating) { Show-Page ([string]$s.Tag) } })
     }
     foreach ($card in @($u.KpiTodayCard, $u.KpiWeekCard, $u.KpiOverdueCard)) {
@@ -5467,9 +5481,14 @@ function Initialize-ShellAndOverview {
 
     $script:Window.Add_PreviewKeyDown({
             param($s, $e)
-            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D9 -and
-                ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
-                $pages = @('Overview', 'Nand', 'Bake', 'Todo', 'Dppm', 'Usage', 'Links', 'Settings', 'UsedBlocks')
+            if ([System.Windows.Input.Keyboard]::Modifiers -ne [System.Windows.Input.ModifierKeys]::Control) { return }
+            if ($e.Key -eq [System.Windows.Input.Key]::D0) {
+                Show-Page 'Settings'
+                $e.Handled = $true
+                return
+            }
+            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D9) {
+                $pages = @('Overview', 'Nand', 'Bake', 'UsedBlocks', 'Todo', 'Schedule', 'Dppm', 'Usage', 'Links')
                 Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
                 $e.Handled = $true
             }
@@ -5730,7 +5749,7 @@ function Write-Marker {
     try {
         $errPath = Join-Path $script:StateDir 'error.log'
         $info = @{
-            Pages = 9; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
+            Pages = 10; Page = $script:CurrentPage; Tasks = @($script:State.tasks).Count
             Status = $script:Ui.StatusText.Text; StateDir = $script:StateDir
             Recovered = $script:Load.Recovered; RecoveryNotice = [string]$script:Load.RecoveryNotice
             SettingsRecovery = [string]$script:Ui.SettingsRecovery.Text; LoadErrors = @($script:Load.Errors)
@@ -5928,6 +5947,7 @@ try {
 
     $script:Window.Add_Closing({
             param($s, $e)
+            if ($script:ScheduleView) { $script:ScheduleView.Flush() }
             if ($script:ForceExit -or $script:IsAutomatedRun -or [System.Environment]::HasShutdownStarted) { return }
             if (-not [bool]$script:State.settings.confirmClose) {
                 if (-not [bool]$script:State.settings.closeToTray) { return }

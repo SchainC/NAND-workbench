@@ -1,9 +1,9 @@
 ﻿# 个人工作台全页面/按钮点击延迟分阶段剖析脚本（只读，完全使用隔离临时数据，不触碰仓库 data\）
 # 测量内容：
 #   1. 真实主壳启动：MainWindow.xaml 解析、总览初始化与首帧渲染前回调。
-#   2. 全部 8 个懒加载导航按钮首次点击（NAND / Bake / Block 清单 / 待办 / DPPM / AI用量 / 常用网址 / 设置）的 6 阶段耗时拆分：
+#   2. 全部 9 个懒加载导航按钮首次点击（NAND / Bake / Block 清单 / 待办 / 项目排期 / DPPM / AI用量 / 常用网址 / 设置）的 6 阶段耗时拆分：
 #      模块加载 | XAML解析 | 挂载与FindName | Initialize-* | Show/Refresh | 渲染前首帧。
-#   3. 全部 9 个导航按钮二次复访点击（预热 3 次 + 采样 N 次，输出 P50 / P95 / Max）。
+#   3. 全部 10 个导航按钮二次复访点击（预热 3 次 + 采样 N 次，输出 P50 / P95 / Max）。
 #   4. 常用页内按钮（待办筛选、总览刷新、新建待办弹窗、新增网址弹窗、切换主题、收起导航栏）。
 #   5. 退订自检：CompositionTarget.Rendering 在 PushFrame 外层 finally 退订，避免回调累积泄漏。
 param(
@@ -337,6 +337,8 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
                 throw "空闲准备未完成。剩余 $($script:PageWarmupQueue.Count)，已准备 $($script:PreparedPages.Keys -join ',')"
             }
             if ($script:CurrentPage -ne 'Overview' -or $script:PagesLoaded.Count -ne 1 -or
+                $script:PageScopes.ContainsKey('Schedule') -or $script:Ui.PageSchedule.Children.Count -or $script:ScheduleView -or
+                [IO.Directory]::Exists((Join-Path $isolatedDir 'schedules')) -or
                 $script:PageScopes.ContainsKey('UsedBlocks') -or $script:Ui.PageUsedBlocks.Children.Count -or
                 $script:Ui.PageDppm.Children.Count -or $script:Ui.TodoGrid.Items.Count -ne 30 -or
                 $script:Usage.View -or $script:Usage.Active -or $script:Usage.PreparedView.ClockTimer.IsEnabled -or
@@ -346,8 +348,8 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             }
         }
 
-        # 3. 依次首次点击全部 8 个懒加载导航按钮（按左侧导航顺序）
-        $lazyPages = @('Nand', 'Bake', 'UsedBlocks', 'Todo', 'Dppm', 'Usage', 'Links', 'Settings')
+        # 3. 依次首次点击全部 9 个懒加载导航按钮（按左侧导航顺序）
+        $lazyPages = @('Nand', 'Bake', 'UsedBlocks', 'Todo', 'Schedule', 'Dppm', 'Usage', 'Links', 'Settings')
         $firstClicks = [ordered]@{}
         $linksRenderedCount = 0
         foreach ($page in $lazyPages) {
@@ -377,7 +379,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             }
 
             $stamp = $script:NavStamps
-            if (!$stamp.InitEnd -or ((!$AfterIdle -or $page -eq 'UsedBlocks') -and !$stamp.MountStart)) { throw "缺少 $page 首访计时数据" }
+            if (!$stamp.InitEnd -or ((!$AfterIdle -or $page -in @('UsedBlocks', 'Schedule')) -and !$stamp.MountStart)) { throw "缺少 $page 首访计时数据" }
             $moduleMs = 0.0; $xamlMs = 0.0; $mountMs = 0.0
             if ($stamp.ModuleStart) {
                 $moduleMs = $stamp.XamlStart - $stamp.ModuleStart
@@ -400,7 +402,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
             }
         }
 
-        # 4. 二次复访点击全部 9 个导航按钮（预热 3 轮 + 采样 HotN 轮）
+        # 4. 二次复访点击全部 10 个导航按钮（预热 3 轮 + 采样 HotN 轮）
         $allPages = @('Overview') + $lazyPages
         $revisitMap = @{}
         foreach ($p in $allPages) { $revisitMap[$p] = New-Object 'System.Collections.Generic.List[double]' }
@@ -521,7 +523,7 @@ function Invoke-WorkerBenchmark([string]$RepoRoot, [string]$Mode, [int]$HotN, [i
         }
         $actions['OpenNewLinkDialog'] = Get-Stats $linkDlgSamples.ToArray() -IncludeRaw
 
-        # 5e. 「深色/浅色主题」切换按钮（全 8 页已加载后触发 Switch-Theme）
+        # 5e. 「深色/浅色主题」切换按钮（全 10 页已加载后触发 Switch-Theme）
         $themeSamples = New-Object 'System.Collections.Generic.List[double]'
         for ($i = 0; $i -lt (2 + $DlgN); $i++) {
             $t0 = $sw.Elapsed.TotalMilliseconds
@@ -722,6 +724,7 @@ function Write-FirstClickTable($RunList, [string]$Title) {
         Bake     = 'Bake 取样'
         UsedBlocks = 'Block 清单'
         Todo     = '待办'
+        Schedule = '项目排期'
         Dppm     = 'DPPM 计算'
         Usage    = 'AI 用量'
         Links    = '常用网址'
@@ -753,6 +756,7 @@ foreach ($pair in @(
         @('Bake 取样', 'Bake'),
         @('Block 清单', 'UsedBlocks'),
         @('待办 (Todo)', 'Todo'),
+        @('项目排期', 'Schedule'),
         @('DPPM 计算', 'Dppm'),
         @('AI 用量 (Usage)', 'Usage'),
         @('常用网址 (Links)', 'Links'),
