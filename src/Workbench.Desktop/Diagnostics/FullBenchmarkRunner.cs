@@ -321,6 +321,12 @@ namespace Workbench.Desktop.Diagnostics
                 usedBlocks.ViewModel.AddDataPaths(new[] { ubSampleDir });
                 usedBlocks.ViewModel.AddScriptFiles(new[] { ubSampleScript });
                 usage.RefreshPage();
+                long usageWarmDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+                while (usage.ViewModel.DetailRows.Count == 0 && Stopwatch.GetTimestamp() < usageWarmDeadline)
+                {
+                    PumpToPriority(dispatcher, DispatcherPriority.Background);
+                    Thread.Sleep(5);
+                }
                 PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
 
                 // Scenario 1: 50 Bookmarks (5 groups x 10 items, 3 columns) Hot Refresh
@@ -991,6 +997,19 @@ namespace Workbench.Desktop.Diagnostics
                     }));
                     Dispatcher.PushFrame(frame);
                     todoUnderLoadSamples.Add(ElapsedMs(tStart, tDone));
+                }
+                if (Volatile.Read(ref scanIterations) == 0)
+                {
+                    long iterDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+                    while (Volatile.Read(ref scanIterations) == 0 && Stopwatch.GetTimestamp() < iterDeadline)
+                    {
+                        PumpToPriority(dispatcher, DispatcherPriority.Background);
+                        Thread.Sleep(5);
+                    }
+                    if (Volatile.Read(ref scanIterations) > 0)
+                    {
+                        Thread.Sleep(5);
+                    }
                 }
             }
             finally
