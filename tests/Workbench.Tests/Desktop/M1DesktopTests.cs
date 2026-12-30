@@ -17,7 +17,9 @@ using Workbench.Core.Contracts;
 using Workbench.Desktop;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Bake;
+using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Links;
+using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
@@ -211,6 +213,12 @@ namespace Workbench.Tests.Desktop
                                 break;
                             case WorkbenchPageId.Links:
                                 Assert.IsType<LinksView>(view);
+                                break;
+                            case WorkbenchPageId.Nand:
+                                Assert.IsType<NandView>(view);
+                                break;
+                            case WorkbenchPageId.Dppm:
+                                Assert.IsType<DppmView>(view);
                                 break;
                             default:
                                 var placeholder = Assert.IsType<PlaceholderPageView>(view);

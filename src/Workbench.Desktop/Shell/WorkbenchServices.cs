@@ -23,7 +23,17 @@ namespace Workbench.Desktop.Shell
             IBakeEngine? bakeEngine = null,
             IPathProbeService? pathProbe = null,
             IShellFolderLauncher? folderLauncher = null,
-            ITaskDialogService? taskDialogService = null)
+            ITaskDialogService? taskDialogService = null,
+            IDppmEngine? dppmEngine = null,
+            IDppmWorkbookStore? dppmWorkbookStore = null,
+            INandPlanParser? nandPlanParser = null,
+            INandSessionParser? nandSessionParser = null,
+            INandTimingEngine? nandTimingEngine = null,
+            INandFolderScanner? nandFolderScanner = null,
+            IRemoteSourceService? remoteSourceService = null,
+            ISessionSyncService? sessionSyncService = null,
+            IDppmFileDialogService? dppmFileDialogs = null,
+            INandDialogService? nandDialogs = null)
         {
             Preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
             LinkStore = linkStore ?? throw new ArgumentNullException(nameof(linkStore));
@@ -43,6 +53,16 @@ namespace Workbench.Desktop.Shell
                 ? new Lazy<IShellFolderLauncher>(() => folderLauncher)
                 : new Lazy<IShellFolderLauncher>(() => new Workbench.Core.Runtime.ShellFolderLauncher());
             TaskDialogService = taskDialogService ?? new DefaultTaskDialogService();
+            DppmEngine = dppmEngine ?? new DefaultDppmEngine();
+            DppmWorkbookStore = dppmWorkbookStore ?? new DefaultDppmWorkbookStore();
+            NandPlanParser = nandPlanParser ?? new DefaultNandPlanParser();
+            NandSessionParser = nandSessionParser ?? new DefaultNandSessionParser();
+            NandTimingEngine = nandTimingEngine ?? new DefaultNandTimingEngine(NandPlanParser, NandSessionParser);
+            NandFolderScanner = nandFolderScanner ?? new DefaultNandFolderScanner(NandSessionParser);
+            RemoteSourceService = remoteSourceService ?? new DefaultRemoteSourceService();
+            SessionSyncService = sessionSyncService ?? new DefaultSessionSyncService(NandPlanParser, NandSessionParser, NandTimingEngine, RemoteSourceService);
+            DppmFileDialogs = dppmFileDialogs ?? new DefaultDppmFileDialogService();
+            NandDialogs = nandDialogs ?? new NandDialogService(NandSessionParser);
         }
 
         public IPreferencesStore Preferences { get; }
@@ -57,6 +77,16 @@ namespace Workbench.Desktop.Shell
         public IPathProbeService PathProbe => _pathProbe.Value;
         public IShellFolderLauncher FolderLauncher => _folderLauncher.Value;
         public ITaskDialogService? TaskDialogService { get; set; }
+        public IDppmEngine DppmEngine { get; }
+        public IDppmWorkbookStore DppmWorkbookStore { get; }
+        public INandPlanParser NandPlanParser { get; }
+        public INandSessionParser NandSessionParser { get; }
+        public INandTimingEngine NandTimingEngine { get; }
+        public INandFolderScanner NandFolderScanner { get; }
+        public IRemoteSourceService RemoteSourceService { get; }
+        public ISessionSyncService SessionSyncService { get; }
+        public IDppmFileDialogService DppmFileDialogs { get; set; }
+        public INandDialogService NandDialogs { get; set; }
 
         public static WorkbenchServices CreateDefault(string? stateDir = null)
         {

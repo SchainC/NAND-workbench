@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -17,7 +18,9 @@ using Workbench.Core.Contracts;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features;
 using Workbench.Desktop.Features.Bake;
+using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Links;
+using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Notifications;
 using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Settings;
@@ -54,6 +57,15 @@ namespace Workbench.Desktop.Shell
         private bool _contentRenderedHandled;
         private double _firstFrameMs;
         private double _totalStartupMs;
+        private readonly DispatcherTimer _syncTimer;
+        private CancellationTokenSource? _syncCts;
+        private Task? _syncTask;
+        private bool _syncRunning;
+        private long _syncGeneration;
+        private SyncCacheData _syncCache = new SyncCacheData();
+        private string? _syncCacheScope;
+        private DateTimeOffset _lastSyncSaveUtc = DateTimeOffset.MinValue;
+        private bool _syncCacheLoaded;
 
         public MainWindow()
             : this((App?)null, WorkbenchServices.CreateDefault())
@@ -141,6 +153,11 @@ namespace Workbench.Desktop.Shell
             _uiTimer.Tick += OnUiTimerTick;
             _uiTimer.Start();
 
+            SyncStateDir = ResolveDefaultSyncStateDir();
+            _syncTimer = new DispatcherTimer { Interval = GetClampedSyncInterval() };
+            _syncTimer.Tick += OnSyncTimerTick;
+            _syncTimer.Start();
+
             NavigateTo(WorkbenchPageId.Overview);
             if (_app != null)
             {
@@ -158,6 +175,10 @@ namespace Workbench.Desktop.Shell
         public int RefreshCount { get; private set; }
         public bool IsTrayIconCreated => _trayIcon != null;
         public DispatcherTimer UiTimer => _uiTimer;
+        public DispatcherTimer SyncTimer => _syncTimer;
+        public string SyncStateDir { get; set; }
+        public bool IsSyncRunning => _syncRunning;
+        public long SyncGeneration => _syncGeneration;
         public bool UiTimerPaused => _uiTickPaused;
         public int UiTimerTickCount { get; private set; }
         public int LastTickReminderCount { get; private set; }
@@ -614,6 +635,11 @@ namespace Workbench.Desktop.Shell
         protected override void OnClosed(EventArgs e)
         {
             _windowClosed = true;
+            _syncTimer.Stop();
+            _syncTimer.Tick -= OnSyncTimerTick;
+            _syncGeneration++;
+            _syncRunning = false;
+            try { _syncCts?.Cancel(); } catch { }
             _uiTimer.Stop();
             _uiTimer.Tick -= OnUiTimerTick;
             foreach (ReminderPopupWindow popup in _openPopups.ToList())
@@ -956,14 +982,21 @@ namespace Workbench.Desktop.Shell
                         }
                     });
                 case WorkbenchPageId.Settings:
-                    return new SettingsView(
+                {
+                    var settings = new SettingsView(
                         _services.TaskCoordinator,
                         _services.PathProbe,
                         _services.FolderLauncher,
                         dataDir: _app?.Options.StateDir,
+                        settingsChanged: UpdateSyncTimerInterval,
                         syncNowCallback: RunImmediateCheck,
                         testNotifyCallback: ShowTestReminder,
-                        closeBehaviorChangedCallback: SyncCloseBehaviorFromSettings);
+                        closeBehaviorChangedCallback: SyncCloseBehaviorFromSettings,
+                        remoteSourceService: _services.RemoteSourceService);
+                    settings.RequestSyncCheck = manual => { _ = TriggerSyncAsync(manual); };
+                    settings.SettingsSaved += (_, _) => UpdateSyncTimerInterval();
+                    return settings;
+                }
                 case WorkbenchPageId.Links:
                     var vm = new LinksViewModel(
                         _services.LinkStore,
@@ -977,9 +1010,20 @@ namespace Workbench.Desktop.Shell
                     };
                     return new LinksView(vm);
                 case WorkbenchPageId.Nand:
-                    return new PlaceholderPageView(pageId, "NAND 计时", "NAND 测试计时与完成判定将在后续里程碑从现有工作台迁入。当前为 M1 壳层占位页。");
+                {
+                    var nand = new NandView(_services);
+                    nand.OpenBoundTaskCallback = task =>
+                    {
+                        if (task == null) return;
+                        NavigateToTodo(TaskFilterBucket.All);
+                        if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? tv) && tv is TodoView todoView)
+                            todoView.FocusTaskById(task.Id);
+                    };
+                    nand.TasksChanged += (_, _) => { if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal(); };
+                    return nand;
+                }
                 case WorkbenchPageId.Dppm:
-                    return new PlaceholderPageView(pageId, "DPPM 计算", "DPPM 不良率计算工具将在后续里程碑迁入。当前为 M1 壳层占位页。");
+                    return new DppmView(_services);
                 case WorkbenchPageId.Usage:
                     return new PlaceholderPageView(pageId, "AI 用量", "AI 用量统计与展示将在后续里程碑迁入。当前为 M1 壳层占位页。");
                 case WorkbenchPageId.UsedBlocks:
@@ -993,6 +1037,276 @@ namespace Workbench.Desktop.Shell
             if (task == null) return;
             NavigateTo(WorkbenchPageId.Bake);
             if (_pageCache[WorkbenchPageId.Bake] is BakeView bake) bake.LoadTask(task);
+        }
+
+        public void OpenTask(TaskModel task)
+        {
+            if (_windowClosed || task == null) return;
+            if (string.Equals(task.Kind, TaskKind.NandEta, StringComparison.Ordinal))
+            {
+                NavigateTo(WorkbenchPageId.Nand);
+                if (_pageCache.TryGetValue(WorkbenchPageId.Nand, out FrameworkElement? nv) && nv is NandView nandView)
+                    nandView.OpenBinding(task);
+                return;
+            }
+            if (string.Equals(task.Kind, TaskKind.Bake, StringComparison.Ordinal))
+            {
+                OpenBakeInBakePage(task);
+                return;
+            }
+
+            ITaskDialogService service = _services.TaskDialogService ?? new DefaultTaskDialogService();
+            TaskModel? result = service.ShowEdit(this, task.Clone(), _services.TaskCoordinator.GetAllTags(true));
+            if (result == null) return;
+            try
+            {
+                bool exists = _services.TaskCoordinator.State.Tasks.Any(t => string.Equals(t.Id, result.Id, StringComparison.Ordinal));
+                if (exists) _services.TaskCoordinator.UpdateTask(result);
+                else _services.TaskCoordinator.AddTask(result);
+                _services.TaskCoordinator.Save();
+            }
+            catch
+            {
+            }
+
+            if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ov) && ov is IShellRefreshable overviewRefresh)
+                overviewRefresh.RefreshPage();
+            if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
+                todoRefresh.RefreshPage();
+            if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+        }
+
+        private string ResolveDefaultSyncStateDir()
+        {
+            string? fromApp = _app?.Options.StateDir;
+            if (!string.IsNullOrWhiteSpace(fromApp)) return fromApp!;
+            try
+            {
+                string? fromPrefs = Path.GetDirectoryName(_services.Preferences.FilePath);
+                if (!string.IsNullOrWhiteSpace(fromPrefs)) return fromPrefs!;
+            }
+            catch
+            {
+            }
+            return Path.Combine(Path.GetTempPath(), "wb-m3-sync");
+        }
+
+        private TimeSpan GetClampedSyncInterval()
+        {
+            int minutes = _services.TaskCoordinator.State.Settings.SyncMinutes;
+            return TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 1440));
+        }
+
+        public void UpdateSyncTimerInterval()
+        {
+            if (_windowClosed) return;
+            _syncTimer.Interval = GetClampedSyncInterval();
+        }
+
+        private void OnSyncTimerTick(object? sender, EventArgs e)
+        {
+            if (_windowClosed) return;
+            _ = TriggerSyncAsync(false);
+        }
+
+        public Task TriggerSyncAsync(bool manual)
+        {
+            if (_windowClosed) return Task.CompletedTask;
+            if (!Dispatcher.CheckAccess())
+                return (Task)Dispatcher.Invoke(new Func<Task>(() => TriggerSyncAsync(manual)));
+
+            if (_syncRunning && _syncTask != null) return _syncTask;
+
+            WorkbenchStateModel stateSnapshot = _services.TaskCoordinator.State.Clone();
+            List<string> roots = GetCurrentLogRoots();
+            string stateDir = SyncStateDir;
+
+            if (!_syncCacheLoaded)
+            {
+                _syncCacheLoaded = true;
+                try
+                {
+                    SyncCacheData? loaded = _services.SessionSyncService.LoadSyncCache(stateDir);
+                    if (loaded != null)
+                    {
+                        _syncCache = loaded;
+                        _syncCacheScope = loaded.Scope;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            SyncCacheData cacheSnapshot = _syncCache.Clone();
+            string sourceFingerprint;
+            try
+            {
+                sourceFingerprint = _services.SessionSyncService.ComputeInputFingerprint(stateSnapshot, roots, stateDir);
+            }
+            catch
+            {
+                sourceFingerprint = string.Empty;
+            }
+
+            try { _syncCts?.Dispose(); } catch { }
+            var cts = new CancellationTokenSource();
+            _syncCts = cts;
+            long gen = ++_syncGeneration;
+            _syncRunning = true;
+
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _syncTask = completion.Task;
+            _ = RunSyncCoreAsync(completion, roots, stateDir, stateSnapshot, cacheSnapshot, sourceFingerprint, gen, cts);
+            return _syncTask;
+        }
+
+        private List<string> GetCurrentLogRoots()
+        {
+            WorkbenchSettingsModel settings = _services.TaskCoordinator.State.Settings;
+            var raw = new List<string>();
+            if (settings.LogRoots != null) raw.AddRange(settings.LogRoots.Where(r => !string.IsNullOrWhiteSpace(r)));
+            if (raw.Count == 0 && !string.IsNullOrWhiteSpace(settings.LogRoot)) raw.Add(settings.LogRoot!);
+            try
+            {
+                return _services.TaskCoordinator.NormalizeLogRoots(raw) ?? new List<string>();
+            }
+            catch
+            {
+                return raw;
+            }
+        }
+
+        private async Task RunSyncCoreAsync(
+            TaskCompletionSource<bool> completion,
+            List<string> roots,
+            string stateDir,
+            WorkbenchStateModel stateSnapshot,
+            SyncCacheData cacheSnapshot,
+            string sourceFingerprint,
+            long gen,
+            CancellationTokenSource cts)
+        {
+            SyncRoundResult? round = null;
+            try
+            {
+                try
+                {
+                    round = await _services.SessionSyncService.RunSyncRoundAsync(
+                        roots, stateDir, stateSnapshot, cacheSnapshot, DateTimeOffset.Now, sourceFingerprint, gen, cts.Token)
+                        .ConfigureAwait(true);
+                }
+                catch (OperationCanceledException)
+                {
+                    round = null;
+                }
+                catch (Exception ex)
+                {
+                    if (!_windowClosed)
+                    {
+                        InvokeOnUi(() => { if (!_windowClosed) StatusText.Text = "同步失败：" + ex.Message; });
+                    }
+                    round = null;
+                }
+
+                if (round != null && !_windowClosed && gen == _syncGeneration)
+                {
+                    await Dispatcher.InvokeAsync(new Action(() =>
+                    {
+                        if (!_windowClosed && gen == _syncGeneration && round != null)
+                            ApplyRoundOnUi(round);
+                    }));
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_syncCts, cts))
+                {
+                    _syncRunning = false;
+                    _syncCts = null;
+                    _syncTask = null;
+                }
+                completion.TrySetResult(true);
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
+        private void ApplyRoundOnUi(SyncRoundResult round)
+        {
+            if (_windowClosed) return;
+            SyncApplyResult apply;
+            try
+            {
+                string currentStateDir = SyncStateDir;
+                List<string> currentRoots = GetCurrentLogRoots();
+                string currentFingerprint;
+                try
+                {
+                    currentFingerprint = _services.SessionSyncService.ComputeInputFingerprint(
+                        _services.TaskCoordinator.State.Clone(), currentRoots, currentStateDir);
+                }
+                catch
+                {
+                    currentFingerprint = string.Empty;
+                }
+
+                apply = _services.SessionSyncService.ApplySyncRound(
+                    _services.TaskCoordinator,
+                    round,
+                    currentRoots,
+                    currentStateDir,
+                    currentFingerprint,
+                    _syncGeneration,
+                    ref _syncCache,
+                    ref _syncCacheScope,
+                    ref _lastSyncSaveUtc);
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "同步应用失败：" + ex.Message;
+                return;
+            }
+
+            if (apply == null || _windowClosed || apply.IgnoredStale) return;
+            if (apply.SaveFailed)
+            {
+                StatusText.Text = apply.ErrorMessage ?? "同步结果保存失败";
+                return;
+            }
+
+            SettingsView? cachedSettings = _pageCache.TryGetValue(WorkbenchPageId.Settings, out FrameworkElement? cachedSettingsElement)
+                ? cachedSettingsElement as SettingsView
+                : null;
+
+            if (apply.TaskStateChanged)
+            {
+                if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ov) && ov is IShellRefreshable overviewRefresh)
+                    overviewRefresh.RefreshPage();
+                if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
+                    todoRefresh.RefreshPage();
+                if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+                cachedSettings?.UpdateSyncStatusInPlace();
+            }
+            else if (apply.SourceStatusChanged)
+            {
+                cachedSettings?.UpdateSyncStatusInPlace();
+            }
+
+            if (apply.CompletionNotifications != null)
+            {
+                foreach (ReminderNotificationItem item in apply.CompletionNotifications)
+                {
+                    if (_windowClosed) break;
+                    if (!NotifyMuted && _services.TaskCoordinator.State.Settings.NotifyPopup)
+                        ShowReminderPopup(item);
+                }
+            }
+        }
+
+        private void InvokeOnUi(Action action)
+        {
+            if (Dispatcher.CheckAccess()) action();
+            else Dispatcher.Invoke(action);
         }
 
         private void RunImmediateCheck()

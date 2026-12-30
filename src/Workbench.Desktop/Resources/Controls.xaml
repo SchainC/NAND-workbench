@@ -1354,4 +1354,237 @@
                   ItemTemplate="{StaticResource Links.GroupCardTemplate}"/>
   </DataTemplate>
 
+  <!-- ============================ DPPM 页面组件 ============================ -->
+  <Style x:Key="Dppm.CardTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.H2}">
+    <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
+    <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale"/>
+  </Style>
+  <Style x:Key="Dppm.KpiStrip" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.DppmStrip}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Line}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="Padding" Value="14,8"/>
+    <Setter Property="MinHeight" Value="58"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+  </Style>
+  <Style x:Key="Dppm.SampleStrip" TargetType="{x:Type Border}" BasedOn="{StaticResource Dppm.KpiStrip}">
+    <Setter Property="Background" Value="{DynamicResource Brush.DppmSampleSurface}"/>
+    <Setter Property="MinHeight" Value="74"/>
+  </Style>
+  <Style x:Key="Dppm.KpiDivider" TargetType="{x:Type Rectangle}">
+    <Setter Property="Width" Value="1"/>
+    <Setter Property="Fill" Value="{DynamicResource Brush.Line}"/>
+    <Setter Property="Margin" Value="12,2"/>
+  </Style>
+  <Style x:Key="Dppm.StatusPill" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+    <Setter Property="CornerRadius" Value="11"/>
+    <Setter Property="Padding" Value="9,3"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Style.Triggers>
+      <Trigger Property="Tag" Value="Pass">
+        <Setter Property="Background" Value="{DynamicResource Brush.GreenSoft}"/>
+      </Trigger>
+      <Trigger Property="Tag" Value="Fail">
+        <Setter Property="Background" Value="{DynamicResource Brush.RedSoft}"/>
+      </Trigger>
+      <Trigger Property="Tag" Value="Warn">
+        <Setter Property="Background" Value="{DynamicResource Brush.OrangeSoft}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.VerdictText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="Dppm.PillText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Dppm.VerdictText}">
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Pass">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Fail">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Red}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Warn">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <ControlTemplate x:Key="Dppm.VerdictGlyph" TargetType="{x:Type Control}">
+    <Viewbox>
+      <Grid Width="16" Height="16">
+        <Grid x:Name="Pass" Visibility="Collapsed">
+          <Ellipse Fill="{DynamicResource Brush.DppmPassIcon}"/>
+          <Path Data="M 4,8 L 6.6,10.6 L 12,5.3" Stroke="{DynamicResource Brush.OnAccent}"
+                StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+        </Grid>
+        <Grid x:Name="Alert" Visibility="Collapsed">
+          <Path x:Name="Triangle" Fill="{DynamicResource Brush.DppmWarnIcon}"
+                Data="M 7,1.6 Q 8,0 9,1.6 L 15.6,13.5 Q 16.3,15 14.7,15 L 1.3,15 Q -0.3,15 0.4,13.5 Z"/>
+          <Path Data="M 8,5.2 L 8,9.3 M 8,11.9 L 8,12.1" Stroke="{DynamicResource Brush.OnAccent}"
+                StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        </Grid>
+      </Grid>
+    </Viewbox>
+    <ControlTemplate.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Pass">
+        <Setter TargetName="Pass" Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Warn">
+        <Setter TargetName="Alert" Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Fail">
+        <Setter TargetName="Alert" Property="Visibility" Value="Visible"/>
+        <Setter TargetName="Triangle" Property="Fill" Value="{DynamicResource Brush.DppmFailIcon}"/>
+      </DataTrigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+  <Style x:Key="Dppm.VerdictIcon" TargetType="{x:Type Control}">
+    <Setter Property="Template" Value="{StaticResource Dppm.VerdictGlyph}"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+    <Setter Property="Visibility" Value="Collapsed"/>
+    <Setter Property="Width" Value="12"/>
+    <Setter Property="Height" Value="12"/>
+    <Setter Property="Margin" Value="0,0,4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Pass">
+        <Setter Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Warn">
+        <Setter Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Border}}}" Value="Fail">
+        <Setter Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.PresetChip" TargetType="{x:Type Button}" BasedOn="{StaticResource Button.Compact}">
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="MinWidth" Value="46"/>
+    <Setter Property="Padding" Value="10,0"/>
+    <Setter Property="Margin" Value="0,0,6,0"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              RecognizesAccessKey="True"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceAlt}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Active">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.Accent}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.OnAccent}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="Tag" Value="Active"/>
+                <Condition Property="IsKeyboardFocused" Value="True"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Brush.OnAccent}"/>
+            </MultiTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Done}"/>
+              <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Dppm.InfoBar" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="Padding" Value="10,6"/>
+  </Style>
+  <Style x:Key="Dppm.InfoText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Dppm.Prompt" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+  </Style>
+  <Style x:Key="Dppm.FieldLabel" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Caption}">
+    <Setter Property="Margin" Value="0,0,0,5"/>
+  </Style>
+  <Style x:Key="Dppm.UnitField" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="7"/>
+    <Setter Property="Height" Value="30"/>
+    <Setter Property="Width" Value="124"/>
+    <Style.Triggers>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Dppm.UnitTextBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource TextBox.Base}">
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Padding" Value="8,4"/>
+  </Style>
+  <Style x:Key="Dppm.MetricValue" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Metric}">
+    <Setter Property="FontFamily" Value="{StaticResource Font.UI}"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="Margin" Value="0,3,0,0"/>
+    <Setter Property="Text" Value="—"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+
+  <!-- ============================ NAND ============================ -->
+  <Style x:Key="Nand.StageStatusText" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Margin" Value="8,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Done">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Green}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Estimated">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="UserEstimate">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="NeedsConfirm">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding StatusCode}" Value="Unknown">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Orange}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="Splitter" TargetType="{x:Type GridSplitter}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="ShowsPreview" Value="False"/>
+    <Setter Property="Focusable" Value="False"/>
+  </Style>
+
 </ResourceDictionary>
