@@ -51,11 +51,15 @@ namespace Workbench.Desktop.Features.Nand
         public NandView(WorkbenchServices? services)
             : this(
                 services?.TaskCoordinator ?? CreateTempCoordinator(),
-                services?.NandSessionParser ?? new DefaultNandSessionParser(),
-                services?.NandTimingEngine ?? new DefaultNandTimingEngine(new DefaultNandPlanParser(), services?.NandSessionParser ?? new DefaultNandSessionParser()),
-                services?.NandFolderScanner ?? new DefaultNandFolderScanner(services?.NandSessionParser ?? new DefaultNandSessionParser()),
-                services?.RemoteSourceService ?? new DefaultRemoteSourceService(),
-                services?.NandDialogs ?? new NandDialogService(services?.NandSessionParser ?? new DefaultNandSessionParser()))
+                services?.NandSessionParser ?? new Workbench.Core.Nand.NandSessionParser(),
+                services?.NandTimingEngine ?? new Workbench.Core.Nand.NandTimingEngine(
+                    services?.NandPlanParser ?? new Workbench.Core.Nand.NandPlanParser(),
+                    services?.NandSessionParser ?? new Workbench.Core.Nand.NandSessionParser()),
+                services?.NandFolderScanner ?? new Workbench.Core.Nand.NandFolderScanner(
+                    services?.NandSessionParser ?? new Workbench.Core.Nand.NandSessionParser()),
+                services?.RemoteSourceService ?? new Workbench.Core.Sync.RemoteSourceService(),
+                services?.NandDialogs ?? new NandDialogService(
+                    services?.NandSessionParser ?? new Workbench.Core.Nand.NandSessionParser()))
         {
         }
 
@@ -601,51 +605,16 @@ namespace Workbench.Desktop.Features.Nand
         public bool BindAllToTodo()
         {
             if (_disposed) return false;
-            List<NandTimingResult> timings = ViewModel.GetBindableTimings();
-            if (timings.Count == 0) return false;
-
-            List<TaskModel> originalList = _coordinator.State.Tasks;
-            var working = new List<TaskModel>(originalList);
-            var saved = new List<TaskModel>();
-            try
+            NandBindOutcome outcome = NandBindingController.BindAll(_coordinator, ViewModel);
+            if (!outcome.Success)
             {
-                foreach (NandTimingResult t in timings)
-                {
-                    TaskModel? existing = NandViewModel.FindBoundTask(working, NandViewModel.GetNandKey(t));
-                    TaskModel task;
-                    if (existing != null)
-                    {
-                        task = NandViewModel.UpdateTaskFromTiming(existing, t);
-                        for (int i = 0; i < working.Count; i++)
-                        {
-                            if (string.Equals(working[i].Id, existing.Id, StringComparison.Ordinal))
-                            {
-                                working[i] = task;
-                                break;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        task = NandViewModel.CreateTaskFromTiming(t, $"Die{t.Die} {t.FlowName}（{t.Plan.Name}）", true, string.Empty);
-                        working.Add(task);
-                    }
-                    saved.Add(task);
-                }
-
-                _coordinator.State.Tasks = working;
-                _coordinator.Save();
-            }
-            catch (Exception ex)
-            {
-                _coordinator.State.Tasks = originalList;
-                NotifyInfo("待办保存失败：" + ex.Message, "个人工作台");
+                if (!string.IsNullOrEmpty(outcome.ErrorMessage)) NotifyInfo(outcome.ErrorMessage, "个人工作台");
                 return false;
             }
 
             UpdateBindActions();
             TasksChanged?.Invoke(this, EventArgs.Empty);
-            if (saved.Count > 0) OpenBoundTaskCallback?.Invoke(saved[0]);
+            if (outcome.AffectedTask != null) OpenBoundTaskCallback?.Invoke(outcome.AffectedTask);
             return true;
         }
 
@@ -658,54 +627,28 @@ namespace Workbench.Desktop.Features.Nand
             TaskModel? existing = NandViewModel.FindBoundTask(_coordinator.State.Tasks, NandViewModel.GetNandKey(t));
             if ((!t.Complete || !t.Eta.HasValue) && !NandViewModel.IsProvisional(t)) return false;
 
-            List<TaskModel> originalList = _coordinator.State.Tasks;
+            NandBindOutcome outcome;
             if (existing != null)
             {
-                TaskModel updated;
-                try
-                {
-                    updated = NandViewModel.UpdateTaskFromTiming(existing, t);
-                    var next = originalList
-                        .Select(x => string.Equals(x.Id, existing.Id, StringComparison.Ordinal) ? updated : x)
-                        .ToList();
-                    _coordinator.State.Tasks = next;
-                    _coordinator.Save();
-                }
-                catch (Exception ex)
-                {
-                    _coordinator.State.Tasks = originalList;
-                    NotifyInfo("待办更新失败：" + ex.Message, "个人工作台");
-                    return false;
-                }
-
-                UpdateBindActions();
-                TasksChanged?.Invoke(this, EventArgs.Empty);
-                OpenBoundTaskCallback?.Invoke(updated);
-                return true;
+                outcome = NandBindingController.BindExisting(_coordinator, existing, t);
+            }
+            else
+            {
+                string defaultTitle = $"Die{t.Die} {t.FlowName}（{t.Plan.Name}）" + (NandViewModel.IsProvisional(t) ? "（临时）" : string.Empty);
+                NandEtaDialogResult? options = _dialogs.ShowEta(Window.GetWindow(this), t, defaultTitle);
+                if (options == null) return false;
+                outcome = NandBindingController.CreateNew(_coordinator, t, options);
             }
 
-            string defaultTitle = $"Die{t.Die} {t.FlowName}（{t.Plan.Name}）" + (NandViewModel.IsProvisional(t) ? "（临时）" : string.Empty);
-            NandEtaDialogResult? options = _dialogs.ShowEta(Window.GetWindow(this), t, defaultTitle);
-            if (options == null) return false;
-
-            TaskModel created;
-            try
+            if (!outcome.Success)
             {
-                created = NandViewModel.CreateTaskFromTiming(t, options.Title, options.AutoSync, options.Notes);
-                var next = new List<TaskModel>(originalList) { created };
-                _coordinator.State.Tasks = next;
-                _coordinator.Save();
-            }
-            catch (Exception ex)
-            {
-                _coordinator.State.Tasks = originalList;
-                NotifyInfo("待办保存失败：" + ex.Message, "个人工作台");
+                if (!string.IsNullOrEmpty(outcome.ErrorMessage)) NotifyInfo(outcome.ErrorMessage, "个人工作台");
                 return false;
             }
 
             UpdateBindActions();
             TasksChanged?.Invoke(this, EventArgs.Empty);
-            OpenBoundTaskCallback?.Invoke(created);
+            if (outcome.AffectedTask != null) OpenBoundTaskCallback?.Invoke(outcome.AffectedTask);
             return true;
         }
 
@@ -1048,43 +991,13 @@ namespace Workbench.Desktop.Features.Nand
                 for (int i = 0; i < ViewModel.Segments.Count; i++)
                 {
                     NandSegmentItem seg = ViewModel.Segments[i];
-                    string name = SafeFileName(seg.SessionPath);
-                    string testComputer = GetTestComputerSafe(seg.SessionPath);
-                    NandChainResult? r = ViewModel.GetResultForChain(seg.ChainId);
-                    string die = !string.IsNullOrEmpty(seg.Die) ? seg.Die! : "—";
-                    string plan = !string.IsNullOrEmpty(seg.ScriptName) ? seg.ScriptName! : "—";
-                    string status = "待计算";
-                    string eta = "—";
-                    if (!string.IsNullOrEmpty(seg.HeaderError)) status = "识别失败：文件缺失或不可读";
-                    if (r != null && !string.IsNullOrEmpty(r.Error))
-                    {
-                        status = "计算失败：" + r.Error;
-                    }
-                    else if (r?.Timing != null)
-                    {
-                        NandTimingResult t = r.Timing;
-                        die = t.Die;
-                        plan = t.Plan.Name;
-                        status = t.Complete && t.Eta.HasValue ? "预计结束" : NandViewModel.GetPlanStatusText(t);
-                        if (t.Eta.HasValue)
-                        {
-                            eta = NandViewModel.FormatTime(t.Eta, true);
-                            etaCount++;
-                        }
-                    }
-
-                    ViewModel.SessionRows.Add(new NandSessionRow
-                    {
-                        Index = i + 1,
-                        FileName = name,
-                        TestComputer = testComputer,
-                        Die = die,
-                        Script = plan,
-                        Status = status,
-                        Eta = eta,
-                        Segment = seg,
-                        ChainId = seg.ChainId
-                    });
+                    var (row, hasEta) = NandDetailFormatter.BuildSessionRow(
+                        i + 1,
+                        seg,
+                        ViewModel.GetResultForChain(seg.ChainId),
+                        GetTestComputerSafe(seg.SessionPath));
+                    if (hasEta) etaCount++;
+                    ViewModel.SessionRows.Add(row);
                 }
 
                 NandSessionEmpty.Visibility = ViewModel.Segments.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -1111,51 +1024,18 @@ namespace Workbench.Desktop.Features.Nand
         private void UpdateResultSummary()
         {
             if (_disposed) return;
-            NandTimingResult? t = ViewModel.Timing;
-            if (t == null)
-            {
-                NandEta.Text = "—";
-                NandDie.Text = "—";
-                NandObserved.Text = "—";
-                NandTotal.Text = "—";
-                NandLast.Text = "—";
-                NandEtaSub.Text = string.Empty;
-                NandFlow.Text = string.Empty;
-                NandObservedSub.Text = string.Empty;
-                NandTotalSub.Text = string.Empty;
-                NandLastSub.Text = string.Empty;
-                NandEtaSub.ToolTip = string.Empty;
-                return;
-            }
-
-            bool provisional = NandViewModel.IsProvisional(t);
-            NandEta.Text = t.Eta.HasValue
-                ? NandViewModel.FormatTime(t.Eta)
-                : (provisional ? "待数据补齐" : "暂无法估算");
-            NandEtaSub.Text = t.Eta.HasValue
-                ? "剩余 " + NandViewModel.FormatDuration(t.KnownSeconds + t.ExternalWaitSeconds)
-                : (provisional
-                    ? "已知剩余 " + NandViewModel.FormatDuration(t.ProvisionalSeconds)
-                    : (t.Unknown.Count > 0 ? "缺少估算依据" : "暂无 ETA"));
-            NandEtaSub.ToolTip = provisional
-                ? $"另有 {t.Unknown.Count} 项待估，详见诊断"
-                : NandViewModel.GetPlanStatusText(t);
-            NandDie.Text = "Die " + t.Die;
-            NandFlow.Text = t.FlowName;
-            NandObserved.Text = NandViewModel.FormatDuration(t.ObservedSeconds);
-            NandObservedSub.Text = "首末跨度 " + NandViewModel.FormatDuration(t.WallSeconds);
-            if (t.Eta.HasValue && t.FirstEventTime.HasValue)
-            {
-                NandTotal.Text = NandViewModel.FormatDuration((t.Eta.Value - t.FirstEventTime.Value).TotalSeconds);
-                NandTotalSub.Text = "起 " + t.FirstEventTime.Value.ToString("MM-dd HH:mm", Inv);
-            }
-            else
-            {
-                NandTotal.Text = "—";
-                NandTotalSub.Text = "待完整 ETA";
-            }
-            NandLast.Text = t.LastEventTime.HasValue ? t.LastEventTime.Value.ToString("MM-dd HH:mm:ss", Inv) : "—";
-            NandLastSub.Text = t.LatestSessionName;
+            NandResultSummaryView s = NandDetailFormatter.BuildResultSummary(ViewModel.Timing);
+            NandEta.Text = s.Eta;
+            NandEtaSub.Text = s.EtaSub;
+            NandEtaSub.ToolTip = s.EtaSubToolTip;
+            NandDie.Text = s.Die;
+            NandFlow.Text = s.Flow;
+            NandObserved.Text = s.Observed;
+            NandObservedSub.Text = s.ObservedSub;
+            NandTotal.Text = s.Total;
+            NandTotalSub.Text = s.TotalSub;
+            NandLast.Text = s.Last;
+            NandLastSub.Text = s.LastSub;
         }
 
         private NandChainEstimates EnsureEstimateEntry(string chainId, string planHash)
@@ -1184,65 +1064,15 @@ namespace Workbench.Desktop.Features.Nand
                 return;
             }
 
-            string chainId = _selectedChain ?? string.Empty;
-            NandChainEstimates entry = EnsureEstimateEntry(chainId, t.Plan.Sha256);
-
+            NandChainEstimates entry = EnsureEstimateEntry(_selectedChain ?? string.Empty, t.Plan.Sha256);
             bool was = _updatingList;
             _updatingList = true;
             try
             {
                 ViewModel.StageRows.Clear();
-                foreach (NandStageTiming st in t.Stages)
+                foreach (NandStageRow row in NandDetailFormatter.BuildStageRows(t, entry.Minutes))
                 {
-                    string kindText = st.Kind == "Cycle" ? "循环" : "单次";
-                    string doneText = string.Empty;
-                    if (st.Kind == "Cycle")
-                    {
-                        string progressText = st.Segments == 0
-                            ? "0"
-                            : (st.Progress.HasValue ? st.Progress.Value.ToString(Inv) : string.Empty);
-                        doneText = $"{progressText}/{((int)st.Duplication).ToString(Inv)}";
-                    }
-                    else if (st.Progress.HasValue && st.ProgressMax.HasValue)
-                    {
-                        string p = st.Progress.Value.ToString(Inv);
-                        string pm = st.ProgressMax.Value.ToString(Inv);
-                        doneText = st.ProgressUnit == "%" ? p + "%" : $"{p}/{pm} {st.ProgressUnit}";
-                    }
-
-                    string obsText = "—";
-                    if (st.ObservedFirst.HasValue)
-                    {
-                        string end = st.ObservedLast.HasValue
-                            ? (st.ObservedFirst.Value.Date == st.ObservedLast.Value.Date
-                                ? st.ObservedLast.Value.ToString("HH:mm:ss", Inv)
-                                : NandViewModel.FormatTime(st.ObservedLast, true))
-                            : "—";
-                        obsText = NandViewModel.FormatTime(st.ObservedFirst, true) + " ~ " + end;
-                    }
-
-                    string estText = entry.Minutes.TryGetValue(st.Key, out double m) && st.Status == "UserEstimate"
-                        ? m.ToString(Inv)
-                        : string.Empty;
-                    bool canEstimate = st.Kind == "Once" && (st.Status == "Unknown" || st.Status == "UserEstimate");
-
-                    ViewModel.StageRows.Add(new NandStageRow
-                    {
-                        Index = st.Index,
-                        Stage = st.Key + "  (" + st.Folder + ")",
-                        Kind = kindText,
-                        Progress = doneText,
-                        ObservedRange = obsText,
-                        Observed = NandViewModel.CompactDuration(st.ObservedSeconds),
-                        Remaining = NandViewModel.CompactDuration(st.RemainingSeconds),
-                        StatusCode = st.Status,
-                        StatusText = NandViewModel.GetStageStatusText(st.Status),
-                        EstimateText = estText,
-                        Minutes = entry.Minutes,
-                        EstimateReadOnly = !canEstimate,
-                        StageKey = st.Key,
-                        StageInfo = st
-                    });
+                    ViewModel.StageRows.Add(row);
                 }
                 NandStageEmpty.Visibility = ViewModel.StageRows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
             }
@@ -1287,80 +1117,9 @@ namespace Workbench.Desktop.Features.Nand
             NandTimingResult? t = ViewModel.Timing;
             if (t == null || _disposed) return;
 
-            var sb = new StringBuilder();
-            NandStageTiming? st = (NandStageGrid.SelectedItem as NandStageRow)?.StageInfo;
-            if (st != null)
-            {
-                sb.AppendLine($"阶段 {st.Index}：{st.Key}（{st.Folder}）  ——  {NandViewModel.GetStageStatusText(st.Status)}");
-                if (st.Matched == "folder") sb.AppendLine("匹配方式：日志中没有该步骤键，按唯一的 folder 名称匹配");
-                if (st.Kind == "Cycle")
-                {
-                    if (st.Segments == 0)
-                    {
-                        sb.AppendLine($"循环阶段：duplication = {((int)st.Duplication).ToString(Inv)} 次/Block，delay = {st.DelayMs.ToString(Inv)} ms，JSON 计划使用 {st.N} 个 Block");
-                        sb.AppendLine($"本阶段尚未开始：目标 {((int)st.Duplication).ToString(Inv)} 次/Block，剩余时间按 JSON 中的 Block 数估算");
-                    }
-                    else
-                    {
-                        sb.AppendLine($"循环阶段：duplication = {((int)st.Duplication).ToString(Inv)} 次/Block，delay = {st.DelayMs.ToString(Inv)} ms，日志中观测到 {st.N} 个 Block");
-                        sb.AppendLine($"本阶段已完成：{st.Progress} 次 / 目标 {((int)st.Duplication).ToString(Inv)} 次（各 Block 进度 {st.Progress} ~ {st.ProgressMax}）");
-                    }
-                    if (st.Evidence != null)
-                    {
-                        NandCycleEvidence ev = st.Evidence;
-                        sb.AppendLine($"测速检查点：cycle {ev.FromCycle} @ {NandViewModel.FormatTime(ev.FromTime, true)} → cycle {ev.ToCycle} @ {NandViewModel.FormatTime(ev.ToTime, true)}，共 {ev.DeltaCycles} 轮、{((int)ev.DeltaSeconds).ToString(Inv)} 秒");
-                    }
-                    if (st.RateSeconds.HasValue)
-                    {
-                        sb.AppendLine($"速率：每 Block 每轮 {st.RateSeconds.Value.ToString("N3", Inv)} 秒（{st.RateSource}）");
-                        sb.AppendLine($"剩余 = 剩余轮数 × (Block 数 × 速率 + delay) = {NandViewModel.FormatDuration(st.RemainingSeconds)}");
-                    }
-                }
-                if (st.Kind == "Once" && st.Progress.HasValue && st.ProgressMax.HasValue)
-                {
-                    if (st.ProgressUnit == "%") sb.AppendLine($"本轮进度 {st.Progress}%");
-                    else sb.AppendLine($"已观测 {st.Progress}/{st.ProgressMax} {st.ProgressUnit}");
-                }
-                if (st.WorkTotal > 0 && st.Prefix != "pagerd")
-                {
-                    string scope = $"计划 {st.BlockCount} 个 Block，共 {st.GroupCount} 组";
-                    if (st.PageCount > 0) scope += $"，每个 Block 选 {st.PageCount} 页";
-                    if (st.WorkUnit == "页组") scope += "，每 3 页计一个检查点";
-                    if (st.Kind == "Once") scope += $"，工作量 {st.WorkTotal} {st.WorkUnit}";
-                    sb.AppendLine(scope);
-                }
-                if (st.ObservedFirst.HasValue)
-                    sb.AppendLine($"已观测：{NandViewModel.FormatTime(st.ObservedFirst, true)} ~ {NandViewModel.FormatTime(st.ObservedLast, true)}，计 {NandViewModel.FormatDuration(st.ObservedSeconds)}");
-                if (st.Status == "Estimated" && st.Kind == "Once")
-                    sb.AppendLine($"依据：{st.RateSource}，剩余 {NandViewModel.FormatDuration(st.RemainingSeconds)}");
-                if (st.Status == "UserEstimate")
-                    sb.AppendLine($"用户填写的剩余时间  {NandViewModel.FormatDuration(st.RemainingSeconds)}");
-                if (!string.IsNullOrEmpty(st.Note)) sb.AppendLine("说明：" + st.Note);
-            }
-
-            string historyText = t.PreviousSegments.Count > 0 ? $"，另有 {t.PreviousSegments.Count} 个旧段作参考" : string.Empty;
-            sb.AppendLine($"时间基准：{t.LatestSessionName} 的最后记录 {NandViewModel.FormatTime(t.LastEventTime, true)}；{NandViewModel.GetPlanStatusText(t)}");
-            sb.AppendLine($"--- 当前结果：流程 {t.FlowName}，Die {t.Die}，项目 {t.Plan.Name}，当前脚本 session {t.Chain.Count} 个{historyText}，当前脚本有效观测 {NandViewModel.FormatDuration(t.ObservedSeconds)}（首末跨度 {NandViewModel.FormatDuration(t.WallSeconds)}）");
-            if (t.Eta.HasValue && t.FirstEventTime.HasValue)
-                sb.AppendLine($"总时长：首条记录 {NandViewModel.FormatTime(t.FirstEventTime, true)} → 预计结束 {NandViewModel.FormatTime(t.Eta, true)}，计 {NandViewModel.FormatDuration((t.Eta.Value - t.FirstEventTime.Value).TotalSeconds)}");
-            else if (NandViewModel.IsProvisional(t))
-            {
-                sb.AppendLine("已知阶段预计还需 " + NandViewModel.FormatDuration(t.ProvisionalSeconds));
-                sb.AppendLine("待估阶段 " + string.Join("、", t.Unknown));
-            }
-            foreach (NandGapInfo gp in t.Gaps)
-            {
-                if (gp.Seconds > 1800)
-                    sb.AppendLine($"空档：{gp.From} → {gp.To} 之间 {NandViewModel.FormatDuration(gp.Seconds)} 未计入机台耗时");
-            }
-            if (t.ExternalWaitSeconds > 0)
-                sb.AppendLine($"已计入用户填写的计划外等待 {NandViewModel.FormatDuration(t.ExternalWaitSeconds)}，不计入机台观测");
-            foreach (string d in t.Diagnostics) sb.AppendLine("提示：" + d);
-            if (!string.IsNullOrEmpty(t.Evidence)) sb.AppendLine("完成依据：" + t.Evidence);
-
-            NandDetail.Text = sb.ToString().TrimEnd();
-            bool needsConfirm = t.Status == "NeedsConfirm" || t.Stages.Any(s => s.Status == "NeedsConfirm");
-            SetDetailState(needsConfirm ? "Warning" : "Normal");
+            var (text, state) = NandDetailFormatter.FormatDetailText(t, (NandStageGrid.SelectedItem as NandStageRow)?.StageInfo);
+            NandDetail.Text = text;
+            SetDetailState(state);
         }
 
         private void SetDetailState(string state)

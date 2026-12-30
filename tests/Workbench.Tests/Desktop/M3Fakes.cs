@@ -14,7 +14,7 @@ namespace Workbench.Tests.Desktop
 {
     internal sealed class FakeDppmEngine : IDppmEngine
     {
-        private readonly DefaultDppmEngine _inner = new DefaultDppmEngine();
+        private readonly Workbench.Core.Dppm.DppmEngine _inner = new Workbench.Core.Dppm.DppmEngine();
 
         public int ParseDecimalCalls { get; private set; }
         public int ParseConfidenceRatioCalls { get; private set; }
@@ -374,7 +374,7 @@ namespace Workbench.Tests.Desktop
 
     internal sealed class FakeRemoteSourceService : IRemoteSourceService
     {
-        private readonly DefaultRemoteSourceService _inner = new DefaultRemoteSourceService();
+        private readonly Workbench.Core.Sync.RemoteSourceService _inner = new Workbench.Core.Sync.RemoteSourceService();
 
         public int TestSourceCalls { get; private set; }
         public List<int> TestSourceThreadIds { get; } = new List<int>();

@@ -40,8 +40,8 @@ namespace Workbench.Desktop.Features.Dppm
 
         public DppmView(IDppmEngine? engine, IDppmWorkbookStore? store, IDppmFileDialogService? fileDialogs = null)
         {
-            _engine = engine ?? new DefaultDppmEngine();
-            _store = store ?? new DefaultDppmWorkbookStore();
+            _engine = engine ?? new Workbench.Core.Dppm.DppmEngine();
+            _store = store ?? new Workbench.Core.Dppm.DppmWorkbookStore();
             FileDialogs = fileDialogs ?? new DefaultDppmFileDialogService();
 
             EnsureAppResources();

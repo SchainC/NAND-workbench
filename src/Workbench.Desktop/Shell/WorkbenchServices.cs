@@ -53,14 +53,14 @@ namespace Workbench.Desktop.Shell
                 ? new Lazy<IShellFolderLauncher>(() => folderLauncher)
                 : new Lazy<IShellFolderLauncher>(() => new Workbench.Core.Runtime.ShellFolderLauncher());
             TaskDialogService = taskDialogService ?? new DefaultTaskDialogService();
-            DppmEngine = dppmEngine ?? new DefaultDppmEngine();
-            DppmWorkbookStore = dppmWorkbookStore ?? new DefaultDppmWorkbookStore();
-            NandPlanParser = nandPlanParser ?? new DefaultNandPlanParser();
-            NandSessionParser = nandSessionParser ?? new DefaultNandSessionParser();
-            NandTimingEngine = nandTimingEngine ?? new DefaultNandTimingEngine(NandPlanParser, NandSessionParser);
-            NandFolderScanner = nandFolderScanner ?? new DefaultNandFolderScanner(NandSessionParser);
-            RemoteSourceService = remoteSourceService ?? new DefaultRemoteSourceService();
-            SessionSyncService = sessionSyncService ?? new DefaultSessionSyncService(NandPlanParser, NandSessionParser, NandTimingEngine, RemoteSourceService);
+            DppmEngine = dppmEngine ?? new Workbench.Core.Dppm.DppmEngine();
+            DppmWorkbookStore = dppmWorkbookStore ?? new Workbench.Core.Dppm.DppmWorkbookStore();
+            NandPlanParser = nandPlanParser ?? new Workbench.Core.Nand.NandPlanParser();
+            NandSessionParser = nandSessionParser ?? new Workbench.Core.Nand.NandSessionParser();
+            NandTimingEngine = nandTimingEngine ?? new Workbench.Core.Nand.NandTimingEngine(NandPlanParser, NandSessionParser);
+            NandFolderScanner = nandFolderScanner ?? new Workbench.Core.Nand.NandFolderScanner(NandSessionParser);
+            RemoteSourceService = remoteSourceService ?? new Workbench.Core.Sync.RemoteSourceService();
+            SessionSyncService = sessionSyncService ?? new Workbench.Core.Sync.SessionSyncService(RemoteSourceService, NandPlanParser, NandSessionParser, NandTimingEngine);
             DppmFileDialogs = dppmFileDialogs ?? new DefaultDppmFileDialogService();
             NandDialogs = nandDialogs ?? new NandDialogService(NandSessionParser);
         }

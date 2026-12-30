@@ -299,7 +299,7 @@ namespace Workbench.Tests.Desktop
             ResetToLight();
             try
             {
-                var v = new DppmView(new DefaultDppmEngine(), new FakeDppmWorkbookStore(), new FakeDppmFileDialogService());
+                var v = new DppmView(new Workbench.Core.Dppm.DppmEngine(), new FakeDppmWorkbookStore(), new FakeDppmFileDialogService());
                 var total = Find<TextBox>(v, "DppmTotal");
                 var defective = Find<TextBox>(v, "DppmDefective");
                 var target = Find<TextBox>(v, "DppmTarget");
@@ -357,7 +357,7 @@ namespace Workbench.Tests.Desktop
             ResetToLight();
             try
             {
-                var v = new DppmView(new DefaultDppmEngine(), new FakeDppmWorkbookStore(), new FakeDppmFileDialogService());
+                var v = new DppmView(new Workbench.Core.Dppm.DppmEngine(), new FakeDppmWorkbookStore(), new FakeDppmFileDialogService());
                 var total = Find<TextBox>(v, "DppmTotal");
                 var defective = Find<TextBox>(v, "DppmDefective");
                 var target = Find<TextBox>(v, "DppmTarget");
@@ -406,7 +406,7 @@ namespace Workbench.Tests.Desktop
             try
             {
                 var dialogs = new FakeDppmFileDialogService();
-                var v = new DppmView(new DefaultDppmEngine(), new FakeDppmWorkbookStore(), dialogs);
+                var v = new DppmView(new Workbench.Core.Dppm.DppmEngine(), new FakeDppmWorkbookStore(), dialogs);
                 host = new Window { Width = 1400, Height = 900, ShowInTaskbar = false, Content = v };
                 host.Show();
                 StaRunner.PumpLayout();
@@ -538,7 +538,7 @@ namespace Workbench.Tests.Desktop
                     }
                 };
                 var dialogs = new FakeDppmFileDialogService { NextOpenPath = ownedPath };
-                var v = new DppmView(new DefaultDppmEngine(), store, dialogs);
+                var v = new DppmView(new Workbench.Core.Dppm.DppmEngine(), store, dialogs);
 
                 v.OpenWorkbook();
                 Assert.Equal(ownedPath, v.Path);
@@ -606,7 +606,7 @@ namespace Workbench.Tests.Desktop
                     }
                 };
                 var dialogs = new FakeDppmFileDialogService { NextOpenPath = externalPath };
-                var v = new DppmView(new DefaultDppmEngine(), store, dialogs);
+                var v = new DppmView(new Workbench.Core.Dppm.DppmEngine(), store, dialogs);
 
                 v.OpenWorkbook();
                 Assert.Equal(string.Empty, v.Path);
@@ -692,7 +692,7 @@ namespace Workbench.Tests.Desktop
                 var dialogs = new FakeDppmFileDialogService { NextSavePath = @"C:\virtual\dppm.xlsx" };
                 WorkbenchServices services = BuildServices(
                     coordinator: recorder,
-                    dppmEngine: new DefaultDppmEngine(),
+                    dppmEngine: new Workbench.Core.Dppm.DppmEngine(),
                     dppmStore: store,
                     dppmDialogs: dialogs,
                     stateDir: dir);
@@ -758,6 +758,8 @@ namespace Workbench.Tests.Desktop
             try
             {
                 var coord = CreateRecordingCoordinator();
+                coord.State.Settings.LogRoots.Add(@"C:\");
+                coord.State.Settings.LogRoot = @"C:\";
                 var sp = new FakeNandSessionParser { PlanPathForSession = @"C:\plans\auto.json" };
                 var nv = new NandView(coord, sp, new FakeNandTimingEngine(), new FakeNandFolderScanner(), new FakeRemoteSourceService(), new FakeNandDialogService());
                 var grid = Find<DataGrid>(nv, "NandSessionGrid");
@@ -769,7 +771,7 @@ namespace Workbench.Tests.Desktop
                 Assert.Equal(2, nv.Segments.Count);
                 Assert.Equal(2, nv.SessionRows.Count);
                 Assert.Equal("TESTPC01", nv.SessionRows[0].TestComputer);
-                Assert.Equal(string.Empty, nv.SessionRows[1].TestComputer);
+                Assert.Equal("本机", nv.SessionRows[1].TestComputer);
                 Assert.Equal(@"C:\plans\auto.json", nv.SelectedJsonPath);
 
                 int dup = nv.AddSessionPaths(new[] { @"C:\_wb_rdp\TESTPC01\session1.dat" }, chainId: "chain1");
