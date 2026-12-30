@@ -6,10 +6,11 @@ $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $publishScript = Join-Path $repoRoot 'tools\publish-desktop.ps1'
 $switchScript = Join-Path $repoRoot 'tools\switch-workbench-entry.ps1'
-$sourceBat = Join-Path $repoRoot '启动个人工作台.bat'
+$fixtureBat = $utf8NoBom.GetBytes("@echo off`r`nrem 合成夹具：app\WorkbenchWpf.ps1`r`nexit /b 0`r`n")
 
 $tempRoot = Join-Path $env:TEMP ('wb-cutover-test-' + [Guid]::NewGuid().ToString('N'))
 $failures = New-Object System.Collections.Generic.List[string]
+$caseCount = 0
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) {
@@ -36,10 +37,10 @@ function Get-FileSha256Hex([string]$Path) {
     }
 }
 
-function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs) {
+function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs, [string]$StateDir, [string]$Before = '') {
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $escapedScript = $ScriptPath -replace "'", "''"
-    $cmdBody = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; & '$escapedScript'"
+    $cmdBody = "`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $Before; & '$escapedScript'"
     foreach ($a in $ScriptArgs) {
         if ($a -match '^-[A-Za-z]') {
             $cmdBody += " $a"
@@ -49,10 +50,13 @@ function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs) {
         }
     }
     $cmdBody += '; exit $LASTEXITCODE'
+    $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmdBody))
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $psExe
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmdBody`""
+    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand $encodedCommand"
+    if ($StateDir) { $psi.EnvironmentVariables['PERSONAL_WORKBENCH_STATE_DIR'] = $StateDir }
+    else { $psi.EnvironmentVariables.Remove('PERSONAL_WORKBENCH_STATE_DIR') }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true
@@ -62,13 +66,17 @@ function Invoke-PsScript([string]$ScriptPath, [string[]]$ScriptArgs) {
     $psi.StandardErrorEncoding = $utf8NoBom
 
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $proc.StandardInput.Close()
-    $outTask = $proc.StandardOutput.ReadToEndAsync()
-    $errTask = $proc.StandardError.ReadToEndAsync()
-    $proc.WaitForExit()
-    return [pscustomobject]@{
-        ExitCode = $proc.ExitCode
-        Output   = ($outTask.Result + $errTask.Result)
+    try {
+        $proc.StandardInput.Close()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $proc.ExitCode
+            Output   = ($outTask.Result + $errTask.Result)
+        }
+    } finally {
+        $proc.Dispose()
     }
 }
 
@@ -79,8 +87,7 @@ function New-FakeRepo([string]$Name) {
     $profileDir = Join-Path $usageDir 'trae-browser-profile'
     [void][IO.Directory]::CreateDirectory($profileDir)
 
-    $origBytes = [IO.File]::ReadAllBytes($sourceBat)
-    [IO.File]::WriteAllBytes((Join-Path $root '启动个人工作台.bat'), $origBytes)
+    [IO.File]::WriteAllBytes((Join-Path $root '启动个人工作台.bat'), $fixtureBat)
     [IO.File]::WriteAllText((Join-Path $dataDir 'state.json'), '{"version":1,"items":[{"id":"t1","title":"示例"}]}', $utf8NoBom)
     [IO.File]::WriteAllText((Join-Path $dataDir 'links.json'), '{"version":1,"groups":[]}', $utf8NoBom)
     # 放入合成敏感文件，确认不会被复制到备份或读取内容
@@ -98,6 +105,7 @@ function Test-ByteArrayEqual([byte[]]$A, [byte[]]$B) {
 }
 
 function Run-Case([string]$Name, [scriptblock]$Body) {
+    $script:caseCount++
     try {
         & $Body
         Write-Host "[PASS] $Name"
@@ -111,8 +119,8 @@ function Run-Case([string]$Name, [scriptblock]$Body) {
 try {
     [void][IO.Directory]::CreateDirectory($tempRoot)
     $pubDir = Join-Path $tempRoot 'publish-out'
-    $manifestPath = Join-Path $tempRoot 'publish-manifest.json'
-    $origRepoBatBytes = [IO.File]::ReadAllBytes($sourceBat)
+    # Use the default sidecar for the original happy-path callers; exercise explicit paths separately.
+    $manifestPath = $pubDir + '.manifest.json'
 
     # 1. publish-desktop.ps1 -ManifestPath
     Run-Case 'publish-desktop-manifest' {
@@ -169,6 +177,28 @@ try {
             Assert-True (-not ($item.Name -ilike '*.lock')) "禁止带入 *.lock：$rel"
             Assert-True ($item.Name -ine 'usage.db') "禁止带入 usage.db：$rel"
         }
+    }
+
+    Run-Case 'publish-promotion-restores-prior-package-on-manifest-failure' {
+        $previous = [IO.File]::ReadAllBytes($manifestPath)
+        $publishArgs = @('-Configuration', 'Release', '-OutputDir', $pubDir, '-ManifestPath', $manifestPath)
+        # Permit validation reads but deny the deletion needed by File.Replace at commit.
+        $held = [IO.File]::Open($manifestPath, 'Open', 'Read', 'Read')
+        try {
+            $res = Invoke-PsScript $publishScript $publishArgs
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'Replace' -and $res.Output -notmatch 'PUBLISH_OK') "清单提交未按预期失败：$($res.Output)"
+        } finally {
+            $held.Dispose()
+        }
+        Assert-True (Test-ByteArrayEqual $previous ([IO.File]::ReadAllBytes($manifestPath))) '失败发布必须保留旧清单'
+        $prior = $strictUtf8.GetString($previous) | ConvertFrom-Json
+        foreach ($file in $prior.files) {
+            Assert-True ((Get-FileSha256Hex (Join-Path $pubDir $file.path)) -ceq $file.sha256) "失败发布必须恢复旧产物：$($file.path)"
+        }
+        Assert-True (@([IO.Directory]::GetFileSystemEntries($tempRoot, '.wb-publish-*')).Count -eq 0) '不能留下半成品'
+        $res = Invoke-PsScript $publishScript $publishArgs
+        Assert-True ($res.ExitCode -eq 0 -and $res.Output -match 'PUBLISH_OK') "有效所有权标记应允许重新发布：$($res.Output)"
+        Assert-True (-not (Test-ByteArrayEqual $previous ([IO.File]::ReadAllBytes($manifestPath)))) '重新发布应生成新清单'
     }
 
     $fakeRepo = New-FakeRepo 'repo-main'
@@ -300,6 +330,7 @@ try {
 
     # 8. Post-write data/ change refusal + -ForceDataChanged override
     Run-Case 'rollback-post-write-guard' {
+        $backupDir = Join-Path $tempRoot 'backup-post-write'
         $swRes = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $fakeRepo, '-PublishDir', $pubDir, '-BackupDir', $backupDir)
         Assert-True ($swRes.ExitCode -eq 0) "二次切换失败：$($swRes.Output)"
 
@@ -323,8 +354,280 @@ try {
         Assert-True ([IO.File]::ReadAllText($stateFile, [Text.Encoding]::UTF8) -ceq $modifiedState) '强制回退不得覆盖修改后的数据文件'
     }
 
-    # 确认真实仓库入口未被改动
-    Assert-True (Test-ByteArrayEqual $origRepoBatBytes ([IO.File]::ReadAllBytes($sourceBat))) '真实仓库 启动个人工作台.bat 被意外改动'
+    Run-Case 'publish-refuses-unconfined-and-unowned-paths' {
+        # Test the real script against a fake source root so even a guard regression cannot target the worktree.
+        $fixture = New-FakeRepo 'repo-publisher'
+        $tools = Join-Path $fixture 'tools'
+        [void][IO.Directory]::CreateDirectory($tools)
+        $publisher = Join-Path $tools 'publish-desktop.ps1'
+        [IO.File]::Copy($publishScript, $publisher)
+        $state = Join-Path $tempRoot 'external-state'
+        $occupied = Join-Path $tempRoot 'occupied-output'
+        $junction = Join-Path $tempRoot 'linked-output'
+        $output = Join-Path $tempRoot 'confinement-output'
+        $unrelated = Join-Path $tempRoot 'unrelated.json'
+        $sentinel = Join-Path $occupied 'keep.txt'
+        [void][IO.Directory]::CreateDirectory($state)
+        [void][IO.Directory]::CreateDirectory($occupied)
+        [IO.File]::WriteAllText($sentinel, 'keep', $utf8NoBom)
+        [IO.File]::WriteAllText($unrelated, '{"keep":true}', $utf8NoBom)
+        $null = New-Item -ItemType Junction -Path $junction -Target $occupied
+        try {
+            $probes = @(
+                @{ Out = $tempRoot; Match = '受保护目录重叠' },
+                @{ Out = (Join-Path $fixture 'data'); Match = '受保护目录重叠' },
+                @{ Out = $state; Match = '受保护目录重叠' },
+                @{ Out = $junction; Match = 'reparse point' },
+                @{ Out = (Join-Path $junction 'child'); Match = 'reparse point' },
+                @{ Out = $occupied; Match = '缺少发布所有权标记' },
+                @{ Out = $output; Manifest = (Join-Path $output 'inside.json'); Match = '清单必须位于发布目录之外' },
+                @{ Out = $output; Manifest = (Join-Path $junction 'child.json'); Match = 'reparse point' },
+                @{ Out = $output; Manifest = (Join-Path $state 'child.json'); Match = '受保护目录重叠' },
+                @{ Out = $output; Manifest = $unrelated; Match = '拒绝覆盖已有文件' },
+                @{ Out = $output; Manifest = (Join-Path $pubDir 'Workbench.Desktop.exe'); Match = '已有发布目录内' }
+            )
+            foreach ($probe in $probes) {
+                $manifest = if ($probe.Manifest) { $probe.Manifest } else { (Join-Path $tempRoot 'confinement-output.json') }
+                if ($probe.Out -eq $tempRoot) { $manifest = $tempRoot + '.json' }
+                $argsForPublish = @('-OutputDir', $probe.Out, '-ManifestPath', $manifest, '-DotnetRoot', (Join-Path $tempRoot 'no-sdk'))
+                $res = Invoke-PsScript $publisher $argsForPublish -StateDir $state
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match $probe.Match) "发布路径未按预期拒绝：$($probe.Out) / $manifest`n$($res.Output)"
+            }
+            Assert-True (-not [IO.Directory]::Exists($output)) '拒绝发布不得建立输出目录'
+            Assert-True ([IO.File]::ReadAllText($sentinel, $strictUtf8) -ceq 'keep') '拒绝发布不得删除原目录文件'
+            Assert-True ([IO.File]::ReadAllText($unrelated, $strictUtf8) -ceq '{"keep":true}') '不得覆盖无关清单文件'
+        } finally {
+            [IO.Directory]::Delete($junction, $false)
+        }
+    }
+
+    Run-Case 'prune-sensitive-state-tree' {
+        $root = New-FakeRepo 'repo-prune'
+        $backup = Join-Path $tempRoot 'backup-prune'
+        $hidden = Join-Path $root 'data\usage\local-credentials-cache\sub'
+        [void][IO.Directory]::CreateDirectory($hidden)
+        $secret = Join-Path $hidden 'ordinary-name.json'
+        [IO.File]::WriteAllText($secret, 'synthetic excluded state', $utf8NoBom)
+        $db = Join-Path $root 'data\usage\usage.db'
+        [IO.File]::WriteAllText($db, 'synthetic db', $utf8NoBom)
+        $handle = [IO.File]::Open($secret, 'Open', 'ReadWrite', 'None')
+        try {
+            $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+            Assert-True ($res.ExitCode -eq 0) "扫描不得打开凭证目录下的普通文件：$($res.Output)"
+        } finally {
+            $handle.Dispose()
+        }
+        $baseline = [IO.File]::ReadAllText((Join-Path $backup 'data-manifest.json'), $strictUtf8) | ConvertFrom-Json
+        Assert-True ($baseline.skipped.path -contains 'usage\local-credentials-cache') '应在目录层剪枝'
+        Assert-True (@($baseline.files.path -like '*ordinary-name.json').Count -eq 0) '清单不得记录敏感目录内的文件'
+        $dbEntry = @($baseline.files | Where-Object { $_.path -eq 'usage\usage.db' })
+        Assert-True ($dbEntry.Count -eq 1 -and $dbEntry[0].sha256 -ceq (Get-FileSha256Hex $db)) '普通用量库应参与哈希变更检测'
+        Assert-True (-not [IO.File]::Exists((Join-Path $backup 'usage.db'))) '备份不得复制原始用量库'
+    }
+
+    Run-Case 'switch-refuses-reparse-ancestors-and-entries' {
+        $root = New-FakeRepo 'repo-links'
+        $backup = Join-Path $tempRoot 'backup-links'
+        $dest = Join-Path $tempRoot 'link-destination'
+        [void][IO.Directory]::CreateDirectory($dest)
+        $ancestor = Join-Path $tempRoot 'linked-ancestor'
+        $null = New-Item -ItemType Junction -Path $ancestor -Target $dest
+        try {
+            $aliases = @(
+                @{ Repo = (Join-Path $ancestor 'repo-links'); Publish = $pubDir; Backup = $backup },
+                @{ Repo = $root; State = (Join-Path $ancestor 'repo-links\data'); Publish = $pubDir; Backup = $backup },
+                @{ Repo = $root; Publish = $pubDir; Backup = (Join-Path $ancestor 'backup-links') },
+                @{ Repo = $root; Publish = (Join-Path $ancestor 'publish-out'); Backup = $backup }
+            )
+            foreach ($alias in $aliases) {
+                $res = Invoke-PsScript $switchScript @('-Mode', 'Preview', '-RepoRoot', $alias.Repo, '-PublishDir', $alias.Publish, '-BackupDir', $alias.Backup) -StateDir $alias.State
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False' -and $res.Output -match 'reparse point') "未拒绝重解析祖先：$($res.Output)"
+            }
+        } finally {
+            [IO.Directory]::Delete($ancestor, $false)
+        }
+
+        $argsForSwitch = @('-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        foreach ($entry in @((Join-Path $root 'data\nested-link'), (Join-Path $pubDir 'nested-link'))) {
+            $null = New-Item -ItemType Junction -Path $entry -Target $dest
+            try {
+                $res = Invoke-PsScript $switchScript (@('-Mode', 'SwitchToCSharp') + $argsForSwitch)
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'reparse point') "未拒绝重解析目录项：$entry`n$($res.Output)"
+                Assert-True (-not [IO.Directory]::Exists($backup)) '重解析检查失败不得写入备份'
+            } finally {
+                [IO.Directory]::Delete($entry, $false)
+            }
+        }
+        $res = Invoke-PsScript $switchScript (@('-Mode', 'SwitchToCSharp') + $argsForSwitch)
+        Assert-True ($res.ExitCode -eq 0) "切换夹具失败：$($res.Output)"
+        $entry = Join-Path $backup 'nested-link'
+        $null = New-Item -ItemType Junction -Path $entry -Target $dest
+        try {
+            $res = Invoke-PsScript $switchScript (@('-Mode', 'RollbackToPs') + $argsForSwitch)
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'reparse point') "未拒绝备份重解析目录项：$($res.Output)"
+        } finally {
+            [IO.Directory]::Delete($entry, $false)
+        }
+    }
+
+    Run-Case 'cutover-and-rollback-hold-both-locks' {
+        $root = New-FakeRepo 'repo-lock-lifetime'
+        $backup = Join-Path $tempRoot 'backup-lock-lifetime'
+        $argsCommon = @('-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        # Use debugger actions in the child, not a timing race or a production test hook.
+        $lines = [IO.File]::ReadAllLines($switchScript, $strictUtf8)
+        $scriptLiteral = $switchScript.Replace("'", "''")
+        $stateLiteral = (Join-Path $root 'data').Replace("'", "''")
+        $markers = @{
+            SwitchToCSharp = @('$baseline = New-DataManifest ', 'Save-CutoverBackup $original ', 'Write-Host "SWITCH_OK ')
+            RollbackToPs = @('$backup = Read-VerifiedBackup', '$diff = Compare-DataManifest ', 'Write-Host "ROLLBACK_OK ')
+        }
+        foreach ($mode in @('SwitchToCSharp', 'RollbackToPs')) {
+            $lineNumbers = @(for ($i = 0; $i -lt $lines.Length; $i++) {
+                foreach ($marker in $markers[$mode]) {
+                    if ($lines[$i].TrimStart().StartsWith($marker, [StringComparison]::Ordinal)) { $i + 1 }
+                }
+            })
+            Assert-True ($lineNumbers.Count -eq 3) "缺少 $mode 的锁生命周期断点"
+            $before = @'
+$lockPaths = @([IO.Path]::Combine('{0}', '.workbench.lock'), [IO.Path]::Combine('{0}', 'usage\trae-sync.lock'))
+$null = Set-PSBreakpoint -Script '{1}' -Line {2} -Action {{
+    foreach ($path in $lockPaths) {{
+        try {{
+            $competing = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None')
+            $competing.Dispose()
+            Write-Host "LOCK_PROBE_OPEN $path"
+        }} catch [IO.IOException] {{
+            if ([IO.File]::Exists($path)) {{ Write-Host "LOCK_PROBE_HELD $path" }}
+            else {{ Write-Host "LOCK_PROBE_MISSING $path" }}
+        }}
+    }}
+}}
+'@ -f $stateLiteral, $scriptLiteral, ($lineNumbers -join ',')
+            $res = Invoke-PsScript $switchScript (@('-Mode', $mode) + $argsCommon) -Before $before
+            Assert-True ($res.ExitCode -eq 0) "$mode 失败：$($res.Output)"
+            $heldProbes = @($res.Output -split '\r?\n' | Where-Object { $_ -like 'LOCK_PROBE_HELD *' })
+            Assert-True ($heldProbes.Count -eq 6 -and $res.Output -notmatch 'LOCK_PROBE_(OPEN|MISSING)') "$mode 未全程持有两把锁：$($res.Output)"
+        }
+        $state = Join-Path $root 'data'
+        foreach ($lock in @('.workbench.lock', 'usage\trae-sync.lock')) {
+            Assert-True (-not [IO.File]::Exists((Join-Path $state $lock))) '操作完成后必须释放并清理自建锁'
+        }
+    }
+
+    Run-Case 'rollback-refuses-foreign-and-corrupted-backups' {
+        $root = New-FakeRepo 'repo-bound'
+        $foreign = New-FakeRepo 'repo-foreign'
+        $backup = Join-Path $tempRoot 'backup-bound'
+        $foreignBackup = Join-Path $tempRoot 'backup-foreign'
+        $argsCommon = @('-RepoRoot', $root, '-PublishDir', $pubDir)
+        foreach ($pair in @(@{ Root = $root; Backup = $backup }, @{ Root = $foreign; Backup = $foreignBackup })) {
+            $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $pair.Root, '-PublishDir', $pubDir, '-BackupDir', $pair.Backup)
+            Assert-True ($res.ExitCode -eq 0) "切换夹具失败：$($res.Output)"
+        }
+        $launcher = Join-Path $root '启动个人工作台.bat'
+        $switchedSha = Get-FileSha256Hex $launcher
+        $res = Invoke-PsScript $switchScript (@('-Mode', 'RollbackToPs', '-BackupDir', $foreignBackup) + $argsCommon)
+        Assert-True ($res.ExitCode -ne 0 -and $res.Output -match '备份身份无效') "接受了外部仓库备份：$($res.Output)"
+
+        $metaPath = Join-Path $backup 'backup-meta.json'
+        $metaBytes = [IO.File]::ReadAllBytes($metaPath)
+        try {
+            $meta = $strictUtf8.GetString($metaBytes) | ConvertFrom-Json
+            Assert-True ($meta.publishManifestSha256 -ceq (Get-FileSha256Hex $manifestPath)) '备份未绑定发布清单'
+            foreach ($field in @('originalBatSha256', 'switchedBatSha256', 'dataManifestSha256', 'publishManifestSha256')) {
+                $meta = $strictUtf8.GetString($metaBytes) | ConvertFrom-Json
+                $meta.PSObject.Properties.Remove($field)
+                [IO.File]::WriteAllText($metaPath, (ConvertTo-Json -InputObject $meta), $utf8NoBom)
+                $res = Invoke-PsScript $switchScript (@('-Mode', 'RollbackToPs', '-BackupDir', $backup, '-ForceDataChanged') + $argsCommon)
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match "SHA-256 字段：$field") "接受了缺少 $field 的备份：$($res.Output)"
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($metaPath, $metaBytes)
+        }
+        $baseline = Join-Path $backup 'data-manifest.json'
+        $baselineBytes = [IO.File]::ReadAllBytes($baseline)
+        try {
+            [IO.File]::AppendAllText($baseline, ' ', $utf8NoBom)
+            $res = Invoke-PsScript $switchScript (@('-Mode', 'RollbackToPs', '-BackupDir', $backup) + $argsCommon)
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match '基线清单 SHA-256 不匹配') "接受了已修改的基线清单：$($res.Output)"
+        } finally {
+            [IO.File]::WriteAllBytes($baseline, $baselineBytes)
+        }
+        Assert-True ((Get-FileSha256Hex $launcher) -ceq $switchedSha) '回退拒绝不得修改入口'
+
+        [IO.File]::AppendAllText($launcher, "rem changed`r`n", $utf8NoBom)
+        $res = Invoke-PsScript $switchScript (@('-Mode', 'RollbackToPs', '-BackupDir', $backup) + $argsCommon)
+        Assert-True ($res.ExitCode -ne 0 -and $res.Output -match '当前入口脚本身份或 SHA-256') "接受了已修改的入口：$($res.Output)"
+    }
+
+    Run-Case 'switch-refuses-reuse-after-successful-rollback' {
+        $paths = @([IO.Directory]::GetFiles($backupDir))
+        Assert-True ($paths.Count -eq 3) '应保留完整的首次备份'
+        $digests = @($paths | ForEach-Object { Get-FileSha256Hex $_ })
+        $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $fakeRepo, '-PublishDir', $pubDir, '-BackupDir', $backupDir)
+        Assert-True ($res.ExitCode -ne 0 -and $res.Output -match '备份目录非空') "接受了已用过的备份目录：$($res.Output)"
+        Assert-True ([IO.Directory]::GetFileSystemEntries($backupDir).Length -eq 3) '不能在已有备份中添加文件'
+        for ($i = 0; $i -lt $paths.Count; $i++) {
+            Assert-True ((Get-FileSha256Hex $paths[$i]) -ceq $digests[$i]) '拒绝复用时必须保留每个备份文件'
+        }
+        Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes($fakeBat))) '备份拒绝时不得修改已回退的入口'
+    }
+
+    Run-Case 'placeholder-and-tampered-publish-refused' {
+        $root = New-FakeRepo 'repo-preflight'
+        $placeholder = Join-Path $tempRoot 'publish-placeholder'
+        $backup = Join-Path $tempRoot 'backup-preflight'
+        [void][IO.Directory]::CreateDirectory((Join-Path $placeholder 'Assets\Fonts'))
+        foreach ($file in @('Workbench.Desktop.exe', 'Workbench.Desktop.dll', 'Assets\Fonts\LICENSE.txt')) {
+            [IO.File]::WriteAllText((Join-Path $placeholder $file), 'placeholder', $utf8NoBom)
+        }
+        $argsCommon = @('-RepoRoot', $root, '-BackupDir', $backup)
+        foreach ($mode in @('Preview', 'SwitchToCSharp')) {
+            $res = Invoke-PsScript $switchScript (@('-Mode', $mode, '-PublishDir', $placeholder) + $argsCommon)
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False') "$mode 接受了三文件占位包：$($res.Output)"
+        }
+
+        $dll = Join-Path $pubDir 'Workbench.Desktop.dll'
+        $original = [IO.File]::ReadAllBytes($dll)
+        $modified = [byte[]]$original.Clone()
+        $modified[0] = $modified[0] -bxor 1
+        try {
+            [IO.File]::WriteAllBytes($dll, $modified)
+            foreach ($mode in @('Preview', 'SwitchToCSharp')) {
+                $res = Invoke-PsScript $switchScript (@('-Mode', $mode, '-PublishDir', $pubDir) + $argsCommon)
+                Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False' -and $res.Output -match 'SHA-256') "$mode 接受了已修改的产物：$($res.Output)"
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($dll, $original)
+        }
+        $extra = Join-Path $pubDir 'unlisted.exe'
+        try {
+            [IO.File]::WriteAllText($extra, 'extra', $utf8NoBom)
+            $res = Invoke-PsScript $switchScript (@('-Mode', 'Preview', '-PublishDir', $pubDir) + $argsCommon)
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False' -and $res.Output -match '清单外文件') "接受了清单外程序：$($res.Output)"
+        } finally {
+            [IO.File]::Delete($extra)
+        }
+
+        $explicit = Join-Path $tempRoot 'explicit-manifest.json'
+        $originalManifest = [IO.File]::ReadAllText($manifestPath, $strictUtf8)
+        $explicitArgs = @('-Mode', 'Preview', '-PublishDir', $pubDir, '-PublishManifestPath', $explicit) + $argsCommon
+        [IO.File]::WriteAllText($explicit, $originalManifest, $utf8NoBom)
+        $res = Invoke-PsScript $switchScript $explicitArgs
+        Assert-True ($res.ExitCode -eq 0 -and $res.Output -match 'PREVIEW_READY=True') "自定义清单路径不可用：$($res.Output)"
+        foreach ($badPath in @('..\outside.exe', 'Workbench.Desktop.EXE')) {
+            $doc = $originalManifest | ConvertFrom-Json
+            $doc.files += [pscustomobject]@{ path = $badPath; size = 0; sha256 = ('0' * 64) }
+            $doc.fileCount++
+            [IO.File]::WriteAllText($explicit, (ConvertTo-Json -InputObject $doc -Depth 5), $utf8NoBom)
+            $res = Invoke-PsScript $switchScript $explicitArgs
+            Assert-True ($res.ExitCode -ne 0 -and $res.Output -match 'PREVIEW_READY=False' -and $res.Output -match '文件项无效、重复或越界') "接受了不安全清单路径：$($res.Output)"
+        }
+        Assert-True (-not [IO.Directory]::Exists($backup)) '发布预检失败不得建立备份目录'
+        Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes((Join-Path $root '启动个人工作台.bat')))) '发布预检失败不得修改入口'
+        Assert-True (@(Get-ChildItem -LiteralPath (Join-Path $root 'data') -Recurse -Filter '*.lock' -Force).Count -eq 0) '不得留下新建的临时锁文件'
+    }
 } finally {
     if ([IO.Directory]::Exists($tempRoot)) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -336,5 +639,5 @@ if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Host "  - $f" }
     exit 1
 }
-Write-Host 'CUTOVER_ENTRY_TEST PASSED: 8/8 cases'
+Write-Host "CUTOVER_ENTRY_TEST PASSED: $caseCount/$caseCount cases"
 exit 0
