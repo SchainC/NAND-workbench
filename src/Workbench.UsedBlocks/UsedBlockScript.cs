@@ -168,9 +168,14 @@ namespace Workbench.UsedBlocks
                 {
                     throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "case {0}：CE 必须是非空数组，例如 [0, 1]。", name));
                 }
-                if (blocks == null || blocks.Count == 0)
+                if (blocks == null)
                 {
-                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "case {0}：specifiedblock 必须是非空数组；空数组的含义不明确，请明确列出 block。", name));
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "case {0}：specifiedblock 必须是数组。", name));
+                }
+                if (blocks.Count == 0)
+                {
+                    ignored.Add(new UsedBlockIgnoredItem(name, "specifiedblock 为空数组（非固定选块），已跳过；需要时可用 session 或目录 CSV 精确统计"));
+                    continue;
                 }
                 HashSet<long> ceSet = new HashSet<long>();
                 foreach (object v in ces) { ceSet.Add(UblCommon.ParseInteger(v, string.Format(CultureInfo.InvariantCulture, "case {0} / CE", name))); }
@@ -194,7 +199,7 @@ namespace Workbench.UsedBlocks
             }
             if (cases.Count == 0)
             {
-                throw new UsedBlockValidationException("没有找到同时设置 CE 和 specifiedblock 的有效 case。只读取 root 下的直接子项，或没有 root 时最外层的直接子项。");
+                throw new UsedBlockValidationException("没有找到带非空 specifiedblock 的有效 case（空数组属于非固定选块，未按全部 Block 推断）。若统计实测用过的 Block，请直接添加 session 文件或测试目录。");
             }
             return new UsedBlockScript(cases, ignored);
         }

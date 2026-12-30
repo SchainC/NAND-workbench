@@ -11,347 +11,237 @@
     <Style x:Key="Ubl.CellNumber" TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Number}">
       <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
     </Style>
-    <Style x:Key="Ubl.JobFileCell" TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+    <Style x:Key="Ubl.CellPath" TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
       <Setter Property="ToolTip" Value="{Binding Path}"/>
     </Style>
-    <Style x:Key="Ubl.KpiLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    <Style x:Key="Ubl.CellState" TargetType="TextBlock" BasedOn="{StaticResource DataGrid.Text}">
+      <Setter Property="ToolTip" Value="{Binding State}"/>
     </Style>
-    <Style x:Key="Ubl.KpiValue" TargetType="TextBlock" BasedOn="{StaticResource Text.H2}">
-      <Setter Property="FontSize" Value="18"/>
-      <Setter Property="Margin" Value="0,2,0,0"/>
-      <Setter Property="Text" Value="—"/>
+    <Style x:Key="Ubl.EditDie" TargetType="TextBox" BasedOn="{StaticResource TextBox.Base}">
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="Padding" Value="6,0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
   </Grid.Resources>
 
   <Grid.RowDefinitions>
+    <RowDefinition Height="38"/>
     <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
-    <RowDefinition Height="*"/>
+    <RowDefinition Height="1.15*" MinHeight="168"/>
+    <RowDefinition Height="1*" MinHeight="155"/>
     <RowDefinition Height="Auto"/>
   </Grid.RowDefinitions>
 
-  <!-- 标题栏 -->
-  <Grid Grid.Row="0" Margin="0,0,0,6">
+  <!-- 顶栏：与 NAND 计时一致的扁平操作栏 -->
+  <Grid Grid.Row="0" Margin="0,0,0,4">
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="*"/>
       <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
       <TextBlock Text="Block 清单" Style="{StaticResource Text.H1}" VerticalAlignment="Center"
-                 ToolTip="更新 3D NAND 测试已使用 Block 清单：支持测试数据 CSV 文件名扫描、JSON 脚本合并、分来源标色与安全导出"/>
-      <TextBlock Text="实测 CSV / JSON 合并 · 20 色循环分色 · 离线无需 Excel" Style="{StaticResource Text.Caption}"
-                 VerticalAlignment="Center" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
+                 ToolTip="从 session 文件、测试目录 CSV 文件名或 JSON 脚本统计已用 Block，并合并写入 Block List"/>
+      <TextBlock Text="本地离线计算，无需 Excel / Python" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"/>
     </StackPanel>
     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <TextBlock x:Name="UsedBlocksBusyBadge" Text="后台处理中…" Style="{StaticResource Text.Caption}"
-                 Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
-      <Border Style="{StaticResource Chip}" VerticalAlignment="Center" ToolTip="核心引擎来自 Used Block List 1.4.1，已内置到工作台，无需 Python 或 Excel">
-        <TextBlock Text="v1.4.1" Style="{StaticResource Text.Caption}"/>
-      </Border>
+      <Button x:Name="UsedBlocksAdd" Content="添加 session ▾" Style="{StaticResource PageButton}" Margin="0,0,6,0"
+              ToolTip="支持多选 session 文件、多选文件夹、递归选择文件夹，也可附加 JSON 脚本；可直接拖入列表">
+        <Button.ContextMenu>
+          <ContextMenu Style="{StaticResource Menu.Base}">
+            <MenuItem x:Name="UsedBlocksMenuFiles" Header="选择 session 文件…（可多选）" Tag="Files" Style="{StaticResource MenuItem.Base}"/>
+            <MenuItem x:Name="UsedBlocksMenuFolders" Header="选择文件夹…（可多选）" Tag="Folders" Style="{StaticResource MenuItem.Base}"/>
+            <MenuItem x:Name="UsedBlocksMenuTree" Header="递归选择文件夹…" Tag="FolderTree" Style="{StaticResource MenuItem.Base}"/>
+            <Separator/>
+            <MenuItem x:Name="UsedBlocksMenuJson" Header="添加 JSON 脚本…（可多选）" Tag="Json" Style="{StaticResource MenuItem.Base}"/>
+          </ContextMenu>
+        </Button.ContextMenu>
+      </Button>
+      <Button x:Name="UsedBlocksAnalyze" Content="解析并预览" Style="{StaticResource Button.Primary}" MinWidth="98" Margin="0,0,6,0"/>
+      <Button x:Name="UsedBlocksExport" Content="导出 Excel" Style="{StaticResource Button.Base}" MinWidth="90" IsEnabled="False"
+              BorderBrush="{DynamicResource Brush.Accent}" Foreground="{DynamicResource Brush.Accent}"/>
     </StackPanel>
   </Grid>
 
-  <!-- 指标卡片 -->
-  <Grid Grid.Row="1" Margin="0,0,0,8">
-    <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-    </Grid.ColumnDefinitions>
-    <Border Grid.Column="0" Style="{StaticResource KpiCard}" Height="58" Padding="12,6" Margin="0,0,8,0">
-      <StackPanel>
-        <TextBlock Text="有效 CSV / JSON case" Style="{StaticResource Ubl.KpiLabel}"/>
-        <TextBlock x:Name="UsedBlocksKpiSource" Style="{StaticResource Ubl.KpiValue}"/>
-      </StackPanel>
-    </Border>
-    <Border Grid.Column="1" Style="{StaticResource KpiCard}" Height="58" Padding="12,6" Margin="0,0,8,0">
-      <StackPanel>
-        <TextBlock Text="涉及 CE / Die 组合" Style="{StaticResource Ubl.KpiLabel}"/>
-        <TextBlock x:Name="UsedBlocksKpiTargets" Style="{StaticResource Ubl.KpiValue}"/>
-      </StackPanel>
-    </Border>
-    <Border Grid.Column="2" Style="{StaticResource KpiCard}" Height="58" Padding="12,6" Margin="0,0,8,0">
-      <StackPanel>
-        <TextBlock Text="本次新增 block" Style="{StaticResource Ubl.KpiLabel}"/>
-        <TextBlock x:Name="UsedBlocksKpiAdded" Style="{StaticResource Ubl.KpiValue}" Foreground="{DynamicResource Brush.Green}"/>
-      </StackPanel>
-    </Border>
-    <Border Grid.Column="3" Style="{StaticResource KpiCard}" Height="58" Padding="12,6">
-      <StackPanel>
-        <TextBlock Text="已存在的 block" Style="{StaticResource Ubl.KpiLabel}"/>
-        <TextBlock x:Name="UsedBlocksKpiExisting" Style="{StaticResource Ubl.KpiValue}"/>
-      </StackPanel>
-    </Border>
-  </Grid>
-
-  <!-- 主分区页签（沿用工作台 Button.Tab 主题样式） -->
-  <Border Grid.Row="2" HorizontalAlignment="Left" VerticalAlignment="Center" Padding="2" CornerRadius="8"
-          Margin="0,0,0,8" Background="{DynamicResource Brush.SurfaceSubtle}">
-    <StackPanel Orientation="Horizontal">
-      <RadioButton x:Name="UsedBlocksTabConfig" GroupName="UsedBlocksMainTab" Style="{StaticResource Button.Tab}" Content="输入设置" IsChecked="True"/>
-      <RadioButton x:Name="UsedBlocksTabChanges" GroupName="UsedBlocksMainTab" Style="{StaticResource Button.Tab}" Content="CE / Die 更新明细"/>
-      <RadioButton x:Name="UsedBlocksTabCases" GroupName="UsedBlocksMainTab" Style="{StaticResource Button.Tab}" Content="脚本 case"/>
-      <RadioButton x:Name="UsedBlocksTabNotes" GroupName="UsedBlocksMainTab" Style="{StaticResource Button.Tab}" Content="校验与说明"/>
-      <RadioButton x:Name="UsedBlocksTabLegend" GroupName="UsedBlocksMainTab" Style="{StaticResource Button.Tab}" Content="标色明细"/>
-    </StackPanel>
+  <!-- 单行配置栏 -->
+  <Border Grid.Row="1" Style="{StaticResource Card}" Padding="8,4" Margin="0,0,0,8">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="78"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="0" Text="原始 Excel" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
+      <TextBox x:Name="UsedBlocksExcelPath" Grid.Column="1" Style="{StaticResource TextBox.Base}" IsReadOnly="True" Height="28"
+               Background="{DynamicResource Brush.SurfaceSubtle}" AllowDrop="True" ToolTip="测试前的 Block List (.xlsx)；sheet 名为 CE0、CE1 等，第一行为 Die 编号"/>
+      <Button x:Name="UsedBlocksChooseExcel" Grid.Column="2" Content="浏览…" Style="{StaticResource Button.Base}" Height="28" Margin="0,0,14,0"/>
+      <CheckBox x:Name="UsedBlocksColorByPath" Grid.Column="3" Style="{StaticResource CheckBox.Base}" Content="来源分色" VerticalAlignment="Center" Margin="0,0,12,0"
+                ToolTip="每个 session / 文件夹来源单独分配颜色；不勾选则实测数据合并统一着色"/>
+      <CheckBox x:Name="UsedBlocksColorByScript" Grid.Column="4" Style="{StaticResource CheckBox.Base}" Content="脚本分色" VerticalAlignment="Center"
+                ToolTip="每份 JSON 脚本单独分配颜色"/>
+    </Grid>
   </Border>
 
-  <!-- 主体面板 -->
-  <Grid Grid.Row="3">
+  <!-- 来源列表：左 session/文件夹，右 JSON 脚本（无嵌套页签） -->
+  <Grid Grid.Row="2" Margin="0,0,0,8">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="3*" MinWidth="370"/>
+      <ColumnDefinition Width="2*" MinWidth="265"/>
+    </Grid.ColumnDefinitions>
 
-    <!-- 输入设置 -->
-    <Grid x:Name="UsedBlocksPanelConfig" Visibility="Visible">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-      </Grid.RowDefinitions>
-
-      <Border x:Name="UsedBlocksExcelCard" Grid.Row="0" Style="{StaticResource Card}" Padding="10,8" Margin="0,0,0,8"
-              AllowDrop="True" ToolTip="选择或拖入测试前的 .xlsx 清单；sheet 名为 CE0、CE1 等，第一行为 Die 编号">
-        <Grid>
+    <Border Grid.Column="0" Style="{StaticResource Card}" Padding="8,6" Margin="0,0,8,0">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="30"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock x:Name="UsedBlocksDataTitle" Grid.Column="0" Text="Session / 文件夹（共 0 项）" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+          <Button x:Name="UsedBlocksRemoveData" Grid.Column="1" Content="移除选中" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="76" Margin="0,0,6,0"/>
+          <Button x:Name="UsedBlocksClearData" Grid.Column="2" Content="清空" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="54"/>
+        </Grid>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+          <Grid>
+            <DataGrid x:Name="UsedBlocksDataGrid" Style="{StaticResource DataGrid.Base}" RowHeight="28" ColumnHeaderHeight="30"
+                      SelectionMode="Extended" IsReadOnly="True" AllowDrop="True" AutomationProperties.Name="Session 与文件夹列表">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="#" Width="36" Binding="{Binding Index}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
+                <DataGridTextColumn Header="Session 文件 / 目录" Width="2*" MinWidth="130" Binding="{Binding DisplayName}" ElementStyle="{StaticResource Ubl.CellPath}"/>
+                <DataGridTextColumn Header="Die" Width="66" Binding="{Binding DieText}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
+                <DataGridTextColumn Header="CE" Width="56" Binding="{Binding CeSummary}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
+                <DataGridTextColumn Header="Block / 状态" Width="1.3*" MinWidth="96" Binding="{Binding State}" ElementStyle="{StaticResource Ubl.CellText}"/>
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="UsedBlocksDataEmpty" Style="{StaticResource Text.Caption}" IsHitTestVisible="False"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12" TextAlignment="Center" TextWrapping="Wrap"
+                       Text="尚未添加 session 或文件夹。点左上「添加 session ▾」多选，或直接把 session*.dat / 文件夹拖进来。"/>
+          </Grid>
+        </Border>
+      </Grid>
+    </Border>
+
+    <Border Grid.Column="1" Style="{StaticResource Card}" Padding="8,6">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="30"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock x:Name="UsedBlocksJsonTitle" Grid.Column="0" Text="JSON 脚本（共 0 项）" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+          <Button x:Name="UsedBlocksAddScripts" Grid.Column="1" Content="添加" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="50" Margin="0,0,6,0"/>
+          <Button x:Name="UsedBlocksRemoveScripts" Grid.Column="2" Content="移除" Style="{StaticResource Button.Ghost}" Height="28" MinWidth="50"/>
+        </Grid>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+          <Grid>
+            <DataGrid x:Name="UsedBlocksJobGrid" Style="{StaticResource DataGrid.Base}" RowHeight="28" ColumnHeaderHeight="30"
+                      SelectionMode="Extended" IsReadOnly="False" AllowDrop="True" AutomationProperties.Name="JSON 脚本列表">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="脚本" Width="1.6*" MinWidth="110" IsReadOnly="True" Binding="{Binding FileName}" ElementStyle="{StaticResource Ubl.CellPath}">
+                  <DataGridTextColumn.HeaderStyle>
+                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DataGrid.ColumnHeader}">
+                      <Setter Property="ToolTip" Value="脚本文件名（悬停看完整路径）；双击右侧 Die 范围列直接修改"/>
+                    </Style>
+                  </DataGridTextColumn.HeaderStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Die 范围" Width="110" MinWidth="88" IsReadOnly="False"
+                                    Binding="{Binding Dies, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    ElementStyle="{StaticResource Ubl.CellText}" EditingElementStyle="{StaticResource Ubl.EditDie}">
+                  <DataGridTextColumn.HeaderStyle>
+                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DataGrid.ColumnHeader}">
+                      <Setter Property="ToolTip" Value="双击单元格输入，如 1-4,8,12-16；支持中英文逗号/分号"/>
+                    </Style>
+                  </DataGridTextColumn.HeaderStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="状态" Width="1.1*" MinWidth="76" IsReadOnly="True" Binding="{Binding State}" ElementStyle="{StaticResource Ubl.CellState}"/>
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="UsedBlocksJobsEmpty" Style="{StaticResource Text.Caption}" IsHitTestVisible="False"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10" TextAlignment="Center" TextWrapping="Wrap"
+                       Text="可选补充：添加 JSON 脚本后双击 Die 列填写范围。"/>
+          </Grid>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+
+  <!-- 结果区：更新明细 + 校验与标色说明，直接平铺 -->
+  <Grid Grid.Row="3" Margin="0,0,0,6">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="3*" MinWidth="370"/>
+      <ColumnDefinition Width="2*" MinWidth="265"/>
+    </Grid.ColumnDefinitions>
+
+    <Border Grid.Column="0" Style="{StaticResource Card}" Padding="8,6" Margin="0,0,8,0">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="30"/>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="24"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0">
+          <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <TextBlock Grid.Column="0" Text="测试前 Block List" Style="{StaticResource Text.Body}" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,10,0"/>
-          <TextBox x:Name="UsedBlocksExcelPath" Grid.Column="1" Style="{StaticResource TextBox.Base}" IsReadOnly="True"
-                   Background="{DynamicResource Brush.SurfaceSubtle}" AllowDrop="True"
-                   AutomationProperties.Name="测试前 Block List 路径"/>
-          <Button x:Name="UsedBlocksChooseExcel" Grid.Column="2" Content="选择 Excel" Style="{StaticResource Button.Base}"
-                  Margin="8,0,0,0" AutomationProperties.Name="选择 Excel"/>
+          <TextBlock x:Name="UsedBlocksResultTitle" Grid.Column="0" Text="更新明细（待解析）" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+          <Button x:Name="UsedBlocksOpenOutput" Grid.Column="1" Content="打开导出目录" Style="{StaticResource Button.Ghost}" Height="28" IsEnabled="False"/>
         </Grid>
-      </Border>
-
-      <Border Grid.Row="1" Style="{StaticResource Card}" Padding="10">
-        <Grid>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-          </Grid.RowDefinitions>
-          <Border Grid.Row="0" Background="{DynamicResource Brush.SurfaceSubtle}" Padding="2" CornerRadius="7"
-                  HorizontalAlignment="Left" Margin="0,0,0,8">
-            <StackPanel Orientation="Horizontal">
-              <RadioButton x:Name="UsedBlocksSourceTabData" GroupName="UsedBlocksSource" Style="{StaticResource Button.Tab}"
-                           Content="测试数据目录 (0)" IsChecked="True" Padding="11,0"/>
-              <RadioButton x:Name="UsedBlocksSourceTabJson" GroupName="UsedBlocksSource" Style="{StaticResource Button.Tab}"
-                           Content="JSON 脚本 (0)" Padding="11,0"/>
-            </StackPanel>
-          </Border>
-
-          <!-- 数据目录来源 -->
-          <Grid x:Name="UsedBlocksDataPanel" Grid.Row="1" Visibility="Visible">
-            <Grid.RowDefinitions>
-              <RowDefinition Height="Auto"/>
-              <RowDefinition Height="*"/>
-              <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <Grid Grid.Row="0" Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <CheckBox x:Name="UsedBlocksColorByPath" Grid.Column="0" Style="{StaticResource CheckBox.Base}"
-                        Content="每个数据目录单独标色" VerticalAlignment="Center"
-                        ToolTip="每个独立选择的目录分配一种颜色；同一新增 Block 被多个来源命中时优先归给开启分色的来源"/>
-              <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button x:Name="UsedBlocksAddData" Content="添加数据目录（可多选）" Style="{StaticResource Button.Base}" Padding="10,0"
-                        AutomationProperties.Name="添加数据目录"/>
-                <Button x:Name="UsedBlocksRemoveData" Content="移除选中" Style="{StaticResource Button.Base}" Margin="6,0,0,0"
-                        AutomationProperties.Name="移除选中数据目录"/>
-              </StackPanel>
-            </Grid>
-            <Grid Grid.Row="1">
-              <DataGrid x:Name="UsedBlocksDataGrid" Style="{StaticResource DataGrid.Base}" SelectionMode="Extended"
-                        AllowDrop="True" AutomationProperties.Name="测试数据目录列表">
-                <DataGrid.Columns>
-                  <DataGridTextColumn Header="目录路径（支持 Ctrl/Shift 多选，或直接拖入文件夹）" Width="*" MinWidth="260"
-                                      Binding="{Binding}" ElementStyle="{StaticResource Ubl.CellText}"/>
-                </DataGrid.Columns>
-              </DataGrid>
-              <TextBlock x:Name="UsedBlocksDataEmpty" Style="{StaticResource Text.Caption}" IsHitTestVisible="False"
-                         HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,16,12,0" TextAlignment="Center" TextWrapping="Wrap"
-                         Text="尚未添加测试数据目录。可添加 Data 根目录，或多个 Die 文件夹；若需每个 Die 单独着色，请分开添加 Die 目录。"/>
-            </Grid>
-            <TextBlock x:Name="UsedBlocksDataSummary" Grid.Row="2" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
-                       Margin="0,6,0,0"
-                       Text="支持递归扫描 Die_编号 目录下含 CE_编号 与 B_编号 独立字段的 CSV 文件名（不读取 CSV 内容），也可选中某次 session 子目录。"/>
-          </Grid>
-
-          <!-- JSON 脚本来源 -->
-          <Grid x:Name="UsedBlocksJsonPanel" Grid.Row="1" Visibility="Collapsed">
-            <Grid.RowDefinitions>
-              <RowDefinition Height="Auto"/>
-              <RowDefinition Height="*"/>
-              <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <Grid Grid.Row="0" Margin="0,0,0,6">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <CheckBox x:Name="UsedBlocksColorByScript" Grid.Column="0" Style="{StaticResource CheckBox.Base}"
-                        Content="每个 JSON 脚本单独标色" VerticalAlignment="Center"
-                        ToolTip="每份脚本按列表顺序优先分配独立颜色；未开启分色的来源共用剩余颜色"/>
-              <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button x:Name="UsedBlocksAddScripts" Content="添加脚本（可多选）" Style="{StaticResource Button.Base}" Padding="10,0"
-                        AutomationProperties.Name="添加 JSON 脚本"/>
-                <Button x:Name="UsedBlocksRemoveScripts" Content="移除选中" Style="{StaticResource Button.Base}" Margin="6,0,0,0"
-                        AutomationProperties.Name="移除选中脚本"/>
-                <Button x:Name="UsedBlocksSelectAllScripts" Content="全选脚本" Style="{StaticResource Button.Base}" Margin="6,0,0,0"
-                        AutomationProperties.Name="全选脚本"/>
-              </StackPanel>
-            </Grid>
-            <Grid Grid.Row="1">
-              <DataGrid x:Name="UsedBlocksJobGrid" Style="{StaticResource DataGrid.Base}" SelectionMode="Extended"
-                        AllowDrop="True" AutomationProperties.Name="JSON 脚本列表">
-                <DataGrid.Columns>
-                  <DataGridTextColumn Header="序号" Width="48" MinWidth="44" Binding="{Binding Index}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
-                  <DataGridTextColumn Header="脚本文件" Width="2*" MinWidth="150" Binding="{Binding FileName}" ElementStyle="{StaticResource Ubl.JobFileCell}"/>
-                  <DataGridTextColumn Header="对应 Die 范围" Width="1.3*" MinWidth="120" Binding="{Binding DiesDisplay}" ElementStyle="{StaticResource Ubl.CellText}"/>
-                  <DataGridTextColumn Header="解析状态" Width="150" MinWidth="120" Binding="{Binding State}" ElementStyle="{StaticResource Ubl.CellText}"/>
-                </DataGrid.Columns>
-              </DataGrid>
-              <TextBlock x:Name="UsedBlocksJobsEmpty" Style="{StaticResource Text.Caption}" IsHitTestVisible="False"
-                         HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,16,12,0" TextAlignment="Center" TextWrapping="Wrap"
-                         Text="尚未添加 JSON 脚本。点击“添加脚本”或把 .json 文件拖入列表，选中后在下方填写 Die 范围。"/>
-            </Grid>
-            <Border Grid.Row="2" Style="{StaticResource Card.Subtle}" Padding="10,6" Margin="0,7,0,0">
-              <Grid>
-                <Grid.RowDefinitions>
-                  <RowDefinition Height="Auto"/>
-                  <RowDefinition Height="Auto"/>
-                  <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <Grid Grid.Row="0">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBlock Grid.Column="0" Text="选中脚本的 Die" Style="{StaticResource Text.Body}" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                  <TextBox x:Name="UsedBlocksDieEditor" Grid.Column="1" Style="{StaticResource TextBox.Base}" IsEnabled="False"
-                           AutomationProperties.Name="选中脚本的 Die 范围"
-                           ToolTip="例如 1-4,8,12-16；支持中英文逗号/分号。输入会立即写入所有选中行。"/>
-                  <TextBlock Grid.Column="2" Text="例如 1-4,8,12-16" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                </Grid>
-                <TextBlock x:Name="UsedBlocksSelectionHint" Grid.Row="1" Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Brush.Accent}"
-                           TextWrapping="Wrap" Margin="0,4,0,0" Text="选择一行单独设置，或按 Ctrl / Shift 多选后批量设置。"/>
-                <TextBlock x:Name="UsedBlocksSourceHint" Grid.Row="2" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis"/>
-              </Grid>
-            </Border>
-          </Grid>
-        </Grid>
-      </Border>
-    </Grid>
-
-    <!-- CE / Die 更新明细 -->
-    <Grid x:Name="UsedBlocksPanelChanges" Visibility="Collapsed">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
-      </Grid.RowDefinitions>
-      <Grid Grid.Row="0" Margin="0,0,0,6">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <TextBlock Grid.Column="0" Text="选择一行查看 block 范围及数据来源（数量均按 CE + Die + Block 组合计数）"
-                   Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
-        <StackPanel x:Name="UsedBlocksColorKey" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
-          <Border x:Name="UsedBlocksColorSwatch" Width="22" Height="16" CornerRadius="3" BorderThickness="1"
-                  BorderBrush="{DynamicResource Brush.Border}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-          <Button x:Name="UsedBlocksShowLegend" Content="查看标色明细" Style="{StaticResource Button.Compact}" Height="28"/>
-        </StackPanel>
+        <DataGrid x:Name="UsedBlocksChangeGrid" Grid.Row="1" Style="{StaticResource DataGrid.Base}" RowHeight="26" ColumnHeaderHeight="28"
+                  SelectionMode="Single" IsReadOnly="True" AutomationProperties.Name="更新明细表">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="CE" Width="54" Binding="{Binding CeLabel}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
+            <DataGridTextColumn Header="Die" Width="62" Binding="{Binding Die}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
+            <DataGridTextColumn Header="原有" Width="*" Binding="{Binding BeforeCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
+            <DataGridTextColumn Header="本次" Width="*" Binding="{Binding RequestedCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
+            <DataGridTextColumn Header="已存在" Width="*" Binding="{Binding OverlapCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
+            <DataGridTextColumn Header="新增" Width="*" Binding="{Binding AddedCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
+            <DataGridTextColumn Header="更新后" Width="*" Binding="{Binding AfterCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
+          </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock x:Name="UsedBlocksChangeDetail" Grid.Row="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" Text="选择上方一行可查看新增 / 已存在的具体 Block 号。"
+                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </Grid>
-      <DataGrid x:Name="UsedBlocksChangeGrid" Grid.Row="1" Style="{StaticResource DataGrid.Base}" SelectionMode="Single"
-                AutomationProperties.Name="CE Die 更新明细表">
-        <DataGrid.Columns>
-          <DataGridTextColumn Header="CE" Width="76" MinWidth="60" Binding="{Binding CeLabel}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
-          <DataGridTextColumn Header="Die" Width="80" MinWidth="64" Binding="{Binding Die}" ElementStyle="{StaticResource Ubl.CellCenter}"/>
-          <DataGridTextColumn Header="原有" Width="*" MinWidth="76" Binding="{Binding BeforeCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-          <DataGridTextColumn Header="本次涉及" Width="*" MinWidth="76" Binding="{Binding RequestedCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-          <DataGridTextColumn Header="已存在" Width="*" MinWidth="76" Binding="{Binding OverlapCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-          <DataGridTextColumn Header="新增" Width="*" MinWidth="76" Binding="{Binding AddedCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-          <DataGridTextColumn Header="更新后" Width="*" MinWidth="76" Binding="{Binding AfterCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-        </DataGrid.Columns>
-      </DataGrid>
-      <Border Grid.Row="2" Style="{StaticResource Card.Subtle}" Padding="0" Margin="0,8,0,0" Height="122">
-        <TextBox x:Name="UsedBlocksChangeDetail" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="0"
-                 Background="Transparent" BorderThickness="0" Padding="12,8" AutomationProperties.Name="更新明细说明"
-                 Text="解析后可选择一行，查看对应 CE / Die 的新增、已存在及更新后 block。"/>
-      </Border>
-    </Grid>
+    </Border>
 
-    <!-- 脚本 case -->
-    <DataGrid x:Name="UsedBlocksCaseGrid" Style="{StaticResource DataGrid.Base}" Visibility="Collapsed"
-              SelectionMode="Single" AutomationProperties.Name="脚本 case 列表">
-      <DataGrid.Columns>
-        <DataGridTextColumn Header="来源脚本" Width="1.2*" MinWidth="140" Binding="{Binding SourceScript}" ElementStyle="{StaticResource Ubl.CellText}"/>
-        <DataGridTextColumn Header="case 名称" Width="1.2*" MinWidth="130" Binding="{Binding CaseName}" ElementStyle="{StaticResource Ubl.CellText}"/>
-        <DataGridTextColumn Header="对应 Die" Width="110" MinWidth="90" Binding="{Binding Dies}" ElementStyle="{StaticResource Ubl.CellText}"/>
-        <DataGridTextColumn Header="CE" Width="96" MinWidth="80" Binding="{Binding CeText}" ElementStyle="{StaticResource Ubl.CellText}"/>
-        <DataGridTextColumn Header="Block 数" Width="84" MinWidth="74" Binding="{Binding BlockCount}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-        <DataGridTextColumn Header="Block 范围" Width="2.2*" MinWidth="220" Binding="{Binding Blocks}" ElementStyle="{StaticResource Ubl.CellText}"/>
-      </DataGrid.Columns>
-    </DataGrid>
-
-    <!-- 校验与说明 -->
-    <TextBox x:Name="UsedBlocksNotes" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" Padding="12,10"
-             Visibility="Collapsed" AutomationProperties.Name="校验与说明内容"/>
-
-    <!-- 标色明细 -->
-    <Grid x:Name="UsedBlocksPanelLegend" Visibility="Collapsed">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
-      </Grid.RowDefinitions>
-      <DataGrid x:Name="UsedBlocksLegendGrid" Grid.Row="0" Style="{StaticResource DataGrid.Base}" SelectionMode="Single"
-                AutomationProperties.Name="标色明细表">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Header="色块" Width="64" MinWidth="58">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate>
-                <Border Width="28" Height="16" CornerRadius="3" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}"
-                        Background="{Binding ColorHex}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"/>
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-          <DataGridTextColumn Header="颜色" Width="96" MinWidth="88" Binding="{Binding ColorHex}" ElementStyle="{StaticResource Ubl.CellText}"/>
-          <DataGridTextColumn Header="来源" Width="*" MinWidth="260" Binding="{Binding Label}" ElementStyle="{StaticResource Ubl.CellText}"/>
-          <DataGridTextColumn Header="新增 Block 数" Width="120" MinWidth="100" Binding="{Binding Count}" ElementStyle="{StaticResource Ubl.CellNumber}"/>
-        </DataGrid.Columns>
-      </DataGrid>
-      <TextBox x:Name="UsedBlocksLegendDetail" Grid.Row="1" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True"
-               Height="112" MinHeight="0" Margin="0,8,0,0" Padding="12,8"
-               Text="解析后显示每种来源的填充色和新增 Block 数量；选择上方一行可查看各 CE / Die 对应的新增范围。"/>
-    </Grid>
+    <Border Grid.Column="1" Style="{StaticResource Card}" Padding="8,6">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="30"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="校验与标色说明" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
+        <TextBox x:Name="UsedBlocksNotes" Grid.Row="1" Style="{StaticResource TextBox.Multiline}" IsReadOnly="True" MinHeight="0"
+                 Padding="8,6" FontSize="11.5" AutomationProperties.Name="校验与标色说明"/>
+      </Grid>
+    </Border>
   </Grid>
 
-  <!-- 底部操作栏 -->
-  <Grid Grid.Row="4" Margin="0,10,0,0">
+  <!-- 底部状态栏 -->
+  <Grid Grid.Row="4">
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="*"/>
       <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
     <TextBlock x:Name="UsedBlocksStatusText" Grid.Column="0" Style="{StaticResource Text.Wrap}" VerticalAlignment="Center"
-               Margin="0,0,12,0" TextTrimming="CharacterEllipsis"
-               Text="选择原始 Excel，再添加测试数据目录或 JSON 脚本。"
+               TextTrimming="CharacterEllipsis" Text="先选原始 Excel，再添加 session 文件或文件夹。"
                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <Button x:Name="UsedBlocksCancel" Content="取消" Style="{StaticResource Button.Base}" Visibility="Collapsed"
-              Margin="0,0,8,0" AutomationProperties.Name="取消本次处理"/>
-      <Button x:Name="UsedBlocksOpenOutput" Content="打开导出位置" Style="{StaticResource Button.Base}" IsEnabled="False"
-              Margin="0,0,8,0" AutomationProperties.Name="打开导出位置"/>
-      <Button x:Name="UsedBlocksAnalyze" Content="解析并预览" Style="{StaticResource Button.Base}" FontWeight="Medium"
-              BorderBrush="{DynamicResource Brush.Accent}" Foreground="{DynamicResource Brush.Accent}" Margin="0,0,8,0"
-              MinWidth="100" AutomationProperties.Name="解析并预览"/>
-      <Button x:Name="UsedBlocksExport" Content="导出 Excel" Style="{StaticResource Button.Primary}" IsEnabled="False"
-              MinWidth="100" AutomationProperties.Name="导出 Excel"/>
+      <TextBlock x:Name="UsedBlocksBusyBadge" Text="后台处理中…" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                 Foreground="{DynamicResource Brush.Accent}" Margin="0,0,6,0" Visibility="Collapsed"/>
+      <Button x:Name="UsedBlocksCancel" Content="取消" Style="{StaticResource Button.Ghost}" Height="26" Visibility="Collapsed"/>
     </StackPanel>
   </Grid>
 </Grid>

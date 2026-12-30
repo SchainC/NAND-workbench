@@ -7,12 +7,25 @@ using System.Threading;
 
 namespace Workbench.UsedBlocks
 {
+    public sealed class UsedBlockScanRequest
+    {
+        public string Path { get; private set; }
+        public long? FallbackDie { get; private set; }
+
+        public UsedBlockScanRequest(string path, long? fallbackDie)
+        {
+            Path = path;
+            FallbackDie = fallbackDie;
+        }
+    }
+
     public sealed class UsedBlockDataScan
     {
         public List<string> Paths { get; internal set; }
         public List<string> SourcePaths { get; internal set; }
         public Dictionary<CeDieKey, HashSet<long>> Targets { get; internal set; }
         public Dictionary<string, Dictionary<CeDieKey, HashSet<long>>> SourceTargets { get; internal set; }
+        public Dictionary<string, long> FallbackDies { get; internal set; }
         public long CsvCount { get; internal set; }
         public long MatchedCount { get; internal set; }
         public List<string> SkippedExamples { get; internal set; }
@@ -40,7 +53,7 @@ namespace Workbench.UsedBlocks
             }
         }
 
-        private static string TrimDirectoryEnd(string path)
+        internal static string TrimDirectoryEnd(string path)
         {
             string root = Path.GetPathRoot(path) ?? string.Empty;
             string full = path;
@@ -51,7 +64,7 @@ namespace Workbench.UsedBlocks
             return full;
         }
 
-        private static long? DieNumber(string directoryName, string fullPathForMessage)
+        internal static long? DieNumber(string directoryName, string fullPathForMessage)
         {
             Match m = DieRegex.Match(directoryName ?? string.Empty);
             if (!m.Success) { return null; }
@@ -83,15 +96,82 @@ namespace Workbench.UsedBlocks
             throw new UsedBlockValidationException("文件名需各含一个独立的 CE_编号 和 B_编号 字段");
         }
 
+        internal static string[] FindSessionFiles(string rootDir, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(rootDir))
+            {
+                throw new UsedBlockValidationException("请选择要扫描 session 文件的文件夹。");
+            }
+            string root;
+            try { root = TrimDirectoryEnd(Path.GetFullPath(rootDir)); }
+            catch (Exception ex) { throw new UsedBlockValidationException("无法访问文件夹：" + ex.Message, ex); }
+            if (!Directory.Exists(root))
+            {
+                throw new UsedBlockValidationException("文件夹不存在或无法访问：" + root);
+            }
+
+            List<string> found = new List<string>();
+            Stack<string> pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                string dir = pending.Pop();
+                try
+                {
+                    DirectoryInfo di = new DirectoryInfo(dir);
+                    foreach (FileSystemInfo entry in di.EnumerateFileSystemInfos())
+                    {
+                        FileAttributes attrs;
+                        try { attrs = entry.Attributes; }
+                        catch (FileNotFoundException) { continue; }
+                        bool isDir = (attrs & FileAttributes.Directory) != 0;
+                        bool isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
+                        if (isDir)
+                        {
+                            if (!isReparse) { pending.Push(entry.FullName); }
+                        }
+                        else if (!isReparse && entry.Name.StartsWith("session", StringComparison.OrdinalIgnoreCase) && entry.Name.EndsWith(".dat", StringComparison.OrdinalIgnoreCase))
+                        {
+                            found.Add(entry.FullName);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (ex is OperationCanceledException) { throw; }
+                    if (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法完整读取目录 {0}：{1}", dir, ex.Message), ex);
+                    }
+                    throw;
+                }
+            }
+            found.Sort(StringComparer.OrdinalIgnoreCase);
+            return found.ToArray();
+        }
+
         internal static UsedBlockDataScan ScanDataSources(IEnumerable<string> paths, CancellationToken ct)
+        {
+            List<UsedBlockScanRequest> requests = new List<UsedBlockScanRequest>();
+            if (paths != null)
+            {
+                foreach (string p in paths) { requests.Add(new UsedBlockScanRequest(p, null)); }
+            }
+            return ScanDataSourcesRequests(requests, ct);
+        }
+
+        internal static UsedBlockDataScan ScanDataSourcesRequests(List<UsedBlockScanRequest> requests, CancellationToken ct)
         {
             List<string> selected = new List<string>();
             HashSet<string> selectedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (paths != null)
+            Dictionary<string, long> fallbackDies = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            if (requests != null)
             {
-                foreach (string path in paths)
+                foreach (UsedBlockScanRequest req in requests)
                 {
                     ct.ThrowIfCancellationRequested();
+                    string path = req != null ? req.Path : null;
                     if (string.IsNullOrEmpty(path))
                     {
                         throw new UsedBlockValidationException("测试数据目录路径为空。");
@@ -114,11 +194,15 @@ namespace Workbench.UsedBlocks
                         throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：目录不存在或无法访问", path));
                     }
                     if (selectedSet.Add(full)) { selected.Add(full); }
+                    if (req.FallbackDie.HasValue && !fallbackDies.ContainsKey(full))
+                    {
+                        fallbackDies[full] = req.FallbackDie.Value;
+                    }
                 }
             }
             if (selected.Count == 0)
             {
-                throw new UsedBlockValidationException("请至少添加一个测试数据目录。");
+                throw new UsedBlockValidationException("请至少添加一个 session 文件、数据目录或 JSON 脚本。");
             }
 
             Dictionary<string, int> priority = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -135,7 +219,7 @@ namespace Workbench.UsedBlocks
                     string parent;
                     try { parent = Path.GetDirectoryName(dir); }
                     catch (Exception) { break; }
-                    if (string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase)) { break; }
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase)) { break; }
                     dir = parent;
                 }
                 if (!hasAncestorSelected) { roots.Add(path); }
@@ -165,6 +249,8 @@ namespace Workbench.UsedBlocks
                     if (string.IsNullOrEmpty(parent) || string.Equals(parent, walk, StringComparison.OrdinalIgnoreCase)) { break; }
                     walk = parent;
                 }
+                long fd;
+                if (!die.HasValue && fallbackDies.TryGetValue(root, out fd)) { die = fd; }
 
                 Stack<ScanFrame> pending = new Stack<ScanFrame>();
                 pending.Push(new ScanFrame(root, die, priority[root]));
@@ -179,7 +265,10 @@ namespace Workbench.UsedBlocks
                         foreach (FileSystemInfo entry in directoryInfo.EnumerateFileSystemInfos())
                         {
                             ct.ThrowIfCancellationRequested();
-                            FileAttributes attrs = entry.Attributes;
+                            FileAttributes attrs;
+                            try { attrs = entry.Attributes; }
+                            catch (FileNotFoundException) { continue; }
+                            catch (DirectoryNotFoundException) { continue; }
                             bool isDir = (attrs & FileAttributes.Directory) != 0;
                             bool isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
                             if (isDir)
@@ -198,7 +287,7 @@ namespace Workbench.UsedBlocks
                                 long ce, block;
                                 try
                                 {
-                                    if (!frame.Die.HasValue) { throw new UsedBlockValidationException("上级目录中缺少 Die_编号"); }
+                                    if (!frame.Die.HasValue) { throw new UsedBlockValidationException("上级目录中缺少 Die_编号，且未提供 Die 信息"); }
                                     string fileName = entry.Name;
                                     ParseCeBlock(fileName.Substring(0, fileName.Length - 4), out ce, out block);
                                 }
@@ -235,7 +324,7 @@ namespace Workbench.UsedBlocks
                 {
                     string detail = firstSkip != null ? "，例如 " + firstSkip : string.Empty;
                     throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture,
-                        "目录 {0} 中有 {1} 个 CSV，未找到可提取 Die、CE、Block 的文件{2}。", root, csvCount - rootCsvs, detail));
+                        "目录 {0} 中有 {1} 个 CSV，未找到可提取 Die、CE、Block 的文件{2}。请确认选的是含测试结果 CSV 的 session 目录。", root, csvCount - rootCsvs, detail));
                 }
             }
 
@@ -263,6 +352,7 @@ namespace Workbench.UsedBlocks
                 SourcePaths = new List<string>(selected),
                 Targets = targets,
                 SourceTargets = sourceTargets,
+                FallbackDies = fallbackDies,
                 CsvCount = csvCount,
                 MatchedCount = matchedCount,
                 SkippedExamples = examples

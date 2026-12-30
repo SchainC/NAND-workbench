@@ -626,7 +626,14 @@ namespace Workbench.UsedBlocks
             if (plan.DataScan != null)
             {
                 List<string> paths = plan.ColorByPath ? plan.DataScan.SourcePaths : plan.DataScan.Paths;
-                UsedBlockDataScan currentScan = UsedBlockDataScanner.ScanDataSources(paths, ct);
+                List<UsedBlockScanRequest> reqs = new List<UsedBlockScanRequest>();
+                foreach (string p in paths)
+                {
+                    long fd;
+                    long? fallback = plan.DataScan.FallbackDies != null && plan.DataScan.FallbackDies.TryGetValue(p, out fd) ? (long?)fd : null;
+                    reqs.Add(new UsedBlockScanRequest(p, fallback));
+                }
+                UsedBlockDataScan currentScan = UsedBlockDataScanner.ScanDataSourcesRequests(reqs, ct);
                 if (!UblCommon.TargetDictEqual(currentScan.Targets, plan.DataScan.Targets))
                 {
                     throw new UsedBlockValidationException("测试数据中的 Die、CE 或 Block 在预览后已变化，请重新解析并预览。");

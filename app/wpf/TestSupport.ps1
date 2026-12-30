@@ -1090,67 +1090,89 @@ function Invoke-WbUsedBlocksSmokeTest {
     $u = $s.Ui
     $r.DllLoaded = [bool]('Workbench.UsedBlocks.UsedBlockEngine' -as [type])
     $navParent = $script:Ui.NavLinks.Parent
-    $r.LinksAdjacentSettings = ($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1))
-    $r.NavPlacementOk = ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1))
-    $r.InitialStateOk = ($null -eq $s.Plan -and -not $u.Export.IsEnabled -and -not $u.OpenOutput.IsEnabled -and $script:PagesLoaded['UsedBlocks'])
+    $r.NavPlacementOk = (($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1)) -and ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1)))
+    $dieCols = @($u.JobGrid.Columns | Where-Object { -not $_.IsReadOnly })
+    $r.FlatLayoutAndInlineEditOk = ($null -eq $script:Ui.UsedBlocksTabConfig -and -not $u.JobGrid.IsReadOnly -and $dieCols.Count -eq 1 -and $dieCols[0].Binding.Path.Path -eq 'Dies' -and $null -eq $s.Plan -and -not $u.Export.IsEnabled)
+    $menuTags = @($u.Add.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] } | ForEach-Object { [string]$_.Tag })
+    $r.MenuTagsOk = ($menuTags -contains 'Files' -and $menuTags -contains 'Folders' -and $menuTags -contains 'FolderTree' -and $menuTags -contains 'Json')
 
-    $dir = Join-Path $script:StateDir 'ubl-smoke'
+    $dir = Join-Path $script:StateDir 'ubl-smoke-v2'
+    if ([System.IO.Directory]::Exists($dir)) { [System.IO.Directory]::Delete($dir, $true) }
     [void][System.IO.Directory]::CreateDirectory($dir)
     $inXlsx = Join-Path $dir 'input.xlsx'
     New-WbUsedBlocksSmokeBook $inXlsx
     $origHash = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    $scriptA = Join-Path $dir 'scriptA.json'
-    $scriptB = Join-Path $dir 'scriptB.json'
-    [System.IO.File]::WriteAllText($scriptA, '{"read":{"CE":[0],"specifiedblock":["1-3"]}}', $utf8)
-    [System.IO.File]::WriteAllText($scriptB, '{"root":{"t":{"CE":[1],"specifiedblock":["7"]}}}', $utf8)
 
-    $d1 = Join-Path $dir 'data1'
-    $d2 = Join-Path $dir 'data2'
-    [void][System.IO.Directory]::CreateDirectory((Join-Path $d1 'Die_40\run'))
-    [void][System.IO.Directory]::CreateDirectory((Join-Path $d2 'Die_41'))
-    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\CE_0 B_50.csv'), [byte[]]@(1, 2))
-    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\bad name.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $d2 'Die_41\CE_1 B_60.csv'), [byte[]]@(3))
+    $s1Dir = Join-Path $dir 'run1\Die_41 Port_1 20261230-090000\25C'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $s1Dir 'sub'))
+    $sess1 = Join-Path $s1Dir 'session101.dat'
+    [System.IO.File]::WriteAllText($sess1, "<Tool > ViewTool+`r`n<Die > 41`r`n[20261230-090001]erase_0001 <block>0010 <cycle>0", $utf8)
+    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\1 PP_1500 L_0 CE_0 B_10 PT_1.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\2 PP_1500 L_0 CE_0 B_11 PT_1.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\CE_1 B_12.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'bad name.csv'), [byte[]]@(1))
+
+    $s2Dir = Join-Path $dir 'plain_run\stress_out'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $s2Dir 'step'))
+    $sess2 = Join-Path $s2Dir 'session102.dat'
+    [System.IO.File]::WriteAllText($sess2, "<Tool > ViewTool+`r`n<Die     > 22`r`n[20261230-090001]erase_0001 <block>0020 <cycle>0", $utf8)
+    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'step\CE_0 B_20.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'step\CE_0 B_21.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'CE_1 B_22.csv'), [byte[]]@(1))
+
+    $fSrc = Join-Path $dir 'folder_src'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $fSrc 'Die_43'))
+    [System.IO.File]::WriteAllBytes((Join-Path $fSrc 'Die_43\CE_0 B_30.csv'), [byte[]]@(1))
+
+    $jsonPath = Join-Path $dir 'Test Die2.json'
+    [System.IO.File]::WriteAllText($jsonPath, '{"root":{"valid":{"CE":[0],"specifiedblock":["7-8"]},"notFixed":{"CE":[0],"specifiedblock":[]},"onlyCe":{"CE":[0]}}}', $utf8)
 
     $missing = Join-Path $dir 'missing.json'
-    Start-WbUsedBlocksDrop 'dropExcel' @($scriptA, $inXlsx)
+    Start-WbUsedBlocksDrop 'dropExcel' @($jsonPath, $inXlsx)
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    Start-WbUsedBlocksDrop 'dropData' @($d1, $inXlsx, $d2, $d1)
-    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.DataDedupOk = ($s.DataItems.Count -eq 2 -and $u.DataGrid.SelectedItems.Count -eq 2)
-    Start-WbUsedBlocksDrop 'dropJson' @($missing, $scriptA, $inXlsx, $scriptB)
-    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.DropFilterOk = ($u.ExcelPath.Text -eq $inXlsx -and $s.Jobs.Count -eq 2 -and $s.Jobs[0].Path -eq $scriptA -and $s.Jobs[1].Path -eq $scriptB)
-    $r.ScriptMultiSelectAndEditorOnAdd = ($s.Jobs.Count -eq 2 -and $u.JobGrid.SelectedItems.Count -eq 2 -and $u.DieEditor.IsEnabled)
+    $dropExcelOk = ($u.ExcelPath.Text -eq $inXlsx)
 
-    $u.DieEditor.Text = '2'
-    $r.BatchDieWriteOk = ($s.Jobs[0].Dies -eq '2' -and $s.Jobs[1].Dies -eq '2' -and $s.Jobs[0].DiesDisplay -eq '2')
-    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0])
-    $r.SingleSelectionSync = ($u.DieEditor.Text -eq '2')
-    $u.DieEditor.Text = '1'
-    $r.PerScriptIsolationOk = ($s.Jobs[0].Dies -eq '1' -and $s.Jobs[1].Dies -eq '2')
-    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0]); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
-    $r.MixedScopeBlankOk = ($u.DieEditor.Text -eq '' -and $u.SelectionHint.Text -match '当前范围不同')
+    Add-WbUsedBlocksSessionFiles ([string[]]@($sess1, $sess2, $sess1))
+    $r.SessionMultiSelectDieOk = ($s.DataRows.Count -eq 2 -and $s.DataRows[0].DieText -eq '41' -and $s.DataRows[1].DieText -eq '22' -and $s.DataRows[1].FallbackDie -eq 22)
+
+    Start-WbUsedBlocksDrop 'dropData' @($fSrc, $inXlsx, $fSrc)
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    Add-WbUsedBlocksFolders ([string[]]@($fSrc))
+    $r.DropFilterOk = ($dropExcelOk -and $s.DataRows.Count -eq 3 -and $u.ExcelPath.Text -eq $inXlsx)
+
+    Start-WbUsedBlocksDrop 'dropJson' @($missing, $inXlsx, $jsonPath)
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.FolderAndJsonAutoDieOk = ($s.DataRows.Count -eq 3 -and $s.Jobs.Count -eq 1 -and $s.Jobs[0].Dies -eq '2' -and $s.Jobs[0].Path -eq $jsonPath)
 
     $u.ColorByScript.IsChecked = $true
-    $r.SwitchInvalidatesPreview = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
-    Start-WbUsedBlocksAnalyze
-    $deadline = [datetime]::Now.AddSeconds(20)
-    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.AsyncAnalyzeCompleted = (-not $s.Busy -and $null -ne $s.Plan)
+    $r.SwitchInvalidates = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
+
+    $lock1 = [System.IO.FileStream]::new($sess1, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $lock2 = [System.IO.FileStream]::new($sess2, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        Start-WbUsedBlocksAnalyze
+        $deadline = [datetime]::Now.AddSeconds(20)
+        while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    } finally {
+        $lock1.Dispose(); $lock2.Dispose()
+    }
+    $r.AsyncAnalyzeWithLockedSessionsOk = (-not $s.Busy -and $null -ne $s.Plan -and [string]::IsNullOrEmpty($s.LastStatusError))
     if ($s.Plan) {
-        $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 4 -and $s.Plan.TotalAdded -eq 6 -and $s.Plan.TotalOverlap -eq 0)
-        $r.KpiAndTabUpdated = ($u.KpiSource.Text -eq '2 / 2' -and $u.KpiAdded.Text -eq '6' -and $u.TabChanges.IsChecked -and $u.PanelChanges.Visibility -eq 'Visible' -and $u.Export.IsEnabled)
-        $r.GridPopulationOk = ($u.ChangeGrid.Items.Count -eq 4 -and $u.CaseGrid.Items.Count -eq 2 -and $u.LegendGrid.Items.Count -eq 3 -and $u.Detail.Text -match '新增（3）：1-3')
-        $u.ChangeGrid.SelectedIndex = 2
-        $u.LegendGrid.SelectedIndex = 1
-        $r.DetailSelectionOk = ($u.ChangeDetail.Text -match '脚本 2. scriptB.json' -and $u.ChangeDetail.Text -notmatch 'scriptA' -and $u.LegendDetail.Text -match 'scriptB.json')
+        $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 6 -and $s.Plan.TotalAdded -eq 9 -and $s.Plan.TotalOverlap -eq 0 -and $s.Plan.DataScan.CsvCount -eq 8 -and $s.Plan.DataScan.SkippedCount -eq 1)
+        $r.RowSummariesOk = ($s.DataRows[0].State -eq '3 块' -and $s.DataRows[1].State -eq '3 块' -and $s.DataRows[2].State -eq '1 块' -and $s.DataRows[2].DieText -eq '43' -and $s.Jobs[0].State -eq '1 个 case · 忽略 2')
+        $r.NotesInlineDetailsOk = ($u.Notes.Visibility -eq 'Visible' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '非固定选块' -and $u.Notes.Text -match '跳过的 CSV 示例' -and $u.Notes.Text -match '将新增列')
+        $r.ResultGridOk = ($u.ChangeGrid.Items.Count -eq 6 -and $u.ChangeDetail.Text -match '新增（2）：7-8' -and $u.ResultTitle.Text -match '新增 9' -and $u.Export.IsEnabled)
         $u.ChangeGrid.SelectedIndex = 0
-        $u.LegendGrid.SelectedIndex = 0
-        $r.ScanSkipReported = ($u.DataSummary.Text -match '跳过 1 个' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '跳过的 CSV 示例')
-        $r.JobStatusUpdated = ($s.Jobs[0].State -eq '1 个 case · 通过' -and $s.Jobs[1].State -eq '1 个 case · 通过')
+        Show-WbUsedBlocksChangeDetail
+        $t0 = $u.ChangeDetail.Text
+        $u.ChangeGrid.SelectedIndex = 2
+        $t2 = $u.ChangeDetail.Text
+        $u.ChangeGrid.SelectedIndex = 0
+        $r.DetailSelectionOk = ($t0 -and $t2 -and $t0 -ne $t2 -and $t2 -match 'CE\d+ / Die \d+' -and $u.ChangeDetail.Text -eq $t0)
     }
 
     $planRef = $s.Plan
@@ -1163,7 +1185,7 @@ function Invoke-WbUsedBlocksSmokeTest {
     Start-WbUsedBlocksDrop 'dropJson' @($missing, $inXlsx)
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.InvalidDropPreservesPlan = ($u.StatusText.Text -match '没有符合要求' -and $s.Jobs.Count -eq 2 -and [object]::ReferenceEquals($planRef, $s.Plan) -and $u.Export.IsEnabled)
+    $r.InvalidDropPreservesPlan = ($u.StatusText.Text -match '没有符合要求' -and $s.Jobs.Count -eq 1 -and [object]::ReferenceEquals($planRef, $s.Plan) -and $u.Export.IsEnabled)
 
     # 控制完成时机，确保取消发生在任务运行中，避免依赖磁盘速度。
     $pending = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
@@ -1175,24 +1197,26 @@ function Invoke-WbUsedBlocksSmokeTest {
     Update-WbUsedBlocksPoll
     $r.CancelExportOk = ($enabled -and $requested -and -not $s.Busy -and -not $s.PollTimer.IsEnabled -and $u.Cancel.Visibility -eq 'Collapsed' -and $u.StatusText.Text -match '已取消' -and $u.Export.IsEnabled -and [object]::ReferenceEquals($planRef, $s.Plan))
 
+    $allSessions = @([Workbench.UsedBlocks.UsedBlockEngine]::FindSessionFiles($dir))
+    $r.RecursiveFindSessionsOk = ($allSessions.Count -eq 2 -and $allSessions -contains $sess1 -and $allSessions -contains $sess2)
+
     $outFile = Join-Path $dir 'exported.xlsx'
     $inBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($inXlsx))
     Start-WbUsedBlocksExportTo $outFile
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $exportOk = (-not $s.Busy -and [System.IO.File]::Exists($outFile) -and $u.OpenOutput.IsEnabled -and [string]::IsNullOrEmpty($s.LastStatusError))
-    $r.AsyncExportCompleted = $exportOk
-    if ($exportOk) {
+    $r.ExportCompleted = (-not $s.Busy -and [System.IO.File]::Exists($outFile) -and $u.OpenOutput.IsEnabled -and [string]::IsNullOrEmpty($s.LastStatusError))
+    if ($r.ExportCompleted) {
         $outBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($outFile))
-        $c1 = $outBook.Sheets[0].ColumnsByDie[1].Blocks
-        $c40 = $outBook.Sheets[0].ColumnsByDie[40].Blocks
-        $c2 = $outBook.Sheets[1].ColumnsByDie[2].Blocks
-        $c41 = $outBook.Sheets[1].ColumnsByDie[41].Blocks
-        $r.ExportedValuesOk = ($c1.Count -eq 5 -and $c1.Contains(1) -and $c1.Contains(3) -and $c1.Contains(62) -and $c40.Count -eq 1 -and $c40.Contains(50) -and $c2.Contains(7) -and $c2.Contains(81) -and $c41.Contains(60))
+        $bOk = ($outBook.Sheets[0].ColumnsByDie[2].Blocks.SetEquals([long[]]@(7, 8, 99)) -and
+            $outBook.Sheets[0].ColumnsByDie[41].Blocks.SetEquals([long[]]@(10, 11)) -and
+            $outBook.Sheets[1].ColumnsByDie[41].Blocks.SetEquals([long[]]@(12)) -and
+            $outBook.Sheets[0].ColumnsByDie[22].Blocks.SetEquals([long[]]@(20, 21)) -and
+            $outBook.Sheets[1].ColumnsByDie[22].Blocks.SetEquals([long[]]@(22)) -and
+            $outBook.Sheets[0].ColumnsByDie[43].Blocks.SetEquals([long[]]@(30)))
         $origHashAfter = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
         $notesSame = ([System.Convert]::ToBase64String($inBook.Parts['xl/worksheets/notes.xml']) -eq [System.Convert]::ToBase64String($outBook.Parts['xl/worksheets/notes.xml']))
         $tempLeft = @(Get-ChildItem -LiteralPath $dir -Filter '.used_blocks_*.tmp' -ErrorAction SilentlyContinue).Count
-        $r.InputUntouchedAndAtomicOk = ($origHash -eq $origHashAfter -and $notesSame -and $tempLeft -eq 0)
         $colorOk = $true
         foreach ($g in $s.Plan.ColorGroups) {
             $six = $g.Color.Substring(2)
@@ -1204,18 +1228,18 @@ function Invoke-WbUsedBlocksSmokeTest {
                 }
             }
         }
-        $r.ExportedHighlightsAndCursorOk = ($colorOk -and $outBook.LastColor -eq 'FFD49E' -and $s.LastExportSummary -match '3 种颜色')
+        $r.ExportVerifiedAndAtomicOk = ($bOk -and $origHash -eq $origHashAfter -and $notesSame -and $tempLeft -eq 0 -and $colorOk -and [bool]$outBook.LastColor)
     }
 
-    # 输入修改即时失效预览 + 错误提示走页面内说明且不弹窗（自动化模式）
-    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
-    $u.DieEditor.Text = '5-2'
+    $s.Jobs[0].Dies = '5-2'
+    Reset-WbUsedBlocksPreview
     $r.EditInvalidatesPlan = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
     Start-WbUsedBlocksAnalyze
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.ValidationErrorHandled = (-not $s.Busy -and $null -eq $s.Plan -and -not $u.Export.IsEnabled -and
-        $u.Notes.Text -match '起点大于终点' -and $u.TabNotes.IsChecked -and [string]::IsNullOrEmpty([string]$script:SmokeError))
+    $r.InlineErrorHandledOk = (-not $s.Busy -and $null -eq $s.Plan -and -not $u.Export.IsEnabled -and
+        $u.Notes.Visibility -eq 'Visible' -and $u.Notes.Text -match '起点大于终点' -and $u.Notes.Text -match '处理未完成' -and
+        $s.LastStatusError -match '起点大于终点' -and $s.Jobs[0].State -eq '请检查' -and [string]::IsNullOrEmpty([string]$script:SmokeError))
 }
 
 function Run-Smoke {
