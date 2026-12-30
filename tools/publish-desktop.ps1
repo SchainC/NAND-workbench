@@ -2,7 +2,8 @@
 param(
     [string]$Configuration = 'Release',
     [string]$OutputDir = '',
-    [string]$DotnetRoot = ''
+    [string]$DotnetRoot = '',
+    [string]$ManifestPath = ''
 )
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -75,7 +76,7 @@ foreach ($rel in $requiredFiles) {
     }
 }
 
-# 严禁带入 data\ 或任何敏感凭证
+# 严禁带入 data\、锁文件、数据库或任何敏感凭证
 $allEntries = Get-ChildItem -LiteralPath $OutputDir -Recurse -Force
 foreach ($entry in $allEntries) {
     $rel = $entry.FullName.Substring($OutputDir.Length).TrimStart('\')
@@ -83,7 +84,9 @@ foreach ($entry in $allEntries) {
     if ($parts -contains 'data' -or
         $entry.Name -ieq 'trae-credentials.json' -or
         $entry.Name -ieq 'trae-browser-profile' -or
-        $entry.Name -ilike '*credential*') {
+        $entry.Name -ilike '*credential*' -or
+        $entry.Name -ilike '*.lock' -or
+        $entry.Name -ieq 'usage.db') {
         throw "发布产物中检测到禁带目录或敏感文件：$rel"
     }
 }
@@ -111,7 +114,66 @@ $batLines = @(
 )
 [IO.File]::WriteAllText($batPath, (($batLines -join "`r`n") + "`r`n"), $utf8NoBom)
 
-$publishedFiles = Get-ChildItem -LiteralPath $OutputDir -Recurse -File
-$totalBytes = ($publishedFiles | Measure-Object -Property Length -Sum).Sum
+$publishedFiles = @(Get-ChildItem -LiteralPath $OutputDir -Recurse -File)
+$totalBytes = [long]0
+foreach ($file in $publishedFiles) {
+    $totalBytes += [long]$file.Length
+}
 $totalMb = [Math]::Round($totalBytes / 1MB, 2)
+
+if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+    $resolvedManifest = if ([IO.Path]::IsPathRooted($ManifestPath)) {
+        [IO.Path]::GetFullPath($ManifestPath)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $repoRoot $ManifestPath))
+    }
+    $manifestParent = Split-Path -Parent $resolvedManifest
+    if ($manifestParent -and -not [IO.Directory]::Exists($manifestParent)) {
+        [void][IO.Directory]::CreateDirectory($manifestParent)
+    }
+
+    [System.IO.FileInfo[]]$sortedFiles = @($publishedFiles)
+    if ($sortedFiles.Length -gt 1) {
+        [Array]::Sort($sortedFiles, [System.Comparison[System.IO.FileInfo]]{
+            param($a, $b)
+            $ra = $a.FullName.Substring($OutputDir.Length).TrimStart('\')
+            $rb = $b.FullName.Substring($OutputDir.Length).TrimStart('\')
+            return [StringComparer]::OrdinalIgnoreCase.Compare($ra, $rb)
+        })
+    }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $manifestFiles = New-Object System.Collections.Generic.List[object]
+        foreach ($file in $sortedFiles) {
+            $rel = $file.FullName.Substring($OutputDir.Length).TrimStart('\')
+            $fs = [IO.File]::OpenRead($file.FullName)
+            try {
+                $hashBytes = $sha256.ComputeHash($fs)
+            } finally {
+                $fs.Dispose()
+            }
+            $hashHex = ([BitConverter]::ToString($hashBytes) -replace '-', '').ToUpperInvariant()
+            $manifestFiles.Add([ordered]@{
+                path   = $rel
+                size   = [long]$file.Length
+                sha256 = $hashHex
+            })
+        }
+    } finally {
+        $sha256.Dispose()
+    }
+
+    $manifest = [ordered]@{
+        mode         = 'FrameworkDependent'
+        configuration = $Configuration
+        generatedUtc = [DateTime]::UtcNow.ToString('o')
+        fileCount    = [int]$manifestFiles.Count
+        totalBytes   = [long]$totalBytes
+        files        = [object[]]$manifestFiles.ToArray()
+    }
+    $manifestJson = (ConvertTo-Json -InputObject $manifest -Depth 5) + "`r`n"
+    [IO.File]::WriteAllText($resolvedManifest, $manifestJson, $utf8NoBom)
+    Write-Host "MANIFEST_OK Path=$resolvedManifest Files=$($manifestFiles.Count)"
+}
+
 Write-Host ("PUBLISH_OK Files={0} TotalMB={1} Mode=FrameworkDependent Output={2}" -f $publishedFiles.Count, $totalMb, $OutputDir)
