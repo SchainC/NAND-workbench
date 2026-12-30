@@ -14,11 +14,55 @@ namespace Workbench.Desktop.Features.Settings
         {
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
             Rows = new ObservableCollection<SettingsRootRow>();
+            SourceRows = new ObservableCollection<SettingsRemoteSourceRow>();
         }
 
         public ITaskStateCoordinator Coordinator => _coordinator;
         public ObservableCollection<SettingsRootRow> Rows { get; }
+        public ObservableCollection<SettingsRemoteSourceRow> SourceRows { get; }
         public string? LastValidationError { get; set; }
+
+        public void SyncSourcesFromSettings()
+        {
+            List<RemoteSessionSource> sources = RemoteSessionSource.ReadFromSettings(_coordinator.State.Settings);
+            Dictionary<string, RemoteSourceSyncStatus> statuses = RemoteSourceSyncStatus.ReadFromSettings(_coordinator.State.Settings);
+
+            var desiredIds = new HashSet<string>(sources.Select(s => s.Id), StringComparer.Ordinal);
+            for (int i = SourceRows.Count - 1; i >= 0; i--)
+            {
+                if (!desiredIds.Contains(SourceRows[i].Id)) SourceRows.RemoveAt(i);
+            }
+
+            for (int targetIndex = 0; targetIndex < sources.Count; targetIndex++)
+            {
+                RemoteSessionSource source = sources[targetIndex];
+                statuses.TryGetValue(source.Id, out RemoteSourceSyncStatus? status);
+                int existingIndex = -1;
+                for (int i = 0; i < SourceRows.Count; i++)
+                {
+                    if (string.Equals(SourceRows[i].Id, source.Id, StringComparison.Ordinal))
+                    {
+                        existingIndex = i;
+                        break;
+                    }
+                }
+
+                if (existingIndex < 0)
+                {
+                    var row = new SettingsRemoteSourceRow { Id = source.Id };
+                    row.UpdateDetails(source.Name, source.UncRoot, source.Enabled, source.SameDirJson);
+                    row.UpdateStatus(status);
+                    SourceRows.Insert(Math.Min(targetIndex, SourceRows.Count), row);
+                }
+                else
+                {
+                    SettingsRemoteSourceRow row = SourceRows[existingIndex];
+                    row.UpdateDetails(source.Name, source.UncRoot, source.Enabled, source.SameDirJson);
+                    row.UpdateStatus(status);
+                    if (existingIndex != targetIndex) SourceRows.Move(existingIndex, targetIndex);
+                }
+            }
+        }
 
         public List<string> ComputeNormalizedRoots()
         {
