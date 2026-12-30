@@ -590,16 +590,12 @@ namespace Workbench.Tests.Core.M4
             string originalJson = File.ReadAllText(jsonPath, Utf8NoBom);
             Assert.Contains("sig-1", originalJson, StringComparison.Ordinal);
 
-            PropertyInfo? hookProp = typeof(UsageStore).GetProperty("BeforeReportReplaceHook", BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.NotNull(hookProp);
-
             string? capturedTmpPath = null;
-            Action<string, string> hook = (tmp, target) =>
+            _store.BeforeReportReplaceHook = (tmp, target) =>
             {
                 capturedTmpPath = tmp;
                 throw new IOException("simulated crash before json replace");
             };
-            hookProp!.SetValue(_store, hook);
             try
             {
                 Assert.Throws<IOException>(() => _store.SaveTraeReport(db, new TraeReportPayload
@@ -617,7 +613,7 @@ namespace Workbench.Tests.Core.M4
             }
             finally
             {
-                hookProp.SetValue(_store, null);
+                _store.BeforeReportReplaceHook = null;
             }
 
             // Temp file must be cleaned up, old JSON remains intact, SQLite has committed new report + snapshot.
@@ -629,6 +625,8 @@ namespace Workbench.Tests.Core.M4
             Assert.NotNull(reloaded);
             Assert.Equal("sig-2", reloaded!.Signature);
             Assert.Equal(25m, reloaded.Used);
+            Assert.Equal(UsageSqliteClient.Query(db, "SELECT payload FROM trae_report WHERE id=1")[0]["payload"],
+                File.ReadAllText(jsonPath, Utf8NoBom));
 
             long snapshotCountAfterCrash = Convert.ToInt64(
                 UsageSqliteClient.Query(db, "SELECT COUNT(*) AS cnt FROM trae_snapshots")[0]["cnt"],
@@ -710,7 +708,7 @@ namespace Workbench.Tests.Core.M4
             Assert.Equal("claude-raw-test-model", covered.Model);
             Assert.Equal("2026-06-01T10:00:00.0000000+00:00", covered.TimestampUtc);
             Assert.Equal("主会话", first.Rows.Single(r => r.Id == "utf8-id").SessionId);
-            Assert.All(first.Cursors.Values, c => Assert.Equal(3, c.CanonicalVersion));
+            Assert.All(first.Cursors.Values, c => Assert.Equal(ClaudeUsageScanner.CanonicalVersion, c.CanonicalVersion));
 
             // Append completion to partial workflow line.
             File.AppendAllText(workflow, wfFull.Substring(wfFull.Length / 2) + "\n" + MakeLine("workflow-id", 8, "end_turn", "workflow-session") + "\n", Utf8NoBom);
@@ -743,21 +741,21 @@ namespace Workbench.Tests.Core.M4
             Assert.Null(_scanner.ParseUsageLine("""{"type":"assistant","sessionId":"s","timestamp":"2026-06-01T00:00:00Z","message":{"id":"st","model":"m","usage":{"input_tokens":"1","output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"""));
             Assert.Null(_scanner.ParseUsageLine("""{"type":"assistant","sessionId":"s","timestamp":"2026-06-01T00:00:00Z","message":{"id":"b","model":"m","usage":{"input_tokens":true,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"""));
 
-            // Canonical v2 replay upgrades cursor to v3.
-            var v2Cursors = third.Cursors.ToDictionary(
+            // Existing v3 cursors replay once to recover previously discarded cache facts.
+            var v3Cursors = third.Cursors.ToDictionary(
                 kv => kv.Key,
                 kv => new UsageCursorState
                 {
-                    CanonicalVersion = 2,
+                    CanonicalVersion = 3,
                     Offset = kv.Value.Offset,
                     Size = kv.Value.Size,
                     MtimeUtcTicks = kv.Value.MtimeUtcTicks,
                     Boundary = kv.Value.Boundary
                 },
                 StringComparer.Ordinal);
-            UsageClaudeScanResult upgraded = _scanner.Scan(root, v2Cursors);
+            UsageClaudeScanResult upgraded = _scanner.Scan(root, v3Cursors);
             Assert.NotEmpty(upgraded.Rows);
-            Assert.All(upgraded.Cursors.Values, c => Assert.Equal(3, c.CanonicalVersion));
+            Assert.All(upgraded.Cursors.Values, c => Assert.Equal(ClaudeUsageScanner.CanonicalVersion, c.CanonicalVersion));
 
             // Invalid UTF-8 bytes are skipped with warning without crashing scan.
             string badUtf8File = Path.Combine(project, "bad-utf8.jsonl");
