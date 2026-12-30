@@ -74,56 +74,446 @@ namespace Workbench.Core.UsedBlocks
         private static readonly Regex CeSheetRegex = new Regex("^CE([0-9]+)$", RegexOptions.CultureInvariant);
         private static readonly Regex NumericRegex = new Regex("^([+-]?)([0-9]*)(?:\\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$", RegexOptions.CultureInvariant);
 
-        internal static UsedBlockWorkbook ReadWorkbook(byte[] raw, CancellationToken ct)
+        internal static string ValidateZipEntryName(string? entryName, out bool isDirectory)
         {
-            Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            try
+            isDirectory = false;
+            if (string.IsNullOrEmpty(entryName))
             {
-                using (MemoryStream ms = new MemoryStream(raw, false))
-                using (ZipArchive zip = new ZipArchive(ms, ZipArchiveMode.Read, false))
+                throw new UsedBlockValidationException("Excel 包含无效的部件路径，无法安全处理。");
+            }
+            foreach (char ch in entryName)
+            {
+                if (ch < 0x20 || ch == 0x7F || ch == '\\' || ch == ':')
                 {
-                    List<ZipArchiveEntry> entries = new List<ZipArchiveEntry>(zip.Entries);
-                    long totalSize = 0;
-                    foreach (ZipArchiveEntry entry in entries)
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。");
+                }
+            }
+            if (entryName.StartsWith("/", StringComparison.Ordinal))
+            {
+                throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。");
+            }
+            string normalized = entryName;
+            if (normalized.EndsWith("/", StringComparison.Ordinal))
+            {
+                isDirectory = true;
+                normalized = normalized.Substring(0, normalized.Length - 1);
+                if (normalized.Length == 0 || normalized.EndsWith("/", StringComparison.Ordinal))
+                {
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。");
+                }
+            }
+            foreach (string segment in normalized.Split('/'))
+            {
+                if (segment.Length == 0 || segment == "." || segment == "..")
+                {
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。");
+                }
+            }
+            return normalized;
+        }
+
+        private static string ResolveRelationshipSourcePart(string relsPath)
+        {
+            if (string.Equals(relsPath, "_rels/.rels", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Empty;
+            }
+            int idx = relsPath.LastIndexOf("/_rels/", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0 || !relsPath.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "Excel 关系部件路径无效：{0}。", relsPath));
+            }
+            string dir = relsPath.Substring(0, idx);
+            string relFile = relsPath.Substring(idx + "/_rels/".Length);
+            string partName = relFile.Substring(0, relFile.Length - ".rels".Length);
+            if (string.IsNullOrEmpty(partName))
+            {
+                throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "Excel 关系部件路径无效：{0}。", relsPath));
+            }
+            return dir.Length > 0 ? dir + "/" + partName : partName;
+        }
+
+        private static void EnsureInternalRelationship(XmlElement rel, string relsPath, string sourcePart)
+        {
+            foreach (XmlAttribute attr in rel.Attributes)
+            {
+                if (string.Equals(attr.LocalName, "TargetMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    string mode = (attr.Value ?? string.Empty).Trim();
+                    if (!string.Equals(mode, "Internal", StringComparison.OrdinalIgnoreCase))
                     {
-                        ct.ThrowIfCancellationRequested();
-                        if (entry.Length < 0 || entry.Length > UblCommon.MaxUnpackedBytes || totalSize > UblCommon.MaxUnpackedBytes - entry.Length)
-                        {
-                            throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
-                        }
-                        totalSize += entry.Length;
+                        throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture,
+                            "Excel 关系部件 {0} 包含外部或不受支持的关系（TargetMode={1}），无法安全处理。", relsPath, mode));
                     }
-                    if (entries.Count > 10000)
+                }
+            }
+            if (rel.HasAttribute("Target"))
+            {
+                string target = rel.GetAttribute("Target");
+                if (!string.IsNullOrEmpty(target))
+                {
+                    UblCommon.PartPath(sourcePart, target);
+                }
+            }
+        }
+
+        internal static void ValidateAllRelationships(IReadOnlyDictionary<string, byte[]> parts, CancellationToken ct)
+        {
+            foreach (KeyValuePair<string, byte[]> kv in parts)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!kv.Key.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) { continue; }
+                string sourcePart = ResolveRelationshipSourcePart(kv.Key);
+                XmlDocument relsDoc = UblXml.Load(kv.Value);
+                XmlElement? root = relsDoc.DocumentElement;
+                if (root == null || !string.Equals(root.LocalName, "Relationships", StringComparison.Ordinal))
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "Excel 关系部件损坏：{0}。", kv.Key));
+                }
+                foreach (XmlElement rel in UblXml.Children(root))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    EnsureInternalRelationship(rel, kv.Key, sourcePart);
+                }
+            }
+        }
+
+        internal static void ValidatePackageBeforeWrite(IEnumerable<string> originalEntryNames, IReadOnlyDictionary<string, byte[]> parts, CancellationToken ct)
+        {
+            HashSet<string> seenOriginal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in originalEntryNames)
+            {
+                ct.ThrowIfCancellationRequested();
+                string normalized = ValidateZipEntryName(name, out _);
+                if (!seenOriginal.Add(normalized))
+                {
+                    throw new UsedBlockValidationException("Excel 包含重复部件，无法安全处理。");
+                }
+                if (!parts.ContainsKey(name))
+                {
+                    throw new UsedBlockValidationException("Excel 原始部件缺失，无法安全处理。");
+                }
+            }
+            HashSet<string> seenParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in parts.Keys)
+            {
+                ct.ThrowIfCancellationRequested();
+                string normalized = ValidateZipEntryName(name, out _);
+                if (!seenParts.Add(normalized))
+                {
+                    throw new UsedBlockValidationException("Excel 包含重复部件，无法安全处理。");
+                }
+            }
+            ValidateAllRelationships(parts, ct);
+        }
+
+        private static readonly uint[] Crc32Table = BuildCrc32Table();
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+        private static uint[] BuildCrc32Table()
+        {
+            uint[] table = new uint[256];
+            for (uint i = 0; i < table.Length; i++)
+            {
+                uint c = i;
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    c = (c & 1) != 0 ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                }
+                table[i] = c;
+            }
+            return table;
+        }
+
+        private static uint UpdateCrc32(uint crc, byte[] buffer, int offset, int count)
+        {
+            uint c = crc;
+            for (int i = offset; i < offset + count; i++)
+            {
+                c = Crc32Table[(c ^ buffer[i]) & 0xFF] ^ (c >> 8);
+            }
+            return c;
+        }
+
+        private readonly struct ZipEntryRecord
+        {
+            internal readonly string Name;
+            internal readonly bool IsDirectory;
+            internal readonly ushort Flags;
+            internal readonly ushort Method;
+            internal readonly uint Crc32;
+            internal readonly uint CompressedSize;
+            internal readonly uint UncompressedSize;
+            internal readonly uint LocalHeaderOffset;
+
+            internal ZipEntryRecord(string name, bool isDirectory, ushort flags, ushort method, uint crc32, uint compressedSize, uint uncompressedSize, uint localHeaderOffset)
+            {
+                Name = name;
+                IsDirectory = isDirectory;
+                Flags = flags;
+                Method = method;
+                Crc32 = crc32;
+                CompressedSize = compressedSize;
+                UncompressedSize = uncompressedSize;
+                LocalHeaderOffset = localHeaderOffset;
+            }
+        }
+
+        private static Dictionary<string, byte[]> ReadAndValidateZipParts(byte[] raw, long maxUnpackedBytes, CancellationToken ct)
+        {
+            if (raw.Length < 22)
+            {
+                throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+            }
+
+            int eocdOffset = -1;
+            int minEocdOffset = Math.Max(0, raw.Length - 22 - 65535);
+            for (int i = raw.Length - 22; i >= minEocdOffset; i--)
+            {
+                if (raw[i] == 0x50 && raw[i + 1] == 0x4B && raw[i + 2] == 0x05 && raw[i + 3] == 0x06)
+                {
+                    ushort commentLen = BitConverter.ToUInt16(raw, i + 20);
+                    if (i + 22 + commentLen == raw.Length)
                     {
-                        throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+                        eocdOffset = i;
+                        break;
                     }
-                    foreach (ZipArchiveEntry entry in entries)
+                }
+            }
+            if (eocdOffset < 0)
+            {
+                throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+            }
+
+            ushort diskNum = BitConverter.ToUInt16(raw, eocdOffset + 4);
+            ushort cdDiskNum = BitConverter.ToUInt16(raw, eocdOffset + 6);
+            ushort diskEntries = BitConverter.ToUInt16(raw, eocdOffset + 8);
+            ushort totalEntries = BitConverter.ToUInt16(raw, eocdOffset + 10);
+            uint cdSize = BitConverter.ToUInt32(raw, eocdOffset + 12);
+            uint cdOffset = BitConverter.ToUInt32(raw, eocdOffset + 16);
+
+            if (diskNum != 0 || cdDiskNum != 0 || diskEntries != totalEntries)
+            {
+                throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+            }
+            if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF)
+            {
+                throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+            }
+            if (totalEntries > 10000)
+            {
+                throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+            }
+            if ((long)cdOffset + cdSize > eocdOffset)
+            {
+                throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+            }
+
+            List<ZipEntryRecord> records = new List<ZipEntryRecord>(totalEntries);
+            HashSet<string> seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long declaredTotal = 0;
+            long pos = cdOffset;
+            long cdEnd = cdOffset + (long)cdSize;
+
+            for (int i = 0; i < totalEntries; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (pos + 46 > cdEnd)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+                int off = (int)pos;
+                if (raw[off] != 0x50 || raw[off + 1] != 0x4B || raw[off + 2] != 0x01 || raw[off + 3] != 0x02)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+
+                ushort flags = BitConverter.ToUInt16(raw, off + 8);
+                ushort method = BitConverter.ToUInt16(raw, off + 10);
+                uint crc = BitConverter.ToUInt32(raw, off + 16);
+                uint compSize = BitConverter.ToUInt32(raw, off + 20);
+                uint uncompSize = BitConverter.ToUInt32(raw, off + 24);
+                ushort nameLen = BitConverter.ToUInt16(raw, off + 28);
+                ushort extraLen = BitConverter.ToUInt16(raw, off + 30);
+                ushort commentLen = BitConverter.ToUInt16(raw, off + 32);
+                uint localOffset = BitConverter.ToUInt32(raw, off + 42);
+
+                if (pos + 46 + nameLen + extraLen + commentLen > cdEnd)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+                if ((flags & 0x01) != 0)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+                if (compSize == 0xFFFFFFFF || uncompSize == 0xFFFFFFFF || localOffset == 0xFFFFFFFF)
+                {
+                    throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+                }
+                if (method != 0 && method != 8)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+
+                string entryName;
+                try
+                {
+                    entryName = StrictUtf8.GetString(raw, off + 46, nameLen);
+                }
+                catch (DecoderFallbackException ex)
+                {
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。", ex);
+                }
+
+                string normalizedName = ValidateZipEntryName(entryName, out bool isDirectory);
+                if (!seenNames.Add(normalizedName))
+                {
+                    throw new UsedBlockValidationException("Excel 包含重复部件，无法安全处理。");
+                }
+                if (uncompSize > maxUnpackedBytes || declaredTotal > maxUnpackedBytes - uncompSize)
+                {
+                    throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+                }
+                if (isDirectory && (uncompSize != 0 || compSize != 0))
+                {
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。");
+                }
+                declaredTotal += uncompSize;
+                records.Add(new ZipEntryRecord(entryName, isDirectory, flags, method, crc, compSize, uncompSize, localOffset));
+                pos += 46L + nameLen + extraLen + commentLen;
+            }
+            if (pos != cdEnd)
+            {
+                throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+            }
+
+            Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(records.Count, StringComparer.Ordinal);
+            long actualTotal = 0;
+            byte[] chunk = new byte[65536];
+
+            foreach (ZipEntryRecord rec in records)
+            {
+                ct.ThrowIfCancellationRequested();
+                if ((long)rec.LocalHeaderOffset + 30 > cdOffset)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+                int lh = (int)rec.LocalHeaderOffset;
+                if (raw[lh] != 0x50 || raw[lh + 1] != 0x4B || raw[lh + 2] != 0x03 || raw[lh + 3] != 0x04)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+
+                ushort lhMethod = BitConverter.ToUInt16(raw, lh + 8);
+                uint lhCrc = BitConverter.ToUInt32(raw, lh + 14);
+                uint lhCompSize = BitConverter.ToUInt32(raw, lh + 18);
+                uint lhUncompSize = BitConverter.ToUInt32(raw, lh + 22);
+                ushort lhNameLen = BitConverter.ToUInt16(raw, lh + 26);
+                ushort lhExtraLen = BitConverter.ToUInt16(raw, lh + 28);
+
+                long dataOffset = (long)lh + 30 + lhNameLen + lhExtraLen;
+                if (dataOffset > cdOffset || rec.CompressedSize > cdOffset - dataOffset)
+                {
+                    throw new UsedBlockValidationException("无法打开 Excel。请使用未加密的 .xlsx 文件。");
+                }
+                string localName;
+                try
+                {
+                    localName = StrictUtf8.GetString(raw, lh + 30, lhNameLen);
+                }
+                catch (DecoderFallbackException ex)
+                {
+                    throw new UsedBlockValidationException("Excel 包含不安全的部件路径，无法安全处理。", ex);
+                }
+                if (!string.Equals(localName, rec.Name, StringComparison.Ordinal) || lhMethod != rec.Method)
+                {
+                    throw new UsedBlockValidationException("Excel 部件头信息不一致，无法安全处理。");
+                }
+                if ((rec.Flags & 0x08) == 0 &&
+                    (lhCrc != rec.Crc32 || lhCompSize != rec.CompressedSize || lhUncompSize != rec.UncompressedSize))
+                {
+                    throw new UsedBlockValidationException("Excel 部件解压大小与声明不一致，无法安全处理。");
+                }
+
+                uint crcState = 0xFFFFFFFFu;
+                long entryActual = 0;
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    if (rec.Method == 0)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        if (parts.ContainsKey(entry.FullName))
+                        if (rec.CompressedSize != rec.UncompressedSize)
                         {
-                            throw new UsedBlockValidationException("Excel 包含重复部件，无法安全处理。");
+                            throw new UsedBlockValidationException("Excel 部件解压大小与声明不一致，无法安全处理。");
                         }
-                        using (Stream es = entry.Open())
-                        using (MemoryStream buffer = new MemoryStream())
+                        int remaining = (int)rec.CompressedSize;
+                        int cursor = (int)dataOffset;
+                        while (remaining > 0)
                         {
-                            byte[] chunk = new byte[65536];
+                            ct.ThrowIfCancellationRequested();
+                            int read = Math.Min(chunk.Length, remaining);
+                            if (read > maxUnpackedBytes - actualTotal || read > maxUnpackedBytes - entryActual)
+                            {
+                                throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
+                            }
+                            if (rec.IsDirectory || read > rec.UncompressedSize - entryActual)
+                            {
+                                throw new UsedBlockValidationException("Excel 部件解压大小与声明不一致，无法安全处理。");
+                            }
+                            crcState = UpdateCrc32(crcState, raw, cursor, read);
+                            buffer.Write(raw, cursor, read);
+                            cursor += read;
+                            remaining -= read;
+                            entryActual += read;
+                            actualTotal += read;
+                        }
+                    }
+                    else
+                    {
+                        using (MemoryStream compStream = new MemoryStream(raw, (int)dataOffset, (int)rec.CompressedSize, false))
+                        using (DeflateStream deflate = new DeflateStream(compStream, CompressionMode.Decompress))
+                        {
                             int read;
-                            long written = 0;
-                            while ((read = es.Read(chunk, 0, chunk.Length)) > 0)
+                            while ((read = deflate.Read(chunk, 0, chunk.Length)) > 0)
                             {
                                 ct.ThrowIfCancellationRequested();
-                                written += read;
-                                if (written > UblCommon.MaxUnpackedBytes)
+                                if (read > maxUnpackedBytes - actualTotal || read > maxUnpackedBytes - entryActual)
                                 {
                                     throw new UsedBlockValidationException("Excel 文件解压后过大，请使用仅含 block 清单的文件。");
                                 }
+                                if (rec.IsDirectory || read > rec.UncompressedSize - entryActual)
+                                {
+                                    throw new UsedBlockValidationException("Excel 部件解压大小与声明不一致，无法安全处理。");
+                                }
+                                crcState = UpdateCrc32(crcState, chunk, 0, read);
                                 buffer.Write(chunk, 0, read);
+                                entryActual += read;
+                                actualTotal += read;
                             }
-                            parts[entry.FullName] = buffer.ToArray();
                         }
                     }
+
+                    if (entryActual != rec.UncompressedSize)
+                    {
+                        throw new UsedBlockValidationException("Excel 部件解压大小与声明不一致，无法安全处理。");
+                    }
+                    uint finalCrc = crcState ^ 0xFFFFFFFFu;
+                    if (finalCrc != rec.Crc32)
+                    {
+                        throw new UsedBlockValidationException("Excel 部件校验失败，无法安全处理。");
+                    }
+                    parts[rec.Name] = buffer.ToArray();
                 }
+            }
+
+            return parts;
+        }
+
+        internal static UsedBlockWorkbook ReadWorkbook(byte[] raw, CancellationToken ct, long maxUnpackedBytes = UblCommon.MaxUnpackedBytes)
+        {
+            Dictionary<string, byte[]> parts;
+            try
+            {
+                parts = ReadAndValidateZipParts(raw, maxUnpackedBytes, ct);
             }
             catch (Exception ex)
             {
@@ -139,6 +529,8 @@ namespace Workbench.Core.UsedBlocks
             {
                 if (!parts.ContainsKey(required)) { throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "Excel 缺少必要部件：{0}。", required)); }
             }
+
+            ValidateAllRelationships(parts, ct);
 
             List<string> strings = new List<string>();
             if (parts.TryGetValue("xl/sharedStrings.xml", out byte[]? sstBytes))
@@ -158,14 +550,12 @@ namespace Workbench.Core.UsedBlocks
             XmlDocument relsDoc = UblXml.Load(parts["xl/_rels/workbook.xml.rels"]);
             foreach (XmlElement r in UblXml.Children(relsDoc.DocumentElement))
             {
-                if (r.GetAttribute("TargetMode") != "External")
+                EnsureInternalRelationship(r, "xl/_rels/workbook.xml.rels", "xl/workbook.xml");
+                string path = UblCommon.PartPath("xl/workbook.xml", r.GetAttribute("Target"));
+                relationships[r.GetAttribute("Id")] = path;
+                if (r.GetAttribute("Type").EndsWith("/theme", StringComparison.Ordinal) && parts.TryGetValue(path, out byte[]? themeBytes))
                 {
-                    string path = UblCommon.PartPath("xl/workbook.xml", r.GetAttribute("Target"));
-                    relationships[r.GetAttribute("Id")] = path;
-                    if (r.GetAttribute("Type").EndsWith("/theme", StringComparison.Ordinal) && parts.TryGetValue(path, out byte[]? themeBytes))
-                    {
-                        theme = UblXml.Load(themeBytes).DocumentElement;
-                    }
+                    theme = UblXml.Load(themeBytes).DocumentElement;
                 }
             }
 
@@ -189,9 +579,15 @@ namespace Workbench.Core.UsedBlocks
             string customPath = "docProps/custom.xml";
             foreach (XmlElement r in UblXml.Children(UblXml.Load(parts["_rels/.rels"]).DocumentElement))
             {
+                EnsureInternalRelationship(r, "_rels/.rels", string.Empty);
                 if (r.GetAttribute("Type").EndsWith("/custom-properties", StringComparison.Ordinal))
                 {
-                    customPath = UblCommon.PartPath("", r.HasAttribute("Target") ? r.GetAttribute("Target") : customPath);
+                    string resolved = UblCommon.PartPath(string.Empty, r.HasAttribute("Target") ? r.GetAttribute("Target") : customPath);
+                    if (string.IsNullOrEmpty(resolved))
+                    {
+                        throw new UsedBlockValidationException("Excel 自定义属性关系路径无效。");
+                    }
+                    customPath = resolved;
                 }
             }
 

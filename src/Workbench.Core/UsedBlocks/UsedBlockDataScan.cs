@@ -29,12 +29,14 @@ namespace Workbench.Core.UsedBlocks
 
         private readonly struct ScanFrame
         {
+            internal readonly string Root;
             internal readonly string Directory;
             internal readonly long? Die;
             internal readonly int Owner;
 
-            internal ScanFrame(string directory, long? die, int owner)
+            internal ScanFrame(string root, string directory, long? die, int owner)
             {
+                Root = root;
                 Directory = directory;
                 Die = die;
                 Owner = owner;
@@ -50,6 +52,98 @@ namespace Workbench.Core.UsedBlocks
                 full = full.Substring(0, full.Length - 1);
             }
             return full;
+        }
+
+        private static bool IsWithinValidatedRoot(string root, string candidate)
+        {
+            string normalizedRoot = TrimDirectoryEnd(root);
+            string normalizedCandidate = TrimDirectoryEnd(candidate);
+            if (string.Equals(normalizedRoot, normalizedCandidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            string prefix = normalizedRoot.EndsWith("\\", StringComparison.Ordinal) || normalizedRoot.EndsWith("/", StringComparison.Ordinal)
+                ? normalizedRoot
+                : normalizedRoot + Path.DirectorySeparatorChar;
+            return normalizedCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void ValidateNoReparseAncestors(string fullPath, string displayPath, bool requireDirectory)
+        {
+            string normalized = TrimDirectoryEnd(fullPath);
+            string pathRoot = Path.GetPathRoot(normalized) ?? string.Empty;
+            List<string> chain = new List<string>();
+            string? current = normalized;
+            while (!string.IsNullOrEmpty(current))
+            {
+                chain.Add(current);
+                if (!string.IsNullOrEmpty(pathRoot) && string.Equals(current, pathRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                string? parent;
+                try { parent = Path.GetDirectoryName(current); }
+                catch (Exception ex)
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：{1}", displayPath, ex.Message), ex);
+                }
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                current = parent;
+            }
+
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                string component = chain[i];
+                FileAttributes attrs;
+                try
+                {
+                    attrs = File.GetAttributes(component);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException || ex is DirectoryNotFoundException)
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：目录不存在或无法访问", displayPath), ex);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException || ex is ArgumentException || ex is NotSupportedException)
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：{1}", displayPath, ex.Message), ex);
+                }
+
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "测试数据目录不能是或位于重解析点路径下：{0}（命中：{1}）", displayPath, component));
+                }
+                if (requireDirectory && i == 0 && (attrs & FileAttributes.Directory) == 0)
+                {
+                    throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "请选择测试数据目录：{0}", displayPath));
+                }
+            }
+        }
+
+        private static bool TryValidateNonReparseDescendant(string validatedRoot, string fullPath, bool expectedDirectory, out string normalizedPath)
+        {
+            normalizedPath = TrimDirectoryEnd(Path.GetFullPath(fullPath));
+            if (!IsWithinValidatedRoot(validatedRoot, normalizedPath))
+            {
+                throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "扫描路径越出已验证目录范围：{0}", normalizedPath));
+            }
+            FileAttributes freshAttrs;
+            try
+            {
+                freshAttrs = File.GetAttributes(normalizedPath);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException)
+            {
+                throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法完整读取路径 {0}：{1}", normalizedPath, ex.Message), ex);
+            }
+            if ((freshAttrs & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+            bool actualDirectory = (freshAttrs & FileAttributes.Directory) != 0;
+            return actualDirectory == expectedDirectory;
         }
 
         private static long? DieNumber(string? directoryName, string fullPathForMessage)
@@ -106,14 +200,7 @@ namespace Workbench.Core.UsedBlocks
                     {
                         throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：{1}", path, ex.Message), ex);
                     }
-                    if (File.Exists(full))
-                    {
-                        throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "请选择测试数据目录：{0}", path));
-                    }
-                    if (!Directory.Exists(full))
-                    {
-                        throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "无法访问测试数据目录 {0}：目录不存在或无法访问", path));
-                    }
+                    ValidateNoReparseAncestors(full, path, requireDirectory: true);
                     if (selectedSet.Add(full)) { selected.Add(full); }
                 }
             }
@@ -168,11 +255,16 @@ namespace Workbench.Core.UsedBlocks
                 }
 
                 Stack<ScanFrame> pending = new Stack<ScanFrame>();
-                pending.Push(new ScanFrame(root, die, priority[root]));
+                pending.Push(new ScanFrame(root, root, die, priority[root]));
                 while (pending.Count > 0)
                 {
                     ct.ThrowIfCancellationRequested();
                     ScanFrame frame = pending.Pop();
+                    if (!IsWithinValidatedRoot(frame.Root, frame.Directory))
+                    {
+                        throw new UsedBlockValidationException(string.Format(CultureInfo.InvariantCulture, "扫描路径越出已验证目录范围：{0}", frame.Directory));
+                    }
+                    ValidateNoReparseAncestors(frame.Directory, frame.Directory, requireDirectory: true);
                     Dictionary<CeDieKey, HashSet<long>> blocksInSource = perSource[frame.Owner];
                     try
                     {
@@ -186,14 +278,21 @@ namespace Workbench.Core.UsedBlocks
                             if (isDir)
                             {
                                 if (isReparse) { continue; }
-                                string childPath = TrimDirectoryEnd(entry.FullName);
+                                if (!TryValidateNonReparseDescendant(frame.Root, entry.FullName, expectedDirectory: true, out string childPath))
+                                {
+                                    continue;
+                                }
                                 long? childDie = DieNumber(entry.Name, childPath);
                                 int childOwner = frame.Owner;
                                 if (priority.TryGetValue(childPath, out int po) && po < childOwner) { childOwner = po; }
-                                pending.Push(new ScanFrame(childPath, childDie.HasValue ? childDie : frame.Die, childOwner));
+                                pending.Push(new ScanFrame(frame.Root, childPath, childDie.HasValue ? childDie : frame.Die, childOwner));
                             }
                             else if (!isReparse && entry.Name.ToLowerInvariant().EndsWith(".csv", StringComparison.Ordinal))
                             {
+                                if (!TryValidateNonReparseDescendant(frame.Root, entry.FullName, expectedDirectory: false, out string filePath))
+                                {
+                                    continue;
+                                }
                                 csvCount++;
                                 long ce, block;
                                 try
@@ -204,7 +303,7 @@ namespace Workbench.Core.UsedBlocks
                                 }
                                 catch (UsedBlockValidationException vex)
                                 {
-                                    string example = entry.FullName + "（" + vex.Message + "）";
+                                    string example = filePath + "（" + vex.Message + "）";
                                     if (firstSkip == null) { firstSkip = example; }
                                     if (examples.Count < ExampleLimit) { examples.Add(example); }
                                     continue;

@@ -874,17 +874,24 @@ namespace Workbench.Tests.Desktop
 
                 host.Children.Add(view);
                 StaRunner.PumpLayout();
+                CancellationTokenSource? analyzeCts = view.Controller.CurrentCts;
+                Assert.NotNull(analyzeCts);
+                Assert.NotNull(view.Controller.ActiveTask);
+                int vmChangesAfterClose = 0;
                 window.Close();
+                view.ViewModel.PropertyChanged += (_, _) => vmChangesAfterClose++;
                 StaRunner.PumpLayout();
 
                 Assert.True(view.IsDisposed);
                 Assert.True(view.Controller.IsDisposed);
-                Assert.NotNull(view.Controller.CurrentCts);
-                Assert.True(view.Controller.CurrentCts!.IsCancellationRequested);
                 Assert.True(analyzeToken.IsCancellationRequested);
                 WaitTask(analyzeTask);
                 StaRunner.Pump(30);
                 Assert.False(view.ViewModel.Busy);
+                Assert.Null(view.Controller.ActiveTask);
+                Assert.Null(view.Controller.CurrentCts);
+                Assert.Throws<ObjectDisposedException>(() => _ = analyzeCts!.Token);
+                Assert.Equal(0, vmChangesAfterClose);
 
                 view.Controller.SetExcelPath(fx.InputXlsx);
                 Assert.Single(service.AnalyzeCalls);
@@ -926,16 +933,24 @@ namespace Workbench.Tests.Desktop
                     exportTask = view2.StartExportAsync(neverOut);
                     Assert.True(exportEntered);
                     Assert.True(view2.ViewModel.Busy);
+                    CancellationTokenSource? exportCts = view2.Controller.CurrentCts;
+                    Assert.NotNull(exportCts);
+                    Assert.NotNull(view2.Controller.ActiveTask);
 
+                    int exportVmChangesAfterClose = 0;
                     window2.Close();
+                    view2.ViewModel.PropertyChanged += (_, _) => exportVmChangesAfterClose++;
                     StaRunner.PumpLayout();
                     Assert.True(view2.IsDisposed);
-                    Assert.True(view2.Controller.CurrentCts!.IsCancellationRequested);
                     Assert.True(exportToken.IsCancellationRequested);
                     Assert.False(File.Exists(neverOut));
                     WaitTask(exportTask);
                     StaRunner.Pump(30);
                     Assert.False(view2.ViewModel.Busy);
+                    Assert.Null(view2.Controller.ActiveTask);
+                    Assert.Null(view2.Controller.CurrentCts);
+                    Assert.Throws<ObjectDisposedException>(() => _ = exportCts!.Token);
+                    Assert.Equal(0, exportVmChangesAfterClose);
                 }
                 finally
                 {
@@ -976,6 +991,49 @@ namespace Workbench.Tests.Desktop
             {
                 view.Dispose();
                 Assert.True(view.IsDisposed);
+                view.Dispose();
+            }
+        });
+
+        [Fact]
+        public void AnalyzeAndExportCompletion_ClearActiveTask_And_DisposeOperationCts() => StaRunner.Run(() =>
+        {
+            using var fx = new UsedBlocksFixture();
+            var service = new FakeUsedBlocksService();
+            var view = new UsedBlocksView(service, new FakeUsedBlocksDialogService());
+            try
+            {
+                PrepareLegacySmokeInputs(view, fx);
+
+                var analyzeGate = new TaskCompletionSource<UsedBlockAnalysisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                service.AnalyzeHandler = (call, _, _) => analyzeGate.Task;
+                Task analyzeTask = view.StartAnalyzeAsync();
+                CancellationTokenSource? analyzeCts = view.Controller.CurrentCts;
+                Assert.NotNull(analyzeCts);
+                Assert.NotNull(view.Controller.ActiveTask);
+
+                analyzeGate.SetResult(service.CreateSamplePlan(fx.InputXlsx, dataPaths: new[] { fx.D1 }));
+                WaitTask(analyzeTask);
+                Assert.Null(view.Controller.ActiveTask);
+                Assert.Null(view.Controller.CurrentCts);
+                Assert.Throws<ObjectDisposedException>(() => _ = analyzeCts!.Token);
+
+                var exportGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                service.ExportHandler = (call, _, _) => exportGate.Task;
+                string outPath = Path.Combine(fx.Root, "ownership_out.xlsx");
+                Task exportTask = view.StartExportAsync(outPath);
+                CancellationTokenSource? exportCts = view.Controller.CurrentCts;
+                Assert.NotNull(exportCts);
+                Assert.NotNull(view.Controller.ActiveTask);
+
+                exportGate.SetResult(outPath);
+                WaitTask(exportTask);
+                Assert.Null(view.Controller.ActiveTask);
+                Assert.Null(view.Controller.CurrentCts);
+                Assert.Throws<ObjectDisposedException>(() => _ = exportCts!.Token);
+            }
+            finally
+            {
                 view.Dispose();
             }
         });
