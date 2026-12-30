@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Workbench.Core.Contracts;
 using Workbench.Core.Links;
+using Workbench.Core.Shell;
 using Workbench.Core.Tasks;
 using Workbench.Core.Usage.Storage;
 using Workbench.Core.Usage.Sync;
@@ -69,10 +70,11 @@ namespace Workbench.Tests.Core.M5
         }
 
         [Fact]
-        public void FullStateWriteThenRollbackDrill_PreservesExtensionsBackupsAndPostWriteSnapshot()
+        public async Task FullStateWriteThenRollbackDrill_PreservesExtensionsBackupsAndPostWriteSnapshot()
         {
-            string liveDir = CreateSubDir("live");
-            string liveUsageDir = CreateSubDir(Path.Combine("live", "usage"));
+            string seedDir = CreateSubDir("legacy-seed");
+            string liveDir = Path.Combine(_tempDir, "live");
+            string liveUsageDir = Path.Combine(liveDir, "usage");
             string preBackupDir = Path.Combine(_tempDir, "pre-cutover-backup");
             string postSnapshotDir = Path.Combine(_tempDir, "post-write-snapshot");
             string rollbackCloneDir = Path.Combine(_tempDir, "rollback-clone");
@@ -197,7 +199,7 @@ namespace Workbench.Tests.Core.M5
                   "syncMessages": ["扫描完成"]
                 }
                 """;
-            File.WriteAllText(statePath, legacyStateJson, Utf8NoBom);
+            File.WriteAllText(Path.Combine(seedDir, "state.json"), legacyStateJson, Utf8NoBom);
 
             // 2. Seed realistic legacy links.json (v1 writable fields + extension fields).
             const string legacyLinksJson = """
@@ -232,56 +234,16 @@ namespace Workbench.Tests.Core.M5
                   ]
                 }
                 """;
-            File.WriteAllText(linksPath, legacyLinksJson, Utf8NoBom);
+            File.WriteAllText(Path.Combine(seedDir, "links.json"), legacyLinksJson, Utf8NoBom);
 
-            // 3. Seed usage.db (usage_schema_v1) + trae-usage-latest.json.
+            // 3. Exercise the legacy writers before opening anything with the C# stores.
+            await RunLegacyPhaseAsync("Seed", seedDir, liveDir);
             var usageStore = new UsageStore();
-            usageStore.InitializeDb(dbPath);
-            usageStore.SaveClaudeScan(
-                dbPath,
-                new[]
-                {
-                    new UsageEventRecord
-                    {
-                        Id = "ev-1",
-                        SessionId = "sess-1",
-                        TimestampUtc = "2026-12-24T01:00:00Z",
-                        Model = "claude-sonnet-4",
-                        InputTokens = 100,
-                        OutputTokens = 25,
-                        CacheWriteTokens = 10,
-                        CacheReadTokens = 15,
-                        CacheWrite1hTokens = 0,
-                        StopReason = "end_turn",
-                        CacheBreakdownKnown = true,
-                        IsFinal = true
-                    },
-                    new UsageEventRecord
-                    {
-                        Id = "ev-2",
-                        SessionId = "sess-2",
-                        TimestampUtc = "2026-12-23T02:00:00Z",
-                        Model = "claude-opus-4",
-                        InputTokens = 200,
-                        OutputTokens = 50,
-                        CacheWriteTokens = 20,
-                        CacheReadTokens = 30,
-                        CacheWrite1hTokens = 5,
-                        StopReason = "tool_use",
-                        CacheBreakdownKnown = true,
-                        IsFinal = true
-                    }
-                },
-                new Dictionary<string, UsageCursorState>
-                {
-                    [Path.Combine(liveUsageDir, "claude-session.jsonl")] = new UsageCursorState
-                    {
-                        CanonicalVersion = 3,
-                        Offset = 128,
-                        Size = 128,
-                        Boundary = "seed-boundary"
-                    }
-                });
+            string cursorPath = Path.Combine(liveUsageDir, "claude-session.jsonl");
+            UsageCursorState seedCursor = Assert.Single(usageStore.GetCursors(dbPath)).Value;
+            Assert.Equal("seed-boundary", seedCursor.Boundary);
+            Assert.Equal(128, seedCursor.Offset);
+            Assert.Equal(2, UsageSqliteClient.Query(dbPath, "SELECT id FROM usage_events").Count);
 
             usageStore.SaveTraeSnapshot(
                 dbPath,
@@ -360,7 +322,7 @@ namespace Workbench.Tests.Core.M5
                 skipSnapshot: true);
 
             // Freeze pre-cutover backup snapshot (must NEVER silently overwrite post-write state).
-            CopyDirectory(liveDir, preBackupDir);
+            CopyDrillSnapshot(liveDir, preBackupDir);
             string preStateSha = ComputeSha256Hex(Path.Combine(preBackupDir, "state.json"));
             string preLinksSha = ComputeSha256Hex(Path.Combine(preBackupDir, "links.json"));
             byte[] preStateBytes = File.ReadAllBytes(Path.Combine(preBackupDir, "state.json"));
@@ -376,6 +338,7 @@ namespace Workbench.Tests.Core.M5
             TaskModel nandTask = taskLoad.State.Tasks.Single(t => t.Id == "nand-1");
             nandTask.Title = "NAND 机台寿命验证（已编辑）";
             nandTask.Notes = "切流后更新备注";
+            nandTask.ExtensionData!["cutoverAudit"] = JsonSerializer.SerializeToElement(new { revision = 2 });
 
             TaskModel bakeTask = taskLoad.State.Tasks.Single(t => t.Id == "bake-1");
             bakeTask.Status = TaskStatusNames.Done;
@@ -438,7 +401,10 @@ namespace Workbench.Tests.Core.M5
             linkStore.Save(linkItems);
             Assert.Equal(preLinksBytes, File.ReadAllBytes(linkStore.BackupPath));
 
-            // Also record a post-cutover incremental Claude usage event to verify SQLite round-trip.
+            // Simulate an incremental C# scan and cursor advance after cutover.
+            seedCursor.Offset = 256;
+            seedCursor.Size = 256;
+            seedCursor.Boundary = "csharp-boundary";
             usageStore.SaveClaudeScan(
                 dbPath,
                 new[]
@@ -459,10 +425,10 @@ namespace Workbench.Tests.Core.M5
                         IsFinal = true
                     }
                 },
-                new Dictionary<string, UsageCursorState>());
+                new Dictionary<string, UsageCursorState> { [cursorPath] = seedCursor });
 
             // 5. Capture post-write snapshot before validating formats and rollback reload.
-            CopyDirectory(liveDir, postSnapshotDir);
+            CopyDrillSnapshot(liveDir, postSnapshotDir);
 
             // Verify UTF-8 no BOM, valid JSON/schema, backup preservation, and extension field retention.
             using (JsonDocument stateDoc = AssertUtf8NoBomAndValidJson(statePath))
@@ -538,7 +504,7 @@ namespace Workbench.Tests.Core.M5
             }
 
             // 6. Verify §6 rollback from POST-WRITE snapshot never reverts to pre-cutover backup.
-            CopyDirectory(postSnapshotDir, rollbackCloneDir);
+            CopyDrillSnapshot(postSnapshotDir, rollbackCloneDir);
             string rollbackStatePath = Path.Combine(rollbackCloneDir, "state.json");
             string rollbackLinksPath = Path.Combine(rollbackCloneDir, "links.json");
             string rollbackDbPath = Path.Combine(rollbackCloneDir, "usage", "usage.db");
@@ -596,12 +562,85 @@ namespace Workbench.Tests.Core.M5
             Assert.Equal(115.5m, traeView.Summary.BillableTokens);
             Assert.Equal(2, traeView.TotalRows);
 
+            // 7. Roll back to the actual legacy writers, editing only the post-write clone.
+            string[] backedUpFiles = { "state.json", "links.json", "usage/usage.db", "usage/trae-usage-latest.json" };
+            var backupHashes = backedUpFiles.ToDictionary(
+                name => name, name => ComputeSha256Hex(Path.Combine(preBackupDir, name)));
+            var postWriteHashes = backedUpFiles.ToDictionary(
+                name => name, name => ComputeSha256Hex(Path.Combine(postSnapshotDir, name)));
+            string originalRecovery = Assert.Single(Directory.GetFiles(rollbackCloneDir, "state.recovery-*.json"));
+            string recoveryHash = ComputeSha256Hex(originalRecovery);
+            await RunLegacyPhaseAsync("WriteBack", rollbackCloneDir);
+
+            var reopenedTaskStore = new TaskStateStore(rollbackCloneDir);
+            StateLoadResult reopenedTasks = reopenedTaskStore.Load();
+            Assert.False(reopenedTasks.RecoveryRequired);
+            Assert.False(reopenedTasks.RecoveredFromBackup);
+            Assert.Equal(new[] { "bake-1", "manual-added", "nand-1" }, reopenedTasks.State.Tasks.Select(t => t.Id).OrderBy(id => id));
+            TaskModel reopenedNand = reopenedTasks.State.Tasks.Single(t => t.Id == "nand-1");
+            Assert.Equal("NAND 机台寿命验证（已编辑）", reopenedNand.Title);
+            Assert.Equal("legacy write-back task note", reopenedNand.Notes);
+            Assert.Equal("lab-a", reopenedNand.ExtensionData!["taskExt"].GetProperty("owner").GetString());
+            Assert.True(reopenedNand.ExtensionData["taskExt"].GetProperty("flag").GetBoolean());
+            Assert.Equal(2, reopenedNand.ExtensionData["cutoverAudit"].GetProperty("revision").GetInt32());
+            Assert.Equal("keep-binding-ext", reopenedNand.Binding!.ExtensionData!["bindingExt"].GetString());
+            Assert.Equal("keep-bake-ext", reopenedTasks.State.Tasks.Single(t => t.Id == "bake-1").Bake!.ExtensionData!["bakeExt"].GetString());
+            Assert.Equal("legacy-ps51", reopenedTasks.State.ExtensionData!["rootMeta"].GetProperty("source").GetString());
+            Assert.Equal("keep-settings-ext", reopenedTasks.State.Settings.ExtensionData!["settingsExt"].GetString());
+            using (AssertUtf8NoBomAndValidJson(rollbackStatePath)) { }
+            Assert.Equal(preStateBytes, File.ReadAllBytes(reopenedTaskStore.BackupPath));
+            Assert.Equal(recoveryHash, ComputeSha256Hex(originalRecovery));
+
+            var reopenedLinkStore = new LinkStore(rollbackCloneDir);
+            var reopenedLinks = reopenedLinkStore.Load();
+            Assert.False(reopenedLinkStore.RecoveryRequired);
+            Assert.False(reopenedLinkStore.RecoveredFromBackup);
+            Assert.Equal(new[] { "link-added", "link-keep-edit" }, reopenedLinks.Select(i => i.Id).OrderBy(id => id));
+            LinkItem reopenedLink = reopenedLinks.Single(i => i.Id == "link-keep-edit");
+            Assert.Equal("研发 Wiki（已编辑）", reopenedLink.Name);
+            Assert.Equal("legacy write-back link note", reopenedLink.Note);
+            using (JsonDocument linksDoc = AssertUtf8NoBomAndValidJson(rollbackLinksPath))
+            {
+                JsonElement root = linksDoc.RootElement;
+                Assert.Equal("legacy-links-v1", root.GetProperty("schemaNote").GetString());
+                Assert.True(root.GetProperty("legacyTopFlag").GetProperty("frozen").GetBoolean());
+                JsonElement item = root.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetString() == reopenedLink.Id);
+                Assert.Equal("keep-item-ext", item.GetProperty("itemExt").GetString());
+                Assert.True(item.GetProperty("legacyPin").GetBoolean());
+            }
+            // Legacy LinkStore rotates its local backup normally. The frozen backup stays outside the write-back clone.
+            Assert.Equal(postWriteHashes["links.json"], ComputeSha256Hex(reopenedLinkStore.BackupPath));
+            Assert.Equal(preLinksBytes, File.ReadAllBytes(Path.Combine(postSnapshotDir, "links.backup.json")));
+            Assert.Equal(preStateBytes, File.ReadAllBytes(Path.Combine(postSnapshotDir, "state.backup.json")));
+            foreach (string name in backedUpFiles)
+            {
+                Assert.Equal(backupHashes[name], ComputeSha256Hex(Path.Combine(preBackupDir, name)));
+                Assert.Equal(postWriteHashes[name], ComputeSha256Hex(Path.Combine(postSnapshotDir, name)));
+            }
+            Assert.Equal(postWriteHashes["usage/trae-usage-latest.json"], ComputeSha256Hex(Path.Combine(rollbackCloneDir, "usage", "trae-usage-latest.json")));
+
+            var reopenedUsage = new UsageStore();
+            UsageViewData reopenedUsageView = reopenedUsage.GetClaudeView(
+                rollbackDbPath, new UsageQueryRequest { Range = UsageRangeNames.Days30, Page = 1, PageSize = 20 }, DrillNow);
+            Assert.Equal(4, reopenedUsageView.Summary.RequestCount);
+            Assert.Equal(657, reopenedUsageView.Summary.TotalTokens);
+            var events = UsageSqliteClient.Query(rollbackDbPath, "SELECT id, output_tokens FROM usage_events ORDER BY id");
+            Assert.Equal(new[] { "ev-1", "ev-2", "ev-3", "ev-legacy" }, events.Select(row => (string)row["id"]!));
+            Assert.Equal(new long[] { 30, 50, 10, 2 }, events.Select(row => Convert.ToInt64(row["output_tokens"], CultureInfo.InvariantCulture)));
+            var reopenedCursor = Assert.Single(reopenedUsage.GetCursors(rollbackDbPath));
+            Assert.Equal(cursorPath, reopenedCursor.Key);
+            Assert.Equal(3, reopenedCursor.Value.CanonicalVersion);
+            Assert.Equal(384, reopenedCursor.Value.Offset);
+            Assert.Equal(384, reopenedCursor.Value.Size);
+            Assert.Equal("legacy-writeback-boundary", reopenedCursor.Value.Boundary);
+            Assert.Equal("seed-trae-sig", reopenedUsage.GetTraeReport(rollbackDbPath)!.Signature);
+
             // Optional interop export used exclusively by tools/verify-cutover-rollback.ps1 inside %TEMP%.
             string? exportDir = Environment.GetEnvironmentVariable("WB_M5_EXPORT_DIR");
             if (!string.IsNullOrWhiteSpace(exportDir))
             {
                 string fullExport = Path.GetFullPath(exportDir);
-                CopyDirectory(postSnapshotDir, fullExport);
+                CopyDrillSnapshot(postSnapshotDir, fullExport);
                 string manifestJson = JsonSerializer.Serialize(new
                 {
                     nowUtc = DrillNow.ToString("o", CultureInfo.InvariantCulture),
@@ -1030,20 +1069,68 @@ namespace Workbench.Tests.Core.M5
             return Convert.ToHexString(hash);
         }
 
-        private static void CopyDirectory(string sourceDir, string targetDir)
+        private static void CopyDrillSnapshot(string sourceDir, string targetDir)
         {
-            Directory.CreateDirectory(targetDir);
-            foreach (string file in Directory.GetFiles(sourceDir))
+            Assert.True(SafeStateCopier.Copy(sourceDir, targetDir, includeBackups: true).VerifiedClean);
+            SafeStateCopier.BackupUsageDatabase(sourceDir, targetDir);
+            // Preserve the recovery copy known to be created by this fixture; generic copies omit it.
+            foreach (string recovery in Directory.GetFiles(sourceDir, "state.recovery-*.json"))
             {
-                string dest = Path.Combine(targetDir, Path.GetFileName(file));
-                File.Copy(file, dest, overwrite: true);
+                File.Copy(recovery, Path.Combine(targetDir, Path.GetFileName(recovery)));
+            }
+        }
+
+        private static async Task RunLegacyPhaseAsync(string phase, string fixtureDir, string? seedDestination = null)
+        {
+            DirectoryInfo? repo = new DirectoryInfo(AppContext.BaseDirectory);
+            while (repo != null && !File.Exists(Path.Combine(repo.FullName, "PersonalWorkbench.sln")))
+            {
+                repo = repo.Parent;
+            }
+            Assert.NotNull(repo);
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = StrictUtf8,
+                StandardErrorEncoding = StrictUtf8,
+                CreateNoWindow = true
+            };
+            foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                Path.Combine(repo!.FullName, "tools", "verify-cutover-rollback.ps1"), "-LegacyPhase", phase, "-FixtureDir", fixtureDir })
+            {
+                psi.ArgumentList.Add(argument);
+            }
+            if (seedDestination != null)
+            {
+                psi.ArgumentList.Add("-SeedDestination");
+                psi.ArgumentList.Add(seedDestination);
             }
 
-            foreach (string subDir in Directory.GetDirectories(sourceDir))
+            using Process child = Process.Start(psi)!;
+            child.StandardInput.Close();
+            Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = child.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
             {
-                string destSub = Path.Combine(targetDir, Path.GetFileName(subDir));
-                CopyDirectory(subDir, destSub);
+                await child.WaitForExitAsync(timeout.Token);
             }
+            finally
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync();
+                }
+            }
+            string output = await stdout;
+            string errors = await stderr;
+            Assert.True(child.ExitCode == 0, $"Legacy phase {phase} exited {child.ExitCode}: {output}{Environment.NewLine}{errors}");
+            Assert.Contains($"LEGACY_{phase.ToUpperInvariant()}_OK", output, StringComparison.Ordinal);
         }
 
         private sealed class FakeHttpMessageHandler : HttpMessageHandler

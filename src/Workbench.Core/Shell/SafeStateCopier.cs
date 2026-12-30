@@ -24,9 +24,6 @@ namespace Workbench.Core.Shell
             "preferences.json",
             "wpf-theme.json",
             "sync-cache.json",
-            "usage/usage.db",
-            "usage/usage.db-wal",
-            "usage/usage.db-shm",
             "usage/trae-usage-latest.json",
             "usage/settings.json"
         };
@@ -54,6 +51,8 @@ namespace Workbench.Core.Shell
 
             string fullSource = StartupPathGuard.NormalizeStateDirectory(sourceDir);
             string fullDestination = StartupPathGuard.NormalizeStateDirectory(destinationDir);
+            ReparsePointGuard.ValidatePath(fullSource);
+            ReparsePointGuard.ValidatePath(fullDestination);
 
             if (!Directory.Exists(fullSource))
             {
@@ -90,6 +89,15 @@ namespace Workbench.Core.Shell
             };
         }
 
+        /// <summary>Creates a SQLite snapshot at destinationDir/usage/usage.db.</summary>
+        /// <remarks>The destination database must be new. SQLite opens the source database read-only.</remarks>
+        public static void BackupUsageDatabase(string sourceDir, string destinationDir)
+        {
+            string source = Path.Combine(StartupPathGuard.NormalizeStateDirectory(sourceDir), UsageDirectoryName, "usage.db");
+            string destination = Path.Combine(StartupPathGuard.NormalizeStateDirectory(destinationDir), UsageDirectoryName, "usage.db");
+            UsageDatabaseBackup.Create(source, destination);
+        }
+
         private static void CopyDirectoryFiltered(
             DirectoryInfo currentDir,
             string prefix,
@@ -98,6 +106,7 @@ namespace Workbench.Core.Shell
             List<string> copied,
             List<string> skipped)
         {
+            ReparsePointGuard.ValidatePath(currentDir.FullName);
             foreach (FileSystemInfo entry in currentDir.EnumerateFileSystemInfos())
             {
                 string relativePath = string.IsNullOrEmpty(prefix)
@@ -135,13 +144,11 @@ namespace Workbench.Core.Shell
                     continue;
                 }
 
-                string targetPath = CombineRelativePath(fullDestination, relativePath);
-                EnsureDestinationParentSafe(fullDestination, relativePath);
-                if (File.Exists(targetPath) && IsReparsePoint(new FileInfo(targetPath)))
-                {
-                    throw new InvalidOperationException($"Refusing to overwrite reparse point in destination: {relativePath}");
-                }
-
+                string targetPath = Path.Combine(fullDestination, relativePath);
+                ReparsePointGuard.ValidatePath(targetPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+                ReparsePointGuard.ValidatePath(entry.FullName);
+                ReparsePointGuard.ValidatePath(targetPath);
                 File.Copy(entry.FullName, targetPath, overwrite: true);
                 copied.Add(relativePath);
             }
@@ -152,6 +159,7 @@ namespace Workbench.Core.Shell
             string prefix,
             List<string> violations)
         {
+            ReparsePointGuard.ValidatePath(currentDir.FullName);
             if (!currentDir.Exists)
             {
                 return;
@@ -163,13 +171,13 @@ namespace Workbench.Core.Shell
                     ? entry.Name
                     : prefix + "/" + entry.Name;
 
-                if (IsForbiddenRelativePath(relativePath))
+                if (IsReparsePoint(entry) || IsForbiddenRelativePath(relativePath))
                 {
                     violations.Add(relativePath);
                     continue;
                 }
 
-                if (entry is DirectoryInfo subDir && !IsReparsePoint(subDir))
+                if (entry is DirectoryInfo subDir)
                 {
                     VerifyDestinationClean(subDir, relativePath, violations);
                 }
@@ -227,7 +235,11 @@ namespace Workbench.Core.Shell
 
             if (name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) ||
                 name.EndsWith(".lock.info", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".db", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".db-shm", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".db-journal", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -238,39 +250,6 @@ namespace Workbench.Core.Shell
         private static bool IsReparsePoint(FileSystemInfo entry)
         {
             return (entry.Attributes & FileAttributes.ReparsePoint) != 0;
-        }
-
-        private static void EnsureDestinationParentSafe(string fullDestination, string relativePath)
-        {
-            string[] segments = relativePath.Split('/');
-            string current = fullDestination;
-            for (int i = 0; i < segments.Length - 1; i++)
-            {
-                current = Path.Combine(current, segments[i]);
-                if (Directory.Exists(current))
-                {
-                    if (IsReparsePoint(new DirectoryInfo(current)))
-                    {
-                        throw new InvalidOperationException($"Refusing to copy through reparse point directory in destination: {segments[i]}");
-                    }
-                }
-                else
-                {
-                    Directory.CreateDirectory(current);
-                }
-            }
-        }
-
-        private static string CombineRelativePath(string rootDir, string relativePath)
-        {
-            string[] segments = relativePath.Split('/');
-            string current = rootDir;
-            foreach (string segment in segments)
-            {
-                current = Path.Combine(current, segment);
-            }
-
-            return current;
         }
 
         private static bool IsSameOrSubdirectory(string rootDir, string candidateDir)

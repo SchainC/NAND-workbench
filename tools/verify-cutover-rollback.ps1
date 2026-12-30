@@ -1,5 +1,8 @@
 ﻿param(
-    [switch]$Build
+    [switch]$Build,
+    [ValidateSet('Seed', 'WriteBack')][string]$LegacyPhase,
+    [string]$FixtureDir,
+    [string]$SeedDestination
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +46,138 @@ function Get-FileSha256Hex([string]$Path) {
     }
 }
 
+# Internal subprocess modes called by MigrationRollbackTests. Only fixture paths in an
+# isolated, randomly named test root may be written by these legacy stores.
+if ($LegacyPhase) {
+    [Console]::OutputEncoding = $utf8NoBom
+    function Assert-NoDrillReparsePoint([string]$Path) {
+        $components = New-Object 'System.Collections.Generic.Stack[string]'
+        for ($current = $Path; $current; $current = [IO.Path]::GetDirectoryName($current)) {
+            $components.Push($current)
+        }
+        foreach ($component in $components) {
+            try { $attributes = [IO.File]::GetAttributes($component) }
+            catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return }
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to use a reparse point in the drill fixture: $component"
+            }
+        }
+    }
+
+    function Assert-DrillFixtureDir([string]$Path, [string]$ExpectedLeaf) {
+        if (-not [IO.Path]::IsPathRooted($Path)) { throw 'Expected an absolute drill fixture path.' }
+        $full = [IO.Path]::GetFullPath($Path)
+        $parent = [IO.Path]::GetDirectoryName($full)
+        if ([IO.Path]::GetFileName($full) -ne $ExpectedLeaf -or
+            [IO.Path]::GetFileName($parent) -notmatch '^wb-m5-rollback-tests-[0-9a-f]{32}$' -or
+            [IO.Path]::GetDirectoryName($parent) -ne [IO.Path]::GetTempPath().TrimEnd('\')) {
+            throw 'Legacy phases must run in an isolated MigrationRollbackTests fixture.'
+        }
+        Assert-NoDrillReparsePoint $full
+        foreach ($relative in @('state.json', 'state.json.tmp', 'state.backup.json', 'links.json', 'links.backup.json',
+                'usage\usage.db', 'usage\usage.db-wal', 'usage\usage.db-shm', 'usage\usage.db-journal')) {
+            Assert-NoDrillReparsePoint (Join-Path $full $relative)
+        }
+        return $full
+    }
+
+    . (Join-Path $repoRoot 'app\TaskStore.ps1')
+    . (Join-Path $repoRoot 'app\UsageStore.ps1')
+    Add-Type -Path (Join-Path $repoRoot 'app\lib\Workbench.Links.dll')
+
+    if ($LegacyPhase -eq 'Seed') {
+        $FixtureDir = Assert-DrillFixtureDir $FixtureDir 'legacy-seed'
+        $SeedDestination = Assert-DrillFixtureDir $SeedDestination 'live'
+        if ([IO.Path]::GetDirectoryName($FixtureDir) -ne [IO.Path]::GetDirectoryName($SeedDestination) -or
+            (Test-Path -LiteralPath $SeedDestination)) {
+            throw 'Legacy seed destination must be a new sibling fixture directory.'
+        }
+        $taskLoad = Load-WbState $FixtureDir
+        if ($taskLoad.RecoveryRequired -or $taskLoad.Recovered -or $taskLoad.State.tasks.Count -ne 3) {
+            throw 'Legacy task store could not read the seed fixture.'
+        }
+        Save-WbState -Dir $SeedDestination -State $taskLoad.State
+        $store = New-Object Workbench.Links.LinkStore($FixtureDir)
+        $links = $store.Load()
+        if ($store.RecoveryRequired -or $store.RecoveredFromBackup -or $links.Count -ne 2) {
+            throw 'Legacy link store could not read the seed fixture.'
+        }
+        $store.Save([Workbench.Links.LinkItem[]]$links)
+        if ($store.RecoveryRequired) { throw $store.LastLoadError }
+        [IO.File]::Copy($store.FilePath, (Join-Path $SeedDestination 'links.json'))
+
+        $db = Join-Path $SeedDestination 'usage\usage.db'
+        $cursorPath = Join-Path $SeedDestination 'usage\claude-session.jsonl'
+        $cursors = @{}
+        $cursors[$cursorPath] = @{ CanonicalVersion = 3; Offset = 128; Size = 128; Boundary = 'seed-boundary' }
+        Save-WbUsageClaudeScan -DbPath $db -Cursors $cursors -Rows @(
+            @{ Id = 'ev-1'; SessionId = 'sess-1'; TimestampUtc = '2026-12-24T01:00:00Z'; Model = 'claude-sonnet-4';
+               InputTokens = 100; OutputTokens = 25; CacheWriteTokens = 10; CacheReadTokens = 15;
+               CacheWrite1hTokens = 0; StopReason = 'end_turn'; CacheBreakdownKnown = $true; IsFinal = $true }
+            @{ Id = 'ev-2'; SessionId = 'sess-2'; TimestampUtc = '2026-12-23T02:00:00Z'; Model = 'claude-opus-4';
+               InputTokens = 200; OutputTokens = 50; CacheWriteTokens = 20; CacheReadTokens = 30;
+               CacheWrite1hTokens = 5; StopReason = 'tool_use'; CacheBreakdownKnown = $true; IsFinal = $true }
+        )
+        Write-Output 'LEGACY_SEED_OK'
+        return
+    }
+
+    $FixtureDir = Assert-DrillFixtureDir $FixtureDir 'rollback-clone'
+    $taskLoad = Load-WbState $FixtureDir
+    $task = Find-WbTask $taskLoad.State 'nand-1'
+    if ($taskLoad.RecoveryRequired -or $taskLoad.Recovered -or $taskLoad.State.tasks.Count -ne 3 -or
+        $task.title -ne 'NAND 机台寿命验证（已编辑）' -or $task.taskExt.owner -ne 'lab-a' -or
+        $task.cutoverAudit.revision -ne 2 -or $task.binding.bindingExt -ne 'keep-binding-ext' -or
+        -not (Find-WbTask $taskLoad.State 'manual-added')) {
+        throw 'Legacy task store could not read C# changes and extensions.'
+    }
+    $task.notes = 'legacy write-back task note'
+    Save-WbState -Dir $FixtureDir -State $taskLoad.State -PreserveBackup
+
+    $store = New-Object Workbench.Links.LinkStore($FixtureDir)
+    $links = $store.Load()
+    $edited = @($links | Where-Object Id -eq 'link-keep-edit')
+    if ($store.RecoveryRequired -or $store.RecoveredFromBackup -or $links.Count -ne 2 -or
+        $edited.Count -ne 1 -or $edited[0].Name -ne '研发 Wiki（已编辑）' -or $links.Id -notcontains 'link-added') {
+        throw 'Legacy link store could not read C# changes through Workbench.Links.dll.'
+    }
+    $edited[0].Note = 'legacy write-back link note'
+    $store.Save([Workbench.Links.LinkItem[]]$links)
+    if ($store.RecoveryRequired) { throw $store.LastLoadError }
+    $reopened = @($store.Load() | Where-Object Id -eq 'link-keep-edit')
+    if ($store.RecoveryRequired -or $store.RecoveredFromBackup -or $reopened.Count -ne 1 -or
+        $reopened[0].Note -ne 'legacy write-back link note') {
+        throw 'Legacy link store could not reopen its write-back.'
+    }
+
+    $db = Join-Path $FixtureDir 'usage\usage.db'
+    $cursors = Get-WbUsageCursors -DbPath $db
+    if ($cursors.Count -ne 1) { throw 'Expected one C# usage cursor.' }
+    $cursorPath = @($cursors.Keys)[0]
+    if ($cursors[$cursorPath].Offset -ne 256 -or $cursors[$cursorPath].Boundary -ne 'csharp-boundary') {
+        throw 'Legacy usage store could not read the C# cursor advance.'
+    }
+    $events = @(Invoke-WbUsageQuery $db 'SELECT * FROM usage_events ORDER BY id' @())
+    if (($events.id -join ',') -ne 'ev-1,ev-2,ev-3' -or $events[0].output_tokens -ne 25) {
+        throw 'Legacy usage store could not read all post-cutover events.'
+    }
+    $first = $events[0]
+    $cursors[$cursorPath].Offset = 384
+    $cursors[$cursorPath].Size = 384
+    $cursors[$cursorPath].Boundary = 'legacy-writeback-boundary'
+    Save-WbUsageClaudeScan -DbPath $db -Cursors $cursors -Rows @(
+        @{ Id = $first.id; SessionId = $first.session_id; TimestampUtc = $first.timestamp_utc; Model = $first.model;
+           InputTokens = $first.input_tokens; OutputTokens = 30; CacheWriteTokens = $first.cache_write_tokens;
+           CacheReadTokens = $first.cache_read_tokens; CacheWrite1hTokens = $first.cache_write_1h_tokens;
+           StopReason = $first.stop_reason; CacheBreakdownKnown = [bool]$first.cache_breakdown_known; IsFinal = [bool]$first.is_final }
+        @{ Id = 'ev-legacy'; SessionId = 'sess-legacy'; TimestampUtc = '2026-12-24T02:00:00Z'; Model = 'claude-sonnet-4';
+           InputTokens = 100; OutputTokens = 2; CacheWriteTokens = 0; CacheReadTokens = 0;
+           CacheWrite1hTokens = 0; StopReason = 'end_turn'; CacheBreakdownKnown = $true; IsFinal = $true }
+    )
+    Write-Output 'LEGACY_WRITEBACK_OK'
+    return
+}
+
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('wb-m5-rollback-' + [Guid]::NewGuid().ToString('N'))
 $interopDir = Join-Path $tempRoot 'interop'
 $prevExportDir = $env:WB_M5_EXPORT_DIR
@@ -64,7 +199,7 @@ try {
         Write-Host '[1/4] 复用已构建的 Release 测试程序集。'
     }
 
-    Write-Host '[2/4] 执行 C# MigrationRollbackTests 演练并导出隔离样本...'
+    Write-Host '[2/4] 演练旧版 PowerShell 写入 → C# 写入 → 旧版回写 → C# 重开，并导出隔离样本...'
     $env:WB_M5_EXPORT_DIR = $interopDir
     & $dotnetExe test $solutionPath -c Release --no-build --filter 'FullyQualifiedName~MigrationRollbackTests'
     if ($LASTEXITCODE -ne 0) {

@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using Workbench.Desktop;
@@ -18,6 +20,96 @@ namespace Workbench.Tests
             Assert.Equal(Workbench.Core.Domain.PrototypeRenderMode.SoftwareOnly, opts.RenderMode);
             Assert.Equal(Workbench.Core.Domain.PrototypeTheme.Light, opts.InitialTheme);
             Assert.False(string.IsNullOrWhiteSpace(opts.StateDir));
+            Assert.False(opts.ExpectExistingData);
+        }
+
+        [Fact]
+        public void LaunchOptions_ParsesExpectExistingDataWithoutChangingOtherFlags()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "wb-desktop-options");
+            PrototypeLaunchOptions opts = PrototypeLaunchOptions.Parse(new[]
+            {
+                "--state-dir", path, "--expect-existing-data", "--no-tray", "--smoke"
+            });
+            Assert.Equal(path, opts.StateDir);
+            Assert.True(opts.ExpectExistingData);
+            Assert.True(opts.NoTray);
+            Assert.True(opts.SmokeMode);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task App_RefusesMissingExpectedDataOrReparsePathWithoutCreatingState(bool expectExisting)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "wb-desktop-startup-" + Guid.NewGuid().ToString("N"));
+            string stateDir = Path.Combine(root, "state");
+            string junction = Path.Combine(root, "junction");
+            string target = Path.Combine(root, "target");
+            Directory.CreateDirectory(root);
+            try
+            {
+                if (!expectExisting)
+                {
+                    Directory.CreateDirectory(target);
+                    var mklink = new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{target}\"")
+                    {
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    };
+                    using Process command = Process.Start(mklink)!;
+                    await command.WaitForExitAsync();
+                    Assert.Equal(0, command.ExitCode);
+                    stateDir = Path.Combine(junction, "state");
+                }
+
+                var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Workbench.Desktop.exe"))
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true
+                };
+                foreach (string arg in new[] { "--state-dir", stateDir, "--no-tray", "--smoke" })
+                {
+                    psi.ArgumentList.Add(arg);
+                }
+                if (expectExisting)
+                {
+                    psi.ArgumentList.Add("--expect-existing-data");
+                }
+                using Process app = Process.Start(psi)!;
+                Task<string> stderr = app.StandardError.ReadToEndAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                try
+                {
+                    await app.WaitForExitAsync(timeout.Token);
+                }
+                finally
+                {
+                    if (!app.HasExited)
+                    {
+                        app.Kill(entireProcessTree: true);
+                        await app.WaitForExitAsync();
+                    }
+                }
+                string diagnostic = await stderr;
+                Assert.True(app.ExitCode == Workbench.Core.Shell.StartupPathGuard.RefusedExitCode,
+                    $"Expected startup refusal, got exit code {app.ExitCode}: {diagnostic}");
+                Assert.Contains(expectExisting ? "state.json" : "reparse point", diagnostic, StringComparison.Ordinal);
+                Assert.False(Directory.Exists(stateDir));
+                if (!expectExisting)
+                {
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(junction))
+                {
+                    Directory.Delete(junction);
+                }
+                Directory.Delete(root, recursive: true);
+            }
         }
 
         [Fact]
