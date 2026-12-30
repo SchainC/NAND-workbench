@@ -1,0 +1,549 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using Workbench.Core.Common;
+using Workbench.Core.Shell;
+using Xunit;
+
+namespace Workbench.Tests.Core.M5
+{
+    [Trait("Category", "Core")]
+    public sealed class StartupAndLockTests : IDisposable
+    {
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        private readonly string _runDir;
+
+        public StartupAndLockTests()
+        {
+            _runDir = Path.Combine(Path.GetTempPath(), "wb-m5-lock-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_runDir);
+        }
+
+        public void Dispose()
+        {
+            CleanupReparsePoints(_runDir);
+            if (Directory.Exists(_runDir))
+            {
+                try { Directory.Delete(_runDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ResolveStateDirectory_EnforcesDeterministicPrecedenceAndNormalizesTrailingSeparator()
+        {
+            string cliDir = Path.Combine(_runDir, "cli") + Path.DirectorySeparatorChar;
+            string envDir = Path.Combine(_runDir, "env") + Path.DirectorySeparatorChar;
+            string prodDir = Path.Combine(_runDir, "prod") + Path.DirectorySeparatorChar;
+
+            var r1 = StartupPathGuard.ResolveStateDirectory(cliDir, envDir, prodDir);
+            Assert.Equal(StateDirectorySource.CliArgument, r1.Source);
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(cliDir)), r1.CanonicalStateDir);
+
+            var r2 = StartupPathGuard.ResolveStateDirectory("   ", envDir, prodDir);
+            Assert.Equal(StateDirectorySource.EnvironmentVariable, r2.Source);
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(envDir)), r2.CanonicalStateDir);
+
+            var r3 = StartupPathGuard.ResolveStateDirectory(null, "", prodDir);
+            Assert.Equal(StateDirectorySource.ExplicitProductionDir, r3.Source);
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(prodDir)), r3.CanonicalStateDir);
+
+            var r4 = StartupPathGuard.ResolveStateDirectory(null, "  ", null);
+            Assert.Equal(StateDirectorySource.PreviewDefault, r4.Source);
+            Assert.Equal(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "wb-cs-preview"))),
+                r4.CanonicalStateDir);
+        }
+
+        [Fact]
+        public void Evaluate_ExpectExistingData_RefusesMissingPartialOrEmptyWithoutCreatingDirectory()
+        {
+            string missingDir = Path.Combine(_runDir, "does-not-exist");
+            StartupPathCheckResult missingResult = StartupPathGuard.Evaluate(
+                cliStateDir: missingDir,
+                expectExistingData: true);
+
+            Assert.False(missingResult.CanProceed);
+            Assert.False(missingResult.HasExistingState);
+            Assert.False(Directory.Exists(missingDir));
+            Assert.Equal(3, missingResult.MissingExpectedFiles.Count);
+            Assert.False(string.IsNullOrWhiteSpace(missingResult.MissingExpectedDataWarning));
+            Assert.Contains(missingResult.CanonicalStateDir, missingResult.MissingExpectedDataWarning);
+            Assert.Contains("拒绝静默创建空状态目录", missingResult.MissingExpectedDataWarning);
+            Assert.Contains("state.json", missingResult.DiagnosticSummary);
+
+            string emptyDir = CreateSubDir("empty-state");
+            StartupPathCheckResult emptyResult = StartupPathGuard.Evaluate(
+                cliStateDir: emptyDir,
+                expectExistingData: true);
+
+            Assert.False(emptyResult.CanProceed);
+            Assert.False(emptyResult.HasExistingState);
+            Assert.Equal(new[] { "state.json", "links.json", "usage/usage.db" }, emptyResult.MissingExpectedFiles);
+            Assert.NotNull(emptyResult.MissingExpectedDataWarning);
+
+            string partialDir = CreateSubDir("partial-state");
+            WriteFile(partialDir, "state.json", "{}");
+            StartupPathCheckResult partialResult = StartupPathGuard.Evaluate(
+                cliStateDir: partialDir,
+                expectExistingData: true);
+
+            Assert.False(partialResult.CanProceed);
+            Assert.True(partialResult.HasExistingState);
+            Assert.Equal(new[] { "links.json", "usage/usage.db" }, partialResult.MissingExpectedFiles);
+            Assert.NotNull(partialResult.MissingExpectedDataWarning);
+
+            StartupPathCheckResult optionalResult = StartupPathGuard.Evaluate(
+                cliStateDir: emptyDir,
+                expectExistingData: false);
+
+            Assert.True(optionalResult.CanProceed);
+            Assert.False(optionalResult.HasExistingState);
+            Assert.Null(optionalResult.MissingExpectedDataWarning);
+            Assert.Contains(emptyDir, optionalResult.DiagnosticSummary);
+        }
+
+        [Fact]
+        public void Evaluate_AllExpectedFilesPresent_AllowsProceeding()
+        {
+            string fullDir = CreateSubDir("full-state");
+            WriteFile(fullDir, "state.json", "{}");
+            WriteFile(fullDir, "links.json", "{}");
+            WriteFile(fullDir, "usage/usage.db", "sqlite-placeholder");
+
+            StartupPathCheckResult result = StartupPathGuard.Evaluate(
+                cliStateDir: fullDir,
+                expectExistingData: true);
+
+            Assert.True(result.CanProceed);
+            Assert.True(result.HasExistingState);
+            Assert.Empty(result.MissingExpectedFiles);
+            Assert.Null(result.MissingExpectedDataWarning);
+            Assert.Contains("允许继续", result.DiagnosticSummary);
+        }
+
+        [Fact]
+        public void SafeStateCopier_CopiesOnlyAllowListAndExcludesSecretsLocksTempAndNestedCredentials()
+        {
+            string src = CreateSubDir("copy-src");
+            string dest = Path.Combine(_runDir, "copy-dest");
+
+            string[] expectedAllowed =
+            {
+                "state.json",
+                "links.json",
+                "preferences.json",
+                "wpf-theme.json",
+                "sync-cache.json",
+                "usage/usage.db",
+                "usage/usage.db-wal",
+                "usage/usage.db-shm",
+                "usage/trae-usage-latest.json",
+                "usage/settings.json"
+            };
+
+            foreach (string rel in expectedAllowed)
+            {
+                WriteFile(src, rel, "content:" + rel);
+            }
+
+            WriteFile(src, "state.backup.json", "backup-state");
+            WriteFile(src, "usage/settings.backup.json", "backup-settings");
+            WriteFile(src, "trae-credentials.backup.json", "secret-backup");
+            WriteFile(src, "usage/my-credential.backup.json", "secret-usage-backup");
+            WriteFile(src, "usage/trae-credentials.json", "TOP-SECRET");
+            WriteFile(src, "usage/trae-browser-profile/Default/Cookies", "BROWSER-COOKIE");
+            WriteFile(src, "usage/nested/api-credential-cache.json", "NESTED-SECRET");
+            WriteFile(src, "credentials-dump.json", "ROOT-SECRET");
+            WriteFile(src, ".workbench.lock", "");
+            WriteFile(src, ".workbench.lock.info", "{}");
+            WriteFile(src, "usage/trae-sync.lock", "");
+            WriteFile(src, "state.json.tmp", "partial");
+            WriteFile(src, "usage/export.tmp", "partial");
+            WriteFile(src, "notes.txt", "unrelated");
+            WriteFile(src, "extra-dir/data.json", "unrelated-dir");
+
+            SafeStateCopyResult defaultResult = SafeStateCopier.Copy(src, dest, includeBackups: false);
+
+            Assert.True(defaultResult.VerifiedClean);
+            Assert.Empty(defaultResult.Violations);
+            Assert.Equal(expectedAllowed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), defaultResult.CopiedFiles);
+            Assert.False(File.Exists(Path.Combine(dest, "state.backup.json")));
+            Assert.False(File.Exists(Path.Combine(dest, "usage", "settings.backup.json")));
+            Assert.False(File.Exists(Path.Combine(dest, "usage", "trae-credentials.json")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "usage", "trae-browser-profile")));
+            Assert.False(File.Exists(Path.Combine(dest, "credentials-dump.json")));
+            Assert.False(File.Exists(Path.Combine(dest, "usage", "nested", "api-credential-cache.json")));
+            Assert.False(File.Exists(Path.Combine(dest, ".workbench.lock")));
+            Assert.False(File.Exists(Path.Combine(dest, ".workbench.lock.info")));
+            Assert.False(File.Exists(Path.Combine(dest, "usage", "trae-sync.lock")));
+            Assert.False(File.Exists(Path.Combine(dest, "state.json.tmp")));
+            Assert.False(File.Exists(Path.Combine(dest, "usage", "export.tmp")));
+            Assert.False(File.Exists(Path.Combine(dest, "notes.txt")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "extra-dir")));
+
+            string destWithBackups = Path.Combine(_runDir, "copy-dest-backups");
+            SafeStateCopyResult backupResult = SafeStateCopier.Copy(src, destWithBackups, includeBackups: true);
+
+            Assert.True(backupResult.VerifiedClean);
+            Assert.True(File.Exists(Path.Combine(destWithBackups, "state.backup.json")));
+            Assert.True(File.Exists(Path.Combine(destWithBackups, "usage", "settings.backup.json")));
+            Assert.False(File.Exists(Path.Combine(destWithBackups, "trae-credentials.backup.json")));
+            Assert.False(File.Exists(Path.Combine(destWithBackups, "usage", "my-credential.backup.json")));
+        }
+
+        [Fact]
+        public void SafeStateCopier_DetectsPreExistingForbiddenFileInDestination()
+        {
+            string src = CreateSubDir("dirty-check-src");
+            string dest = CreateSubDir("dirty-check-dest");
+            WriteFile(src, "state.json", "{}");
+            WriteFile(dest, "usage/trae-credentials.json", "pre-existing-secret");
+
+            SafeStateCopyResult result = SafeStateCopier.Copy(src, dest);
+
+            Assert.False(result.VerifiedClean);
+            Assert.Contains("usage/trae-credentials.json", result.Violations);
+        }
+
+        [Fact]
+        public void SafeStateCopier_SkipsReparsePointJunctionSafely()
+        {
+            string src = CreateSubDir("junction-src");
+            string externalTarget = CreateSubDir("junction-target");
+            string dest = Path.Combine(_runDir, "junction-dest");
+
+            WriteFile(src, "state.json", "{}");
+            WriteFile(externalTarget, "usage.db", "linked-db");
+            WriteFile(externalTarget, "trae-credentials.json", "linked-secret");
+
+            string usageJunction = Path.Combine(src, "usage");
+            bool junctionCreated = TryCreateJunction(usageJunction, externalTarget);
+            Assert.True(junctionCreated, "Failed to create NTFS directory junction in temp folder.");
+
+            SafeStateCopyResult result = SafeStateCopier.Copy(src, dest);
+
+            Assert.True(result.VerifiedClean);
+            Assert.Equal(new[] { "state.json" }, result.CopiedFiles);
+            Assert.Contains("usage", result.SkippedEntries);
+            Assert.False(Directory.Exists(Path.Combine(dest, "usage")));
+        }
+
+        [Fact]
+        public void SafeStateCopier_RejectsSelfOrNestedDestinationAndMissingSource()
+        {
+            string src = CreateSubDir("invalid-copy-src");
+            Assert.Throws<ArgumentException>(() => SafeStateCopier.Copy(src, src));
+            Assert.Throws<ArgumentException>(() => SafeStateCopier.Copy(src, Path.Combine(src, "nested-dest")));
+            Assert.Throws<DirectoryNotFoundException>(() => SafeStateCopier.Copy(Path.Combine(_runDir, "missing-src"), Path.Combine(_runDir, "out")));
+        }
+
+        [Fact]
+        public void CrossSessionLockCoordinator_WritesOwnerInfoUtf8NoBomAndCleansUpOnDispose()
+        {
+            string stateDir = CreateSubDir("lock-basic") + Path.DirectorySeparatorChar;
+            string canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stateDir));
+
+            bool acquired = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? handle, out LockAcquireFailure? failure);
+
+            Assert.True(acquired);
+            Assert.Null(failure);
+            Assert.NotNull(handle);
+            Assert.Equal(canonical, handle!.StateDir);
+            Assert.Equal(SingleInstanceIdentity.GetMutexName(canonical), handle.MutexName);
+            Assert.Equal(SingleInstanceIdentity.GetWakeMessageName(canonical), handle.WakeMessageName);
+            Assert.Equal(SingleInstanceIdentity.DuplicateExitCode, CrossSessionLockCoordinator.DuplicateExitCode);
+            Assert.True(File.Exists(handle.LockFilePath));
+            Assert.True(File.Exists(handle.LockInfoFilePath));
+
+            byte[] rawBytes = ReadAllBytesShared(handle.LockInfoFilePath);
+            Assert.False(rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF);
+
+            string json = Utf8NoBom.GetString(rawBytes);
+            using (JsonDocument doc = JsonDocument.Parse(json))
+            {
+                JsonElement root = doc.RootElement;
+                Assert.Equal(Environment.ProcessId, root.GetProperty("pid").GetInt32());
+                Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("processName").GetString()));
+                Assert.Equal(Environment.MachineName, root.GetProperty("machineName").GetString());
+                Assert.True(root.TryGetProperty("acquiredUtc", out _));
+                Assert.Equal(canonical, root.GetProperty("stateDir").GetString());
+            }
+
+            string lockFile = handle.LockFilePath;
+            string infoFile = handle.LockInfoFilePath;
+
+            // Same-thread second acquire hits the exclusive directory lock and balances its re-entrant mutex release.
+            bool secondOk = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? second, out LockAcquireFailure? secondFailure);
+            Assert.False(secondOk);
+            Assert.Null(second);
+            Assert.NotNull(secondFailure);
+            Assert.Equal(LockFailureReason.DirectoryLockHeld, secondFailure!.Reason);
+            Assert.Equal(SingleInstanceIdentity.DuplicateExitCode, secondFailure.ExitCode);
+            Assert.NotNull(secondFailure.ExistingOwner);
+            Assert.Equal(Environment.ProcessId, secondFailure.ExistingOwner!.Pid);
+
+            handle.Dispose();
+            handle.Dispose();
+
+            Assert.False(File.Exists(lockFile));
+            Assert.False(File.Exists(infoFile));
+
+            // Subsequent acquire succeeds after disposal (confirming balanced mutex recursion count).
+            Assert.True(CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? reacquired, out LockAcquireFailure? reacquireFailure));
+            Assert.Null(reacquireFailure);
+            reacquired!.Dispose();
+            Assert.False(File.Exists(lockFile));
+            Assert.False(File.Exists(infoFile));
+        }
+
+        [Fact]
+        public void CrossSessionLockCoordinator_BlocksCrossThreadMutexContentionAndRecoversAfterRelease()
+        {
+            string stateDir = CreateSubDir("lock-cross-thread");
+            using var acquiredEvent = new ManualResetEventSlim(false);
+            using var releaseEvent = new ManualResetEventSlim(false);
+            Exception? workerError = null;
+
+            var holder = new Thread(() =>
+            {
+                try
+                {
+                    bool ok = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? h, out LockAcquireFailure? f);
+                    Assert.True(ok, f?.Message);
+                    using (h)
+                    {
+                        acquiredEvent.Set();
+                        Assert.True(releaseEvent.Wait(TimeSpan.FromSeconds(10)));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    workerError = ex;
+                    acquiredEvent.Set();
+                }
+            })
+            {
+                IsBackground = true
+            };
+
+            holder.Start();
+            Assert.True(acquiredEvent.Wait(TimeSpan.FromSeconds(10)));
+            Assert.Null(workerError);
+
+            bool contended = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? handle, out LockAcquireFailure? failure);
+            Assert.False(contended);
+            Assert.Null(handle);
+            Assert.NotNull(failure);
+            Assert.Equal(LockFailureReason.MutexHeld, failure!.Reason);
+            Assert.Equal(SingleInstanceIdentity.DuplicateExitCode, failure.ExitCode);
+            Assert.NotNull(failure.ExistingOwner);
+            Assert.Equal(Environment.ProcessId, failure.ExistingOwner!.Pid);
+
+            releaseEvent.Set();
+            Assert.True(holder.Join(TimeSpan.FromSeconds(10)));
+            Assert.Null(workerError);
+
+            Assert.True(CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? afterRelease, out LockAcquireFailure? afterFailure));
+            Assert.Null(afterFailure);
+            afterRelease!.Dispose();
+            Assert.False(File.Exists(Path.Combine(stateDir, CrossSessionLockCoordinator.LockFileName)));
+            Assert.False(File.Exists(Path.Combine(stateDir, CrossSessionLockCoordinator.LockInfoFileName)));
+        }
+
+        [Fact]
+        public void CrossSessionLockCoordinator_RejectsExternalDirectoryLockWithoutLeakingMutex()
+        {
+            string stateDir = CreateSubDir("lock-external-file");
+            using (StateDirectoryLock? externalLock = StateDirectoryLock.TryAcquire(stateDir))
+            {
+                Assert.NotNull(externalLock);
+
+                using var checkEvent = new ManualResetEventSlim(false);
+                LockAcquireFailure? failure = null;
+                bool ok = true;
+
+                var challenger = new Thread(() =>
+                {
+                    ok = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? h, out failure);
+                    h?.Dispose();
+                    checkEvent.Set();
+                });
+                challenger.Start();
+                Assert.True(checkEvent.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(challenger.Join(TimeSpan.FromSeconds(10)));
+
+                Assert.False(ok);
+                Assert.NotNull(failure);
+                Assert.Equal(LockFailureReason.DirectoryLockHeld, failure!.Reason);
+            }
+
+            // Verify mutex was released when directory lock contention failed.
+            using var postEvent = new ManualResetEventSlim(false);
+            bool postOk = false;
+            var successor = new Thread(() =>
+            {
+                postOk = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? h, out _);
+                h?.Dispose();
+                postEvent.Set();
+            });
+            successor.Start();
+            Assert.True(postEvent.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(successor.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(postOk);
+        }
+
+        [Fact]
+        public void CrossSessionLockCoordinator_RecoversAbandonedMutex()
+        {
+            string stateDir = CreateSubDir("lock-abandoned");
+            string mutexName = SingleInstanceIdentity.GetMutexName(stateDir);
+            using var heldEvent = new ManualResetEventSlim(false);
+
+            Mutex? abandonedHandle = null;
+            var abandoner = new Thread(() =>
+            {
+                // Intentionally abandon mutex on thread exit without calling ReleaseMutex.
+                abandonedHandle = new Mutex(initiallyOwned: true, name: mutexName, createdNew: out bool created);
+                Assert.True(created);
+                heldEvent.Set();
+                Thread.Sleep(50);
+            })
+            {
+                IsBackground = true
+            };
+
+            try
+            {
+                abandoner.Start();
+                Assert.True(heldEvent.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(abandoner.Join(TimeSpan.FromSeconds(10)));
+
+                bool acquired = CrossSessionLockCoordinator.TryAcquire(stateDir, out CrossSessionLockCoordinator? handle, out LockAcquireFailure? failure);
+                Assert.True(acquired, failure?.Message);
+                Assert.NotNull(handle);
+                Assert.True(handle!.RecoveredAbandonedMutex);
+
+                string lockFile = handle.LockFilePath;
+                string infoFile = handle.LockInfoFilePath;
+                handle.Dispose();
+
+                Assert.False(File.Exists(lockFile));
+                Assert.False(File.Exists(infoFile));
+            }
+            finally
+            {
+                abandonedHandle?.Dispose();
+            }
+        }
+
+        [Fact]
+        public void IsTraeSyncLockHeld_ProbesNonDestructivelyForAbsentUnlockedAndLockedStates()
+        {
+            string missingDir = Path.Combine(_runDir, "trae-missing");
+            Assert.False(CrossSessionLockCoordinator.IsTraeSyncLockHeld(missingDir));
+            Assert.False(Directory.Exists(missingDir));
+
+            string stateDir = CreateSubDir("trae-probe");
+            string usageDir = Path.Combine(stateDir, "usage");
+            string lockPath = Path.Combine(usageDir, "trae-sync.lock");
+
+            Assert.False(CrossSessionLockCoordinator.IsTraeSyncLockHeld(stateDir));
+            Assert.False(Directory.Exists(usageDir));
+            Assert.False(File.Exists(lockPath));
+
+            WriteFile(stateDir, "usage/trae-sync.lock", "sentinel");
+            Assert.False(CrossSessionLockCoordinator.IsTraeSyncLockHeld(stateDir));
+            Assert.True(File.Exists(lockPath));
+            Assert.Equal("sentinel", File.ReadAllText(lockPath, Utf8NoBom));
+
+            using (var activeLock = new FileStream(lockPath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                Assert.True(CrossSessionLockCoordinator.IsTraeSyncLockHeld(stateDir));
+            }
+
+            Assert.False(CrossSessionLockCoordinator.IsTraeSyncLockHeld(stateDir));
+            Assert.True(File.Exists(lockPath));
+        }
+
+        private string CreateSubDir(string name)
+        {
+            string path = Path.Combine(_runDir, name);
+            Directory.CreateDirectory(path);
+            return path;
+        }
+
+        private static void WriteFile(string rootDir, string relativePath, string content)
+        {
+            string fullPath = relativePath.Split('/').Aggregate(rootDir, Path.Combine);
+            string? parent = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parent))
+            {
+                Directory.CreateDirectory(parent);
+            }
+
+            File.WriteAllText(fullPath, content, Utf8NoBom);
+        }
+
+        private static byte[] ReadAllBytesShared(string path)
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var ms = new MemoryStream();
+            fs.CopyTo(ms);
+            return ms.ToArray();
+        }
+
+        private static bool TryCreateJunction(string linkPath, string targetPath)
+        {
+            var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Utf8NoBom,
+                StandardErrorEncoding = Utf8NoBom,
+                CreateNoWindow = true
+            };
+
+            using Process? process = Process.Start(psi);
+            if (process == null)
+            {
+                return false;
+            }
+
+            _ = process.StandardOutput.ReadToEnd();
+            _ = process.StandardError.ReadToEnd();
+            process.WaitForExit(10000);
+            return process.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+
+        private static void CleanupReparsePoints(string rootDir)
+        {
+            if (!Directory.Exists(rootDir))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (FileSystemInfo entry in new DirectoryInfo(rootDir).EnumerateFileSystemInfos())
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        entry.Delete();
+                    }
+                    else if (entry is DirectoryInfo subDir)
+                    {
+                        CleanupReparsePoints(subDir.FullName);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+}
