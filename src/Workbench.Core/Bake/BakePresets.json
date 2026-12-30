@@ -1,0 +1,12 @@
+{
+    "presets": [
+        { "condition": "40°C，1 年", "tempC": 125, "decimalHours": "3.21", "label": "3 小时 13 分钟", "minutes": 193 },
+        { "condition": "40°C，3 年", "tempC": 125, "decimalHours": "9.63", "label": "9 小时 38 分钟", "minutes": 578 },
+        { "condition": "30°C，1 年", "tempC": 125, "decimalHours": "0.94", "label": "0 小时 56 分钟", "minutes": 56 },
+        { "condition": "30°C，3 年", "tempC": 125, "decimalHours": "2.83", "label": "2 小时 50 分钟", "minutes": 170 },
+        { "condition": "40°C，1 年", "tempC": 100, "decimalHours": "22.55", "label": "22 小时 33 分钟", "minutes": 1353 },
+        { "condition": "40°C，3 年", "tempC": 100, "decimalHours": "67.65", "label": "67 小时 39 分钟", "minutes": 4059 },
+        { "condition": "30°C，1 年", "tempC": 100, "decimalHours": "6.62", "label": "6 小时 37 分钟", "minutes": 397 },
+        { "condition": "30°C，3 年", "tempC": 100, "decimalHours": "19.87", "label": "19 小时 52 分钟", "minutes": 1192 }
+    ]
+}

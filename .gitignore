@@ -3,7 +3,8 @@ node_modules/
 dist/
 build/
 out/
-bin/obj/
+bin/
+obj/
 __pycache__/
 *.pyc
 .venv/
