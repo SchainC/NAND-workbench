@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -12,9 +14,12 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Workbench.Core.Contracts;
+using Workbench.Core.Usage.Presentation;
+using Workbench.Core.Usage.Storage;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Links;
 using Workbench.Desktop.Features.Overview;
@@ -78,11 +83,13 @@ namespace Workbench.Desktop.Diagnostics
         public int TodoSeedCount { get; init; }
         public int LinkSeedCount { get; init; }
         public int RealizedTodoDataGridRows { get; init; }
+        public int WaitFrameTimeouts { get; init; }
         public bool StrictBudgets { get; init; }
         public List<ScenarioBenchmarkResult> Scenarios { get; init; } = new List<ScenarioBenchmarkResult>();
         public List<string> Errors { get; init; } = new List<string>();
 
-        public bool AllChecksPassed => Errors.Count == 0 && Scenarios.Count == 5 && Scenarios.All(s => s.ChecksPassed);
+        public bool AllChecksPassed => Errors.Count == 0 && WaitFrameTimeouts == 0 &&
+            Scenarios.Count == 5 && Scenarios.All(s => s.ChecksPassed);
         public bool AllBudgetsMet => Scenarios.Count == 5 && Scenarios.All(s => s.BudgetMet);
         public bool Passed => AllChecksPassed && AllBudgetsMet;
 
@@ -115,8 +122,8 @@ namespace Workbench.Desktop.Diagnostics
                 OsVersion, DotNetVersion, DpiScale, RenderMode, WpfRenderTier, IsRemoteSession));
             sb.AppendLine(string.Format(
                 CultureInfo.InvariantCulture,
-                "State: {0} | LoadedPages={1} | Tasks={2} | Links={3} | RealizedTodoRows={4}",
-                StateDirMode, LoadedPageCount, TodoSeedCount, LinkSeedCount, RealizedTodoDataGridRows));
+                "State: {0} | LoadedPages={1} | Tasks={2} | Links={3} | RealizedTodoRows={4} | WaitFrameTimeouts={5}",
+                StateDirMode, LoadedPageCount, TodoSeedCount, LinkSeedCount, RealizedTodoDataGridRows, WaitFrameTimeouts));
             sb.AppendLine();
             sb.AppendLine(string.Format(
                 CultureInfo.InvariantCulture,
@@ -250,6 +257,7 @@ namespace Workbench.Desktop.Diagnostics
             WorkbenchServices? services = null;
             MainWindow? window = null;
             Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+            var renderFrames = new RenderFrameWaiter(dispatcher);
 
             try
             {
@@ -263,7 +271,23 @@ namespace Workbench.Desktop.Diagnostics
                 Directory.CreateDirectory(ubDir);
                 Directory.CreateDirectory(usageDir);
 
-                services = WorkbenchServices.CreateDefault(tempRoot);
+                var usagePipeline = new BenchmarkUsagePipeline();
+                var scanner = new BenchmarkClaudeScanner();
+                var usedBlocksService = new CancellableDropWrapper(new Workbench.Core.UsedBlocks.UsedBlocksService());
+                services = new WorkbenchServices(
+                    new Workbench.Core.Shell.PreferencesStore(tempRoot),
+                    new Workbench.Core.Links.LinkStore(tempRoot),
+                    Workbench.Core.Links.LinkValidation.Default,
+                    new Workbench.Core.Links.LinkLauncher(),
+                    new Workbench.Core.Links.LinkLayoutPlanner(),
+                    new Workbench.Core.TaskGrid.TaskRowSync(),
+                    taskCoordinator: new Workbench.Core.Tasks.TaskStateCoordinator(new Workbench.Core.Tasks.TaskStateStore(tempRoot)),
+                    usedBlocksService: usedBlocksService,
+                    usedBlocksDialogs: new NoOpUsedBlocksDialogs(),
+                    usageStore: usagePipeline,
+                    claudeUsageScanner: scanner,
+                    usagePresentationEngine: usagePipeline);
+                services.TaskCoordinator.Load();
 
                 // Seed synthetic bookmarks (5 groups x 10 items = 50)
                 seededLinkCount = SeedLinks(services.LinkStore, groupCount: 5, itemsPerGroup: 10);
@@ -277,7 +301,9 @@ namespace Workbench.Desktop.Diagnostics
                 int seededUsageEvents = SeedUsage(services.UsageStore, usageDbPath, usageSettingsPath, claudeDir);
 
                 // Seed synthetic Claude JSONL files for Scenario 5 background scanning
-                int seededJsonlFiles = SeedClaudeJsonlFixtures(claudeDir, fileCount: 16, linesPerFile: 120);
+                const int jsonlFiles = 48;
+                const int linesPerFile = 1200;
+                SeedClaudeJsonlFixtures(claudeDir, jsonlFiles, linesPerFile);
 
                 // Seed synthetic UsedBlocks files for Scenario 4 population and Scenario 5 drop/cancel checks
                 (string ubSampleDir, string ubSampleScript, string ubFakeExcel) = SeedUsedBlocksFixtures(ubDir);
@@ -295,7 +321,7 @@ namespace Workbench.Desktop.Diagnostics
                 window.ApplyTheme(WorkbenchTheme.Light, persist: false);
                 window.Show();
                 PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
-                WaitNextRenderFrame(window, dispatcher);
+                renderFrames.WaitNextRenderFrame(window);
 
                 DpiScale dpi = VisualTreeHelper.GetDpi(window);
                 dpiScale = string.Format(CultureInfo.InvariantCulture, "{0:0.##}x ({1:0.##}y)", dpi.DpiScaleX, dpi.DpiScaleY);
@@ -320,35 +346,30 @@ namespace Workbench.Desktop.Diagnostics
                 usedBlocks.ViewModel.SetExcelPath(ubFakeExcel);
                 usedBlocks.ViewModel.AddDataPaths(new[] { ubSampleDir });
                 usedBlocks.ViewModel.AddScriptFiles(new[] { ubSampleScript });
+                usage.ViewModel.SetRange(UsageRangeNames.Days7);
                 usage.RefreshPage();
-                long usageWarmDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-                while (usage.ViewModel.DetailRows.Count == 0 && Stopwatch.GetTimestamp() < usageWarmDeadline)
-                {
-                    PumpToPriority(dispatcher, DispatcherPriority.Background);
-                    Thread.Sleep(5);
-                }
-                PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
+                WaitFor(dispatcher, () => !usage.IsQueryLoading && usage.ViewModel.DetailRows.Count > 0, "Usage warmup");
 
                 // Scenario 1: 50 Bookmarks (5 groups x 10 items, 3 columns) Hot Refresh
-                scenarios.Add(RunScenario1LinksHotRefresh(window, links, dispatcher, opts, seededLinkCount));
+                scenarios.Add(RunScenario1LinksHotRefresh(window, links, dispatcher, renderFrames, opts, seededLinkCount));
 
                 // Scenario 2: Loaded 9-Page Switching
                 scenarios.Add(RunScenario2LoadedPageSwitching(
-                    window, overview, todo, usage, usedBlocks, initialPages, dispatcher, opts));
+                    window, overview, todo, usage, usedBlocks, initialPages, dispatcher, renderFrames, opts));
 
                 // Scenario 3: 500 Todo Items Filtering + Virtualization
                 ScenarioBenchmarkResult s3 = RunScenario3TodoFiltering(
-                    window, todo, dispatcher, opts, seededTaskCount, out realizedTodoRows);
+                    window, todo, dispatcher, renderFrames, opts, seededTaskCount, out realizedTodoRows);
                 scenarios.Add(s3);
 
                 // Scenario 4: Loaded 9-Page Theme Switch (Light <-> Dark)
                 scenarios.Add(RunScenario4ThemeSwitch(
-                    window, overview, todo, links, usage, usedBlocks, dispatcher, opts, seededUsageEvents));
+                    window, overview, todo, links, usage, usedBlocks, dispatcher, renderFrames, opts, seededUsageEvents));
 
                 // Scenario 5: Background Scan / Import UI Responsiveness + Cancellation + Teardown
                 ScenarioBenchmarkResult s5 = RunScenario5BackgroundResponsiveness(
-                    window, services, overview, todo, links, usage, usedBlocks,
-                    claudeDir, usageDbPath, ubSampleDir, ubFakeExcel, ubSampleScript, dispatcher, opts, seededJsonlFiles);
+                    window, todo, links, usage, usedBlocks, scanner, usagePipeline, usedBlocksService,
+                    claudeDir, ubDir, dispatcher, renderFrames, opts, seededTaskCount, jsonlFiles, linesPerFile);
                 scenarios.Add(s5);
             }
             catch (Exception ex)
@@ -385,6 +406,7 @@ namespace Workbench.Desktop.Diagnostics
                 TodoSeedCount = seededTaskCount,
                 LinkSeedCount = seededLinkCount,
                 RealizedTodoDataGridRows = realizedTodoRows,
+                WaitFrameTimeouts = renderFrames.Timeouts,
                 StrictBudgets = opts.StrictBudgets,
                 Scenarios = scenarios,
                 Errors = errors
@@ -395,13 +417,14 @@ namespace Workbench.Desktop.Diagnostics
             MainWindow window,
             LinksView links,
             Dispatcher dispatcher,
+            RenderFrameWaiter renderFrames,
             FullBenchmarkOptions opts,
             int seededLinkCount)
         {
             window.NavigateTo(WorkbenchPageId.Links);
             links.UpdateLayout();
             PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
-            WaitNextRenderFrame(window, dispatcher);
+            renderFrames.WaitNextRenderFrame(window);
 
             long genBefore = links.ViewModel.LayoutGeneration;
             IEnumerable<LinkColumnView>? vmSourceBefore = links.ViewModel.ColumnsItemsSource;
@@ -423,7 +446,7 @@ namespace Workbench.Desktop.Diagnostics
                 links.UpdateLayout();
                 PumpToPriority(dispatcher, DispatcherPriority.Render);
                 long layoutDone = Stopwatch.GetTimestamp();
-                WaitNextRenderFrame(window, dispatcher);
+                renderFrames.WaitNextRenderFrame(window);
                 long frameDone = Stopwatch.GetTimestamp();
 
                 if (links.ViewModel.LayoutGeneration != genBefore ||
@@ -492,6 +515,7 @@ namespace Workbench.Desktop.Diagnostics
             UsedBlocksView usedBlocks,
             Dictionary<WorkbenchPageId, FrameworkElement> initialPages,
             Dispatcher dispatcher,
+            RenderFrameWaiter renderFrames,
             FullBenchmarkOptions opts)
         {
             object? ovPrimarySrc = overview.PrimaryGrid.ItemsSource;
@@ -538,7 +562,7 @@ namespace Workbench.Desktop.Diagnostics
                         if (window.ActivePageView != null) window.ActivePageView.UpdateLayout();
                         PumpToPriority(dispatcher, DispatcherPriority.Render);
                         long layoutDone = Stopwatch.GetTimestamp();
-                        WaitNextRenderFrame(window, dispatcher);
+                        renderFrames.WaitNextRenderFrame(window);
                         long frameDone = Stopwatch.GetTimestamp();
 
                         if (window.PageCache.Count != AllPageIds.Length ||
@@ -591,7 +615,8 @@ namespace Workbench.Desktop.Diagnostics
                 ["ZeroNewPageInstantiations"] = zeroNewPages &&
                     AllPageIds.All(id => window.PageCache.TryGetValue(id, out FrameworkElement? el) && ReferenceEquals(el, initialPages[id])),
                 ["ZeroItemsSourceSwaps"] = zeroSourceSwaps,
-                ["ZeroResets_OverviewTodoUsedBlocks"] = ovTodoUbWatchers.ResetCount == 0
+                ["ZeroResets_OverviewTodoUsedBlocks"] = ovTodoUbWatchers.ResetCount == 0,
+                ["ZeroUsageResets"] = usageWatchers.ResetCount == 0
             };
 
             var notes = new List<string>
@@ -624,6 +649,7 @@ namespace Workbench.Desktop.Diagnostics
             MainWindow window,
             TodoView todo,
             Dispatcher dispatcher,
+            RenderFrameWaiter renderFrames,
             FullBenchmarkOptions opts,
             int seededTaskCount,
             out int realizedRows)
@@ -633,7 +659,7 @@ namespace Workbench.Desktop.Diagnostics
             todo.TodoSearch.Text = string.Empty;
             todo.UpdateLayout();
             PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
-            WaitNextRenderFrame(window, dispatcher);
+            renderFrames.WaitNextRenderFrame(window);
 
             int totalUnfiltered = todo.PrimaryRows.Count;
             object? sourceBefore = todo.PrimaryGrid.ItemsSource;
@@ -659,7 +685,7 @@ namespace Workbench.Desktop.Diagnostics
                 todo.UpdateLayout();
                 PumpToPriority(dispatcher, DispatcherPriority.Render);
                 long layoutDone = Stopwatch.GetTimestamp();
-                WaitNextRenderFrame(window, dispatcher);
+                renderFrames.WaitNextRenderFrame(window);
                 long frameDone = Stopwatch.GetTimestamp();
 
                 if (!ReferenceEquals(sourceBefore, todo.PrimaryGrid.ItemsSource))
@@ -679,7 +705,7 @@ namespace Workbench.Desktop.Diagnostics
             todo.TodoSearch.Text = string.Empty;
             todo.UpdateLayout();
             PumpToPriority(dispatcher, DispatcherPriority.Render);
-            WaitNextRenderFrame(window, dispatcher);
+            renderFrames.WaitNextRenderFrame(window);
             int realizedAfterReset = CountVisualDescendants<DataGridRow>(todo.PrimaryGrid);
             realizedRows = Math.Max(realizedRows, realizedAfterReset);
 
@@ -728,6 +754,7 @@ namespace Workbench.Desktop.Diagnostics
             UsageView usage,
             UsedBlocksView usedBlocks,
             Dispatcher dispatcher,
+            RenderFrameWaiter renderFrames,
             FullBenchmarkOptions opts,
             int seededUsageEvents)
         {
@@ -736,7 +763,7 @@ namespace Workbench.Desktop.Diagnostics
             window.ApplyTheme(WorkbenchTheme.Light, persist: false);
             window.UpdateLayout();
             PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
-            WaitNextRenderFrame(window, dispatcher);
+            renderFrames.WaitNextRenderFrame(window);
 
             Color lightCanvas = TryReadBrushColor(window, "Brush.Canvas");
 
@@ -786,7 +813,7 @@ namespace Workbench.Desktop.Diagnostics
                     window.UpdateLayout();
                     PumpToPriority(dispatcher, DispatcherPriority.Render);
                     long layoutDone = Stopwatch.GetTimestamp();
-                    WaitNextRenderFrame(window, dispatcher);
+                    renderFrames.WaitNextRenderFrame(window);
                     long frameDone = Stopwatch.GetTimestamp();
 
                     if (next == WorkbenchTheme.Dark)
@@ -871,257 +898,169 @@ namespace Workbench.Desktop.Diagnostics
             };
         }
 
+        private const string StaleModelA = "bench-query-a";
+        private const string StaleModelB = "bench-query-b";
+        private const double TodoUnderLoadP50BudgetMs = 100.0;
+
         private static ScenarioBenchmarkResult RunScenario5BackgroundResponsiveness(
-            MainWindow window,
-            WorkbenchServices services,
-            OverviewView overview,
-            TodoView todo,
-            LinksView links,
-            UsageView usage,
-            UsedBlocksView usedBlocks,
-            string claudeDir,
-            string usageDbPath,
-            string ubSampleDir,
-            string ubFakeExcel,
-            string ubSampleScript,
-            Dispatcher dispatcher,
-            FullBenchmarkOptions opts,
-            int seededJsonlFiles)
+            MainWindow window, TodoView todo, LinksView links, UsageView usage, UsedBlocksView usedBlocks,
+            BenchmarkClaudeScanner scanner, BenchmarkUsagePipeline pipeline, CancellableDropWrapper usedBlocksService,
+            string claudeDir, string ubDir, Dispatcher dispatcher, RenderFrameWaiter renderFrames,
+            FullBenchmarkOptions opts, int seededTaskCount, int jsonlFiles, int linesPerFile)
         {
-            // Navigate to Todo so UI input feedback exercises real search box dispatch under background load.
             window.NavigateTo(WorkbenchPageId.Todo);
             todo.SetFilter(TaskFilterBucket.All);
-            todo.TodoSearch.Text = string.Empty;
+            int performanceMatches = (seededTaskCount + 4) / 5;
+            int prefixMatches = (Math.Min(seededTaskCount, 99) + 4) / 5;
+            int narrowMatches = (Math.Min(seededTaskCount, 9) + 4) / 5;
+            var todoQueries = new (string Query, int Expected)[]
+            {
+                ("性能", performanceMatches),
+                ("性能 基准任务 #00", prefixMatches),
+                ("性能 基准任务 #000", narrowMatches),
+                ("性能 基准任务 #0001", Math.Min(1, seededTaskCount)),
+                ("性能 基准任务 #00010", 0),
+                ("性能 基准任务 #0001", Math.Min(1, seededTaskCount)),
+                ("性能 基准任务 #000", narrowMatches),
+                ("性能 基准任务 #00", prefixMatches),
+                ("性能", performanceMatches),
+                ("NAND", Enumerable.Range(0, seededTaskCount).Count(i => i % 12 == 0 && i % 5 != 0 && i % 10 != 1)),
+                ("Alpha", (seededTaskCount + 8) / 10)
+            };
+            foreach (var (query, _) in todoQueries)
+            {
+                todo.TodoSearch.Text = query;
+                ApplicationCommands.SelectAll.Execute(null, todo.TodoSearch);
+                todo.UpdateLayout();
+            }
+            todo.TodoSearch.Text = "基准任务";
             todo.UpdateLayout();
             PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
 
-            // Snapshot prior UI and store state
-            int priorTodoCount = todo.PrimaryRows.Count;
-            int priorOverviewCount = overview.PrimaryRows.Count + overview.SecondaryRows.Count;
-            long priorLinksGen = links.ViewModel.LayoutGeneration;
-            int priorUsageDetailCount = usage.ViewModel.DetailRows.Count;
-            int priorUsageDbTotal = services.UsageStore.GetClaudeView(
-                usageDbPath,
-                new UsageQueryRequest { Range = UsageRangeNames.Today, App = UsageAppNames.Claude, Page = 1, PageSize = 20 },
-                DateTimeOffset.Now).TotalRows;
-            string priorStatusText = window.StatusTextBlock.Text;
-            string priorUbStatus = usedBlocks.ViewModel.StatusText;
-            int priorUbDataCount = usedBlocks.ViewModel.DataItems.Count;
-            int priorUbJobsCount = usedBlocks.ViewModel.Jobs.Count;
+            usage.ViewModel.SetApp(UsageAppNames.Claude);
+            usage.RefreshPage();
+            WaitFor(dispatcher, () => !usage.IsQueryLoading, "Claude page before manual refresh");
 
-            using var scanCts = new CancellationTokenSource();
-            var scanStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int scanIterations = 0;
-            int scannedEventCount = 0;
-            int guardedCallbacksSkipped = 0;
-            int staleOverwrites = 0;
-            bool scanWasActiveDuringSampling = true;
+            var samples = new List<double>();
+            var frameSamples = new List<double>();
+            var todoSamples = new List<double>();
+            bool inputApplied = true;
+            bool todoApplied = true;
+            int inputCount = Math.Max(1, opts.BgScanSamples - 1);
+            int samplesDuringScan = 0;
+            int samplesDuringSave = 0;
+            int activeTodoSamples = 0;
 
-            Task scanTask = Task.Run(async () =>
+            void ApplyInput()
             {
-                CancellationToken ct = scanCts.Token;
-                var emptyCursors = new Dictionary<string, UsageCursorState>(StringComparer.Ordinal);
-                while (!ct.IsCancellationRequested)
-                {
-                    scanStarted.TrySetResult(true);
-                    UsageClaudeScanResult res = services.ClaudeUsageScanner.Scan(claudeDir, emptyCursors, ct);
-                    Interlocked.Increment(ref scanIterations);
-                    Interlocked.Add(ref scannedEventCount, res.Rows.Count);
-                    _ = dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-                    {
-                        if (ct.IsCancellationRequested)
-                        {
-                            // Properly guarded background callback: ignores cancelled scan output.
-                            Interlocked.Increment(ref guardedCallbacksSkipped);
-                            return;
-                        }
-                    }));
-                    await Task.Yield();
-                }
-            }, scanCts.Token);
-
-            // Wait for background scan to actually begin on thread pool
-            var startDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-            while (!scanStarted.Task.IsCompleted && Stopwatch.GetTimestamp() < startDeadline)
-            {
-                PumpToPriority(dispatcher, DispatcherPriority.Background);
-                Thread.Sleep(2);
-            }
-
-            // Measure pure UI input-queue dispatch & visual feedback latency while ClaudeUsageScanner runs concurrently.
-            int sampleCount = Math.Max(1, opts.BgScanSamples);
-            var samples = new List<double>(sampleCount);
-            var frameSamples = new List<double>(sampleCount);
-            var todoUnderLoadSamples = new List<double>(3);
-            string[] probeHints = { "后台扫描响应探测 #1", "后台扫描响应探测 #2", "后台扫描响应探测 #3" };
-
-            try
-            {
-                for (int i = 0; i < sampleCount; i++)
-                {
-                    if (scanTask.IsCompleted) scanWasActiveDuringSampling = false;
-                    string probe = probeHints[i % probeHints.Length];
-                    long start = Stopwatch.GetTimestamp();
-                    long inputDone = start;
-
-                    var frame = new DispatcherFrame();
-                    dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-                    {
-                        window.StatusTextBlock.Text = probe;
-                        window.StatusTextBlock.UpdateLayout();
-                        inputDone = Stopwatch.GetTimestamp();
-                        frame.Continue = false;
-                    }));
-                    Dispatcher.PushFrame(frame);
-
-                    WaitNextRenderFrame(window, dispatcher);
-                    long frameDone = Stopwatch.GetTimestamp();
-
-                    samples.Add(ElapsedMs(start, inputDone));
-                    frameSamples.Add(ElapsedMs(start, frameDone));
-                }
-
-                // Also record 3 real 500-item Todo search samples under active background load for reference.
-                string[] todoProbes = { "性能", "Alpha", string.Empty };
-                foreach (string query in todoProbes)
-                {
-                    long tStart = Stopwatch.GetTimestamp();
-                    long tDone = tStart;
-                    var frame = new DispatcherFrame();
-                    dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-                    {
-                        todo.TodoSearch.Text = query;
-                        todo.UpdateLayout();
-                        tDone = Stopwatch.GetTimestamp();
-                        frame.Continue = false;
-                    }));
-                    Dispatcher.PushFrame(frame);
-                    todoUnderLoadSamples.Add(ElapsedMs(tStart, tDone));
-                }
-                if (Volatile.Read(ref scanIterations) == 0)
-                {
-                    long iterDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-                    while (Volatile.Read(ref scanIterations) == 0 && Stopwatch.GetTimestamp() < iterDeadline)
-                    {
-                        PumpToPriority(dispatcher, DispatcherPriority.Background);
-                        Thread.Sleep(5);
-                    }
-                    if (Volatile.Read(ref scanIterations) > 0)
-                    {
-                        Thread.Sleep(5);
-                    }
-                }
-            }
-            finally
-            {
-                scanCts.Cancel();
-            }
-
-            // Wait cleanly for background scan termination and drain queued background callbacks
-            bool scanStoppedCleanly = false;
-            try
-            {
-                var stopDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-                while (!scanTask.IsCompleted && Stopwatch.GetTimestamp() < stopDeadline)
-                {
-                    PumpToPriority(dispatcher, DispatcherPriority.Background);
-                    Thread.Sleep(2);
-                }
-
-                if (scanTask.IsCompleted)
-                {
-                    try
-                    {
-                        scanTask.GetAwaiter().GetResult();
-                        scanStoppedCleanly = true;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        scanStoppedCleanly = true;
-                    }
-                    catch
-                    {
-                        scanStoppedCleanly = false;
-                    }
-                }
-            }
-            finally
-            {
-                // Restore Todo search box and status text back to prior state
-                todo.TodoSearch.Text = string.Empty;
-                window.StatusTextBlock.Text = priorStatusText;
+                todo.TodoSearch.Select(0, 0);
+                ApplicationCommands.SelectAll.Execute(null, todo.TodoSearch);
                 todo.UpdateLayout();
-                PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
+                inputApplied &= todo.TodoSearch.Text.Length > 0 &&
+                    todo.TodoSearch.SelectionLength == todo.TodoSearch.Text.Length;
             }
 
-            // Verify UsedBlocksController mid-flight cancellation preserves prior UI state and leaves zero active tasks
-            bool ubCancelPreservedState = VerifyUsedBlocksCancellation(
-                services.UsedBlocksService, ubFakeExcel, ubSampleDir, ubSampleScript, dispatcher, out string ubCancelDetail);
-
-            // Verify post-cancel invariants across main window views and isolated stores
-            int afterTodoCount = todo.PrimaryRows.Count;
-            int afterOverviewCount = overview.PrimaryRows.Count + overview.SecondaryRows.Count;
-            long afterLinksGen = links.ViewModel.LayoutGeneration;
-            int afterUsageDetailCount = usage.ViewModel.DetailRows.Count;
-            int afterUsageDbTotal = services.UsageStore.GetClaudeView(
-                usageDbPath,
-                new UsageQueryRequest { Range = UsageRangeNames.Today, App = UsageAppNames.Claude, Page = 1, PageSize = 20 },
-                DateTimeOffset.Now).TotalRows;
-
-            if (afterUsageDbTotal != priorUsageDbTotal)
+            DispatcherOperation<double>? commitInput = null;
+            void OnUsageSnapshotChanged(object? sender, NotifyCollectionChangedEventArgs e)
             {
-                staleOverwrites += Math.Abs(afterUsageDbTotal - priorUsageDbTotal);
+                if (commitInput != null) return;
+                // Queue an input while UsageView is applying its snapshot on this dispatcher.
+                long queued = Stopwatch.GetTimestamp();
+                commitInput = dispatcher.InvokeAsync(() =>
+                {
+                    ApplyInput();
+                    return ElapsedMs(queued, Stopwatch.GetTimestamp());
+                }, DispatcherPriority.Input);
             }
 
-            bool priorUiStateIntact =
-                afterTodoCount == priorTodoCount &&
-                afterOverviewCount == priorOverviewCount &&
-                afterLinksGen == priorLinksGen &&
-                afterUsageDetailCount == priorUsageDetailCount &&
-                string.Equals(window.StatusTextBlock.Text, priorStatusText, StringComparison.Ordinal) &&
-                string.Equals(usedBlocks.ViewModel.StatusText, priorUbStatus, StringComparison.Ordinal) &&
-                usedBlocks.ViewModel.DataItems.Count == priorUbDataCount &&
-                usedBlocks.ViewModel.Jobs.Count == priorUbJobsCount;
+            usage.ViewModel.DetailRows.CollectionChanged += OnUsageSnapshotChanged;
+            usage.TriggerManualRefresh();
+            double commitInputMs;
+            try
+            {
+                WaitFor(dispatcher, () => scanner.ScanEntered.Task.IsCompletedSuccessfully, "first real Claude file scan");
+                scanner.ContinueScan.TrySetResult(true);
 
-            bool staleOverwriteZero = staleOverwrites == 0;
+                int todoIndex = 0;
+                for (int i = 0; i < inputCount; i++)
+                {
+                    if (i == inputCount / 2 || !scanner.ScanInProgress || pipeline.ImportReady.Task.IsCompleted)
+                    {
+                        WaitFor(dispatcher, () => pipeline.ImportReady.Task.IsCompletedSuccessfully, "real SQLite import ready");
+                        pipeline.ContinueImport.TrySetResult(true);
+                        WaitFor(dispatcher, () => pipeline.ImportInProgress || pipeline.ImportFinished, "real SQLite import started");
+                    }
+                    if (pipeline.ImportInProgress) samplesDuringSave++;
+                    else if (scanner.ScanInProgress) samplesDuringScan++;
 
-            // Verify main window teardown stops all timers and disposes cached pages cleanly
-            bool mainUbIdleBeforeClose = usedBlocks.Controller.ActiveTask == null && !usedBlocks.ViewModel.Busy;
-            window.ForceClose();
-            PumpToPriority(dispatcher, DispatcherPriority.Background);
-            bool zeroLingeringTimers =
-                mainUbIdleBeforeClose &&
-                !window.UiTimer.IsEnabled &&
-                !window.SyncTimer.IsEnabled &&
-                !window.IsSyncRunning &&
-                !links.ViewModel.SearchDebounceTimer.IsEnabled &&
-                !links.ViewModel.LaunchTimer.IsEnabled &&
-                usedBlocks.IsDisposed;
+                    long start = Stopwatch.GetTimestamp();
+                    dispatcher.Invoke(ApplyInput, DispatcherPriority.Input);
+                    samples.Add(ElapsedMs(start, Stopwatch.GetTimestamp()));
 
+                    renderFrames.WaitNextRenderFrame(window);
+                    frameSamples.Add(ElapsedMs(start, Stopwatch.GetTimestamp()));
+
+                    // Interleave the searches with input probes while the import is live.
+                    while (todoIndex < todoQueries.Length && i >= todoIndex * inputCount / todoQueries.Length)
+                    {
+                        (string query, int expected) = todoQueries[todoIndex++];
+                        if (scanner.ScanInProgress || pipeline.ImportInProgress) activeTodoSamples++;
+                        start = Stopwatch.GetTimestamp();
+                        dispatcher.Invoke(() =>
+                        {
+                            todo.TodoSearch.Text = query;
+                            todo.UpdateLayout();
+                        }, DispatcherPriority.Input);
+                        todoSamples.Add(ElapsedMs(start, Stopwatch.GetTimestamp()));
+                        todoApplied &= todo.Rows.Count == expected;
+                    }
+                }
+
+                WaitFor(dispatcher, () => !usage.ViewModel.Busy && !usage.IsQueryLoading &&
+                    commitInput?.Task.IsCompletedSuccessfully == true, "Claude import snapshot and queued input");
+                commitInputMs = commitInput!.Task.GetAwaiter().GetResult();
+            }
+            finally
+            {
+                usage.ViewModel.DetailRows.CollectionChanged -= OnUsageSnapshotChanged;
+                scanner.ContinueScan.TrySetResult(true);
+                pipeline.ContinueImport.TrySetResult(true);
+                todo.TodoSearch.Text = string.Empty;
+            }
+
+            window.NavigateTo(WorkbenchPageId.Usage);
+            renderFrames.WaitNextRenderFrame(window);
+            string dbPath = usage.ViewModel.DbPath;
+            int expectedImported = jsonlFiles * linesPerFile;
+            var cursors = pipeline.GetCursors(dbPath);
+            string newestId = $"msg-{jsonlFiles}-{linesPerFile}";
+            long imported = (long)UsageSqliteClient.Query(dbPath,
+                "SELECT COUNT(*) AS count FROM usage_events WHERE id LIKE 'msg-%'").Single()["count"]!;
+            var newest = UsageSqliteClient.Query(dbPath,
+                "SELECT model,input_tokens,output_tokens FROM usage_events WHERE id=?", new object?[] { newestId }).SingleOrDefault();
+            bool realUsagePipelineRan =
+                pipeline.ImportedRows == expectedImported && imported == expectedImported &&
+                newest != null && Equals(newest["model"], "claude-sonnet-4-5") &&
+                Equals(newest["input_tokens"], 100L + linesPerFile - 1) &&
+                Equals(newest["output_tokens"], 50L + (linesPerFile - 1) % 30) &&
+                cursors.Count == jsonlFiles && cursors.All(pair => pair.Value.Offset == new FileInfo(pair.Key).Length) &&
+                ReferenceEquals(usage.UsageGrid.ItemsSource, usage.ViewModel.DetailRows) &&
+                usage.ViewModel.DetailRows.FirstOrDefault()?.Id == newestId && usage.UsageStatus.Text == "Claude 用量已同步。";
+
+            var priorDatabase = ReadUsageDatabaseState(dbPath);
+            bool staleDiscarded = VerifyStaleQueryDiscarded(usage, pipeline, dispatcher, renderFrames, window) &&
+                ReadUsageDatabaseState(dbPath) == priorDatabase && UsageDatabaseHasIntegrity(dbPath);
+
+            var (hostCancelled, stateIntact, timersStopped) = VerifyHostCloseCancellation(
+                window, links, usage, usedBlocks, scanner, usedBlocksService, claudeDir, ubDir, dispatcher);
+            stateIntact &= ReadUsageDatabaseState(dbPath) == priorDatabase && UsageDatabaseHasIntegrity(dbPath);
+
+            bool measuredUnderLoad = samplesDuringScan + samplesDuringSave == samples.Count &&
+                (inputCount == 1 || samplesDuringScan > 0) && samplesDuringSave > 0 && activeTodoSamples == todoSamples.Count;
+            if (opts.BgScanSamples > 1) samples.Add(commitInputMs);
             (double p50, double p95, double max) = Summarize(samples);
             (double fp50, double fp95, double fmax) = Summarize(frameSamples);
-            (double tp50, _, double tmax) = Summarize(todoUnderLoadSamples);
-
-            var checks = new Dictionary<string, bool>(StringComparer.Ordinal)
-            {
-                ["ScanStartedAndActive"] = scanWasActiveDuringSampling && scanIterations > 0 && scannedEventCount > 0,
-                ["ScanCancelledCleanly"] = scanStoppedCleanly && scanTask.IsCompleted && !scanTask.IsFaulted,
-                ["StaleOverwriteZero"] = staleOverwriteZero,
-                ["PriorUiStateIntact"] = priorUiStateIntact,
-                ["UsedBlocksCancelPreservedState"] = ubCancelPreservedState,
-                ["ZeroLingeringTimersAfterClose"] = zeroLingeringTimers
-            };
-
-            var notes = new List<string>
-            {
-                string.Format(CultureInfo.InvariantCulture,
-                    "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Todo500FilterUnderLoad: P50={3:F2}ms Max={4:F2}ms",
-                    fp50, fp95, fmax, tp50, tmax),
-                string.Format(CultureInfo.InvariantCulture,
-                    "ClaudeScan: Files={0}, Iterations={1}, ParsedEvents={2}, GuardedSkippedAfterCancel={3}, StaleOverwrites={4}, UbCancel={5}",
-                    seededJsonlFiles, scanIterations, scannedEventCount, guardedCallbacksSkipped, staleOverwrites, ubCancelDetail)
-            };
-
+            (double tp50, double tp95, double tmax) = Summarize(todoSamples);
             return new ScenarioBenchmarkResult
             {
                 ScenarioName = "S5: Bg Scan UI Responsiveness",
@@ -1130,63 +1069,331 @@ namespace Workbench.Desktop.Diagnostics
                 P95Ms = p95,
                 MaxMs = max,
                 BudgetMs = BackgroundResponsivenessBudgetMs,
-                Checks = checks,
-                Notes = notes,
+                Checks = new Dictionary<string, bool>(StringComparer.Ordinal)
+                {
+                    ["RealUsagePipelineRan"] = realUsagePipelineRan,
+                    ["ScanStartedAndActive"] = measuredUnderLoad,
+                    ["InputApplied"] = inputApplied,
+                    ["Todo500UnderLoadWithinBudget"] = todoApplied && tp50 <= TodoUnderLoadP50BudgetMs,
+                    ["RealStaleQueryDiscarded"] = staleDiscarded,
+                    ["StaleOverwriteZero"] = staleDiscarded,
+                    ["HostCloseCancelledActiveOps"] = hostCancelled,
+                    ["PriorUiAndDatabaseStateIntact"] = stateIntact,
+                    ["ZeroLingeringTimersAfterClose"] = timersStopped
+                },
+                Notes = new List<string>
+                {
+                    FormattableString.Invariant(
+                        $"RenderTick: P50={fp50:F2}ms P95={fp95:F2}ms Max={fmax:F2}ms | SnapshotCommitInput={commitInputMs:F2}ms"),
+                    FormattableString.Invariant(
+                        $"Todo500FilterUnderLoad: P50={tp50:F2}ms P95={tp95:F2}ms Max={tmax:F2}ms P50Budget={TodoUnderLoadP50BudgetMs:F0}ms"),
+                    $"ClaudeImport: Files={cursors.Count}, CommittedRows={imported}, InputDuringScan={samplesDuringScan}, " +
+                        $"InputDuringSave={samplesDuringSave}, TodoDuringImport={activeTodoSamples}/{todoSamples.Count}, " +
+                        $"StaleOverwrites={(staleDiscarded ? "0" : "detected")}"
+                },
                 RawSamplesMs = samples.Select(v => Math.Round(v, 3)).ToArray()
             };
         }
 
-        private static bool VerifyUsedBlocksCancellation(
-            IUsedBlocksService realService,
-            string fakeExcel,
-            string sampleDir,
-            string sampleScript,
-            Dispatcher dispatcher,
-            out string detail)
+        private static bool VerifyStaleQueryDiscarded(
+            UsageView usage, BenchmarkUsagePipeline pipeline, Dispatcher dispatcher, RenderFrameWaiter renderFrames, Window window)
         {
-            var cancellableService = new CancellableDropWrapper(realService);
-            var vm = new UsedBlocksViewModel(cancellableService);
-            vm.SetExcelPath(fakeExcel);
-            vm.AddDataPaths(new[] { sampleDir });
-            vm.AddScriptFiles(new[] { sampleScript });
-            int dataCountBefore = vm.DataItems.Count;
-            int jobCountBefore = vm.Jobs.Count;
-            string excelBefore = vm.ExcelPath;
-
-            using var controller = new UsedBlocksController(vm, cancellableService, new NoOpUsedBlocksDialogs(), dispatcher);
-            Task op = controller.StartDropAsync("dropData", new[] { sampleDir });
-            bool busyWhenStarted = vm.Busy;
-
-            var enteredDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3;
-            while (!cancellableService.Entered.Task.IsCompleted && Stopwatch.GetTimestamp() < enteredDeadline)
+            usage.ViewModel.SetRange(UsageRangeNames.Days7);
+            usage.ViewModel.Query.Model = StaleModelA;
+            usage.ViewModel.MetricKey = UsageMetricKeys.Requests;
+            usage.ViewModel.Status = "S5 query A";
+            usage.RefreshPage();
+            CancellationToken oldQueryToken = GetPrivateField<CancellationTokenSource>(usage, "_queryCts")!.Token;
+            try
             {
-                PumpToPriority(dispatcher, DispatcherPriority.Background);
-                Thread.Sleep(2);
+                WaitFor(dispatcher, () => pipeline.StaleResultReady.Task.IsCompletedSuccessfully, "query A waiting to publish");
+                usage.ViewModel.SetRange(UsageRangeNames.Days30);
+                usage.ViewModel.Query.Model = StaleModelB;
+                usage.ViewModel.MetricKey = UsageMetricKeys.Tokens;
+                usage.ViewModel.Status = "S5 query B";
+                usage.RefreshPage();
+                WaitFor(dispatcher, () => !usage.IsQueryLoading, "query B applied while A is blocked");
+                renderFrames.WaitNextRenderFrame(window);
+
+                var before = CaptureUsageUi(usage);
+                UsagePresentationSnapshot snapshot = usage.ViewModel.Snapshot;
+                bool renderedB = snapshot.Range == UsageRangeNames.Days30 &&
+                    before.Range == "近 30 天" && before.Title == "Token 总量 · 按天" &&
+                    before.Model == StaleModelB && before.Status == "S5 query B" &&
+                    usage.UsageGrid.Items.Cast<UsageFormattedDetailRow>()
+                        .Select(row => (row.Id, row.Model, row.RawRow.InputTokens, row.RawRow.OutputTokens))
+                        .SequenceEqual(new[] { ("bench-msg-0002", StaleModelB, (long?)1037, (long?)269) });
+
+                pipeline.ReleaseStaleResult.TrySetResult(true);
+                // RunQueryLoadAsync disposes its CTS after its dispatcher callback has returned.
+                WaitFor(dispatcher, () => IsTokenSourceDisposed(oldQueryToken), "discarded query A dispatcher callback");
+                renderFrames.WaitNextRenderFrame(window);
+                return renderedB && oldQueryToken.IsCancellationRequested &&
+                    pipeline.StaleRows.SequenceEqual(new[] { "bench-msg-0001" }) &&
+                    ReferenceEquals(snapshot, usage.ViewModel.Snapshot) && CaptureUsageUi(usage) == before;
+            }
+            finally
+            {
+                pipeline.ReleaseStaleResult.TrySetResult(true);
+            }
+        }
+
+        private static (bool Cancelled, bool StateIntact, bool TimersStopped) VerifyHostCloseCancellation(
+            MainWindow window, LinksView links, UsageView usage, UsedBlocksView usedBlocks,
+            BenchmarkClaudeScanner scanner, CancellableDropWrapper usedBlocksService,
+            string claudeDir, string ubDir, Dispatcher dispatcher)
+        {
+            string pendingDataPath = Directory.CreateDirectory(Path.Combine(ubDir, "pending-drop")).FullName;
+            File.WriteAllText(Path.Combine(claudeDir, "first", "project", "pending-close.jsonl"),
+                JsonSerializer.Serialize(new
+                {
+                    type = "assistant",
+                    timestamp = DateTimeOffset.UtcNow,
+                    sessionId = "pending-close",
+                    message = new
+                    {
+                        id = "pending-close",
+                        model = "bench-close",
+                        stop_reason = "end_turn",
+                        usage = new { input_tokens = 99, output_tokens = 1 }
+                    }
+                }) + "\n", Utf8NoBom);
+            scanner.PauseForHostClose = true;
+
+            window.NavigateTo(WorkbenchPageId.UsedBlocks);
+            string[] priorData = usedBlocks.ViewModel.DataItems.ToArray();
+            var priorJobs = usedBlocks.ViewModel.Jobs.ToArray();
+            string priorExcel = usedBlocks.ViewModel.ExcelPath;
+            Task drop = usedBlocks.DropPathsAsync("dropData", new[] { pendingDataPath });
+            window.NavigateTo(WorkbenchPageId.Usage);
+            var committedUsage = CaptureUsageUi(usage);
+            usage.TriggerManualRefresh();
+            WaitFor(dispatcher, () => scanner.CloseScanEntered.Task.IsCompletedSuccessfully &&
+                usedBlocksService.Entered.Task.IsCompletedSuccessfully, "both real operations before host close");
+
+            Task? activeDrop = usedBlocks.Controller.ActiveTask;
+            bool bothActive = usage.ViewModel.Busy && activeDrop is { IsCompleted: false };
+            var priorUsage = CaptureUsageUi(usage);
+            string priorUsedBlocksStatus = usedBlocks.ViewModel.StatusText;
+            window.ForceClose();
+            WaitFor(dispatcher, () => scanner.CloseScanCancelled.Task.IsCompletedSuccessfully && drop.IsCompleted &&
+                GetPrivateField<CancellationTokenSource>(usage, "_scan") == null && !usage.IsQueryLoading,
+                "host close cancellation and dispatcher cleanup");
+            drop.GetAwaiter().GetResult();
+            PumpToPriority(dispatcher, DispatcherPriority.ApplicationIdle);
+
+            bool cancelled = bothActive && activeDrop!.IsCanceled && usedBlocks.IsDisposed &&
+                GetPrivateField<bool>(usage, "_disposed") && usedBlocks.Controller.ActiveTask == null &&
+                !usedBlocks.ViewModel.Busy;
+            committedUsage.Status = "正在扫描 Claude Code 会话…";
+            bool stateIntact = committedUsage == priorUsage && CaptureUsageUi(usage) == priorUsage &&
+                usedBlocks.ViewModel.DataItems.SequenceEqual(priorData) &&
+                usedBlocks.ViewModel.Jobs.SequenceEqual(priorJobs) &&
+                usedBlocks.ViewModel.ExcelPath == priorExcel &&
+                usedBlocks.ViewModel.StatusText == priorUsedBlocksStatus;
+            var trae = GetPrivateField<UsageTraeGuideController>(usage, "_trae")!;
+            bool timersStopped = !window.UiTimer.IsEnabled && !window.SyncTimer.IsEnabled && !window.IsSyncRunning &&
+                !links.ViewModel.SearchDebounceTimer.IsEnabled && !links.ViewModel.LaunchTimer.IsEnabled &&
+                GetPrivateField<DispatcherTimer>(trae, "_autoCheckTimer")?.IsEnabled != true &&
+                GetPrivateField<Task>(trae, "_activeTask") == null;
+            return (cancelled, stateIntact, timersStopped);
+        }
+
+        private static (string Rows, string Range, string Title, string Model, string Status) CaptureUsageUi(UsageView usage) =>
+            (JsonSerializer.Serialize(usage.UsageGrid.Items.Cast<UsageFormattedDetailRow>().Select(row => row.RawRow)),
+                usage.UsageRangeLabel.Text, usage.UsageChartTitle.Text, usage.UsageModelLabel.Text, usage.UsageStatus.Text);
+
+        private static (string Database, string? Wal, string? Journal) ReadUsageDatabaseState(string path)
+        {
+            static string Fingerprint(string file)
+            {
+                using FileStream stream = File.OpenRead(file);
+                return Convert.ToHexString(SHA256.HashData(stream));
             }
 
-            controller.CancelCurrentTask();
+            string wal = path + "-wal";
+            string journal = path + "-journal";
+            return (Fingerprint(path), File.Exists(wal) ? Fingerprint(wal) : null,
+                File.Exists(journal) ? Fingerprint(journal) : null);
+        }
 
-            var doneDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-            while ((!op.IsCompleted || controller.ActiveTask != null || vm.Busy) && Stopwatch.GetTimestamp() < doneDeadline)
+        private static bool UsageDatabaseHasIntegrity(string path) =>
+            Equals(UsageSqliteClient.Query(path, "PRAGMA integrity_check").Single()["integrity_check"], "ok");
+
+        // The view keeps its operation tokens private. Observe their cleanup without extending the production API.
+        private static T? GetPrivateField<T>(object target, string name)
+        {
+            FieldInfo field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingFieldException(target.GetType().FullName, name);
+            return (T?)field.GetValue(target);
+        }
+
+        private static bool IsTokenSourceDisposed(CancellationToken token)
+        {
+            try
             {
+                _ = token.WaitHandle;
+                return false;
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+
+        private static void WaitFor(Dispatcher dispatcher, Func<bool> condition, string operation)
+        {
+            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 15;
+            while (!condition())
+            {
+                if (Stopwatch.GetTimestamp() >= deadline) throw new TimeoutException(operation);
                 PumpToPriority(dispatcher, DispatcherPriority.Background);
-                Thread.Sleep(2);
+                Thread.Sleep(1);
+            }
+        }
+
+        private sealed class BenchmarkClaudeScanner : IClaudeUsageScanner
+        {
+            private readonly ClaudeUsageScanner _inner = new();
+            private int _scanInProgress;
+
+            public TaskCompletionSource<bool> ScanEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> ContinueScan { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> CloseScanEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> CloseScanCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public bool PauseForHostClose { get; set; }
+            public bool ScanInProgress => Volatile.Read(ref _scanInProgress) != 0;
+
+            public string GetDefaultRoot() => _inner.GetDefaultRoot();
+            public UsageEventRecord? ParseUsageLine(string line) => _inner.ParseUsageLine(line);
+
+            public UsageClaudeScanResult Scan(
+                string root, IReadOnlyDictionary<string, UsageCursorState> cursors, CancellationToken cancellationToken)
+            {
+                // Start sampling only after the production parser consumes a real fixture file.
+                UsageClaudeScanResult first = _inner.Scan(Path.Combine(root, "first"), cursors, cancellationToken);
+                if (PauseForHostClose)
+                {
+                    if (!first.Rows.Any(row => row.Id == "pending-close"))
+                        throw new InvalidOperationException("Pending Claude close fixture was not scanned.");
+
+                    CloseScanEntered.TrySetResult(true);
+                    try
+                    {
+                        Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).GetAwaiter().GetResult();
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        CloseScanCancelled.TrySetResult(true);
+                        throw;
+                    }
+                }
+
+                if (first.Rows.Count == 0) throw new InvalidOperationException("Claude scan did not consume the first fixture.");
+                Volatile.Write(ref _scanInProgress, 1);
+                try
+                {
+                    ScanEntered.TrySetResult(true);
+                    ContinueScan.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken).GetAwaiter().GetResult();
+                    UsageClaudeScanResult rest = _inner.Scan(Path.Combine(root, "rest"), first.Cursors, cancellationToken);
+                    rest.Rows.InsertRange(0, first.Rows);
+                    rest.Warnings.InsertRange(0, first.Warnings);
+                    rest.Files += first.Files;
+                    return rest;
+                }
+                finally
+                {
+                    Volatile.Write(ref _scanInProgress, 0);
+                }
+            }
+        }
+
+        private sealed class BenchmarkUsagePipeline : IUsageStore, IUsagePresentationEngine
+        {
+            private readonly UsageStore _store = new();
+            private readonly UsagePresentationEngine _presentation = new();
+            private int _importInProgress;
+            private int _importFinished;
+            private UsageViewData? _staleData;
+            public bool ImportInProgress => Volatile.Read(ref _importInProgress) != 0;
+            public bool ImportFinished => Volatile.Read(ref _importFinished) != 0;
+            public int ImportedRows { get; private set; }
+            public string[] StaleRows { get; private set; } = Array.Empty<string>();
+            public TaskCompletionSource<bool> StaleResultReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> ReleaseStaleResult { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> ImportReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> ContinueImport { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public void SaveClaudeScan(string path, IReadOnlyList<UsageEventRecord> rows, IReadOnlyDictionary<string, UsageCursorState> cursors)
+            {
+                if (cursors.Count == 0)
+                {
+                    _store.SaveClaudeScan(path, rows, cursors);
+                    return;
+                }
+
+                ImportReady.TrySetResult(true);
+                ContinueImport.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                Volatile.Write(ref _importInProgress, 1);
+                try
+                {
+                    _store.SaveClaudeScan(path, rows, cursors);
+                    ImportedRows = rows.Count;
+                }
+                finally
+                {
+                    Volatile.Write(ref _importFinished, 1);
+                    Volatile.Write(ref _importInProgress, 0);
+                }
             }
 
-            bool ok =
-                busyWhenStarted &&
-                cancellableService.Entered.Task.IsCompleted &&
-                op.IsCompleted &&
-                !op.IsFaulted &&
-                controller.ActiveTask == null &&
-                !vm.Busy &&
-                vm.DataItems.Count == dataCountBefore &&
-                vm.Jobs.Count == jobCountBefore &&
-                string.Equals(vm.ExcelPath, excelBefore, StringComparison.Ordinal) &&
-                string.Equals(vm.StatusText, "已取消本次处理。", StringComparison.Ordinal);
+            public UsagePresentationSnapshot BuildPresentation(UsageViewData? data, TraeQuotaSnapshot? quota, UsageQueryRequest query,
+                string metricKey, DateTimeOffset? syncAt, string status, bool busy, string traeState, DateTimeOffset now)
+            {
+                UsagePresentationSnapshot snapshot = _presentation.BuildPresentation(data, quota, query, metricKey, syncAt, status, busy, traeState, now);
+                if (data != null && ReferenceEquals(data, _staleData))
+                {
+                    // The real store read has released its lock. Holding A here lets B read and render first.
+                    StaleRows = snapshot.DetailRows.Select(row => row.Id).ToArray();
+                    StaleResultReady.TrySetResult(true);
+                    ReleaseStaleResult.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                }
+                return snapshot;
+            }
 
-            detail = ok ? "OK" : $"busy={busyWhenStarted},active={controller.ActiveTask != null},vmBusy={vm.Busy},status={vm.StatusText}";
-            return ok;
+            public void InitializeDb(string path) => _store.InitializeDb(path);
+            public Dictionary<string, UsageCursorState> GetCursors(string path) => _store.GetCursors(path);
+            public Dictionary<string, UsagePricingEntry> LoadPricing(string? path = null) => _store.LoadPricing(path);
+            public UsageViewData GetClaudeView(string path, UsageQueryRequest query, DateTimeOffset now)
+            {
+                UsageViewData result = _store.GetClaudeView(path, query, now);
+                if (query.Model == StaleModelA) _staleData = result;
+                return result;
+            }
+            public void SaveTraeSnapshot(string path, TraeQuotaSnapshot snapshot) => _store.SaveTraeSnapshot(path, snapshot);
+            public TraeQuotaSnapshot? GetLatestTraeSnapshot(string path) => _store.GetLatestTraeSnapshot(path);
+            public TraeReportPayload? GetTraeReport(string path) => _store.GetTraeReport(path);
+            public void SaveTraeReport(string path, TraeReportPayload report, bool skipSnapshot = false) => _store.SaveTraeReport(path, report, skipSnapshot);
+            public UsageViewData GetTraeView(string path, UsageQueryRequest query, DateTimeOffset now) => _store.GetTraeView(path, query, now);
+            public TraeReportPayload ReadTraeWorkbook(string path) => _store.ReadTraeWorkbook(path);
+            public UsageSettingsData LoadSettings(string path) => _store.LoadSettings(path);
+            public void SaveSettings(string path, UsageSettingsData settings) => _store.SaveSettings(path, settings);
+            public string FormatNumber(long? value) => _presentation.FormatNumber(value);
+            public string FormatCompact(double? value) => _presentation.FormatCompact(value);
+            public string FormatBillable(decimal? value) => _presentation.FormatBillable(value);
+            public string FormatQuotaNumber(decimal? value) => _presentation.FormatQuotaNumber(value);
+            public string FormatCost(decimal? value) => _presentation.FormatCost(value);
+            public string FormatCostShort(decimal? value) => _presentation.FormatCostShort(value);
+            public string FormatHitRate(decimal? value) => _presentation.FormatHitRate(value);
+            public string GetMetricField(string app, string metricKey) => _presentation.GetMetricField(app, metricKey);
+            public string GetMetricLabel(string app, string metricKey) => _presentation.GetMetricLabel(app, metricKey);
+            public string GetTraeStepText(string step) => _presentation.GetTraeStepText(step);
+            public int ComputeTotalPages(int totalRows, int pageSize) => _presentation.ComputeTotalPages(totalRows, pageSize);
+            public UsageHeatmapViewModelData BuildHeatmap(UsageViewData? data, string app, string metricKey,
+                DateTime? selectionStart, DateTime? selectionEnd, bool busy) =>
+                _presentation.BuildHeatmap(data, app, metricKey, selectionStart, selectionEnd, busy);
+            public IReadOnlyList<UsageDetailSectionData> BuildRowDetailSections(UsageDetailRow row, bool isTrae) =>
+                _presentation.BuildRowDetailSections(row, isTrae);
         }
 
         private sealed class CancellableDropWrapper : IUsedBlocksService
@@ -1223,10 +1430,11 @@ namespace Workbench.Desktop.Diagnostics
                 string kind,
                 CancellationToken cancellationToken = default)
             {
+                string[] validated = await _inner.FilterDropAsync(paths, kind, cancellationToken).ConfigureAwait(false);
+                if (validated.Length != paths.Count) throw new InvalidOperationException("UsedBlocks drop was not validated.");
                 Entered.TrySetResult(true);
-                _ = await _inner.FilterDropAsync(paths, kind, cancellationToken).ConfigureAwait(false);
-                await Task.Delay(5000, cancellationToken).ConfigureAwait(false);
-                return Array.Empty<string>();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                return validated;
             }
         }
 
@@ -1366,19 +1574,19 @@ namespace Workbench.Desktop.Diagnostics
                 AutoTrae = false
             });
 
-            DateTimeOffset localStartOfDay = new DateTimeOffset(DateTime.Now.Date, DateTimeOffset.Now.Offset);
+            DateTimeOffset seedStart = DateTimeOffset.UtcNow.AddHours(-2);
             string[] models = { "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5" };
             var rows = new List<UsageEventRecord>(45);
             for (int i = 0; i < 45; i++)
             {
-                DateTimeOffset ts = localStartOfDay.AddMinutes(5 + i * 2).ToUniversalTime();
+                DateTimeOffset ts = seedStart.AddMinutes(i);
                 rows.Add(new UsageEventRecord
                 {
                     Id = $"bench-msg-{i + 1:D4}",
                     SessionId = $"bench-session-{(i % 5) + 1}",
                     SessionIdKnown = true,
                     TimestampUtc = ts.ToString("O", CultureInfo.InvariantCulture),
-                    Model = models[i % models.Length],
+                    Model = i switch { 0 => StaleModelA, 1 => StaleModelB, _ => models[i % models.Length] },
                     InputTokens = 1000 + i * 37,
                     OutputTokens = 250 + i * 19,
                     CacheWriteTokens = 120 + i * 5,
@@ -1393,20 +1601,22 @@ namespace Workbench.Desktop.Diagnostics
             return rows.Count;
         }
 
-        private static int SeedClaudeJsonlFixtures(string claudeDir, int fileCount, int linesPerFile)
+        private static void SeedClaudeJsonlFixtures(string claudeDir, int fileCount, int linesPerFile)
         {
-            string projDir = Path.Combine(claudeDir, "bench-proj");
+            string firstDir = Path.Combine(claudeDir, "first", "project");
+            string projDir = Path.Combine(claudeDir, "rest", "project");
+            Directory.CreateDirectory(firstDir);
             Directory.CreateDirectory(projDir);
             string[] models = { "claude-sonnet-4-5", "claude-opus-4-1" };
-            DateTimeOffset utcBase = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero).AddHours(1);
+            DateTimeOffset utcBase = DateTimeOffset.UtcNow.AddMinutes(-5);
 
             for (int f = 0; f < fileCount; f++)
             {
-                string filePath = Path.Combine(projDir, $"session-{f + 1:D2}.jsonl");
+                string filePath = Path.Combine(f == 0 ? firstDir : projDir, $"session-{f + 1:D2}.jsonl");
                 var sb = new StringBuilder(linesPerFile * 240);
                 for (int l = 0; l < linesPerFile; l++)
                 {
-                    string ts = utcBase.AddSeconds(f * 200 + l).ToString("O", CultureInfo.InvariantCulture);
+                    string ts = utcBase.AddMilliseconds(f * linesPerFile + l).ToString("O", CultureInfo.InvariantCulture);
                     string model = models[(f + l) % models.Length];
                     sb.Append("{\"type\":\"assistant\",\"timestamp\":\"");
                     sb.Append(ts);
@@ -1427,7 +1637,6 @@ namespace Workbench.Desktop.Diagnostics
                 File.WriteAllText(filePath, sb.ToString(), Utf8NoBom);
             }
 
-            return fileCount;
         }
 
         private static (string SampleDir, string SampleScript, string FakeExcel) SeedUsedBlocksFixtures(string ubDir)
@@ -1504,31 +1713,37 @@ namespace Workbench.Desktop.Diagnostics
             Dispatcher.PushFrame(frame);
         }
 
-        private static void WaitNextRenderFrame(Window window, Dispatcher dispatcher)
+        private sealed class RenderFrameWaiter(Dispatcher dispatcher)
         {
-            var frame = new DispatcherFrame();
-            bool done = false;
-            EventHandler? renderHandler = null;
-            var timeout = new DispatcherTimer(DispatcherPriority.Normal, dispatcher)
-            {
-                Interval = TimeSpan.FromMilliseconds(250)
-            };
+            public int Timeouts { get; private set; }
 
-            void Finish()
+            public void WaitNextRenderFrame(Window window)
             {
-                if (done) return;
-                done = true;
-                timeout.Stop();
-                if (renderHandler != null) CompositionTarget.Rendering -= renderHandler;
-                frame.Continue = false;
+                var frame = new DispatcherFrame();
+                var timeout = new DispatcherTimer(DispatcherPriority.Normal, dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(250)
+                };
+                void OnRendering(object? sender, EventArgs e) => frame.Continue = false;
+
+                timeout.Tick += (_, _) =>
+                {
+                    Timeouts++;
+                    frame.Continue = false;
+                };
+                CompositionTarget.Rendering += OnRendering;
+                try
+                {
+                    timeout.Start();
+                    window.InvalidateVisual();
+                    Dispatcher.PushFrame(frame);
+                }
+                finally
+                {
+                    timeout.Stop();
+                    CompositionTarget.Rendering -= OnRendering;
+                }
             }
-
-            renderHandler = (_, _) => Finish();
-            timeout.Tick += (_, _) => Finish();
-            CompositionTarget.Rendering += renderHandler;
-            timeout.Start();
-            window.InvalidateVisual();
-            Dispatcher.PushFrame(frame);
         }
 
         private static void TryDeleteDirectory(string path)
