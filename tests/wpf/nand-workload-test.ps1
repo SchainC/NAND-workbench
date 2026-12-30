@@ -115,7 +115,8 @@ $t = Invoke-WorkTiming $pagerd $progress
 $s = $t.Stages
 Assert-Work ($s[0].RemainingSeconds -eq 30) 'pagerd 仅以首次出现的百分比时间戳测速'
 Assert-Work ($s[1].RemainingSeconds -eq 100 -and $s[3].Key -eq 'pagerd_02@2' -and $s[3].RemainingSeconds -eq 100) '按每百分点耗时估算两个匹配的后续轮，换块后组宽不变'
-Assert-Work ($t.Status -eq 'Partial' -and $t.ProvisionalSeconds -eq 230 -and $t.Unknown.Count -eq 5) '读次数、Block 组数、页或读取配置不同的后续轮以及 RR 单独保留待估'
+Assert-Work ($s[5].RemainingSeconds -eq 50 -and $s[7].RemainingSeconds -eq 100) '读次数减半或页号不同但页数相同的后继 pagerd 按实测量折算剩余时间'
+Assert-Work ($t.Status -eq 'Partial' -and $t.ProvisionalSeconds -eq 380 -and $t.Unknown.Count -eq 3) '仅 Block 组宽、读取配置不同的后续轮以及 RR 保留待估'
 $progress += '[20261203-100135]pagerd_01 Progress:100 page:0-0'
 $progress += '[20261203-101000]pagerd_02 Progress:25 page:0-0'
 $t = Invoke-WorkTiming $pagerd $progress
@@ -124,6 +125,35 @@ $t = Invoke-WorkTiming $pagerd ($progress + '[20261203-101020]pagerd_02 Progress
 Assert-Work ($t.Stages[1].RemainingSeconds -eq 130 -and $t.Stages[3].RemainingSeconds -eq 200) '下一轮有足够检查点后使用自己的速度，并用于同配置后续轮'
 $t = Invoke-WorkTiming $pagerd ($progress + '[20261203-101020]pagerd_02 Progress:5 page:0-0' + '[20261203-101030]pagerd_02 Progress:15 page:0-0')
 Assert-Work ($t.Stages[1].RemainingSeconds -eq 85) '百分比回退后使用新一轮检查点'
+
+# 已知前一次 pagerd 时间后，不同读次数/页数的后续 pagerd 不再显示「未知」
+$ladder = '{"pagerd_101":{"specifiedblock":["0-3"],"page":[3,6],"duplication":100000,"MP":true},"pagerd_102":{"specifiedblock":["0-3"],"page":[3,6],"duplication":300000,"MP":true},"pagerd_103":{"specifiedblock":["0-3"],"page":[1,2,3,4],"duplication":100000,"MP":true}}'
+$ladderLog = @(
+    '[20261203-100000]pagerd_101 <status> start',
+    '[20261203-100010]pagerd_101 Progress:0 page:3',
+    '[20261203-100610]pagerd_101 Progress:50 page:3',
+    '[20261203-101210]pagerd_101 Progress:100 page:3',
+    '[20261203-101300]pagerd_102 <status> start'
+)
+$tl = Invoke-WorkTiming $ladder $ladderLog
+# pagerd_101 0→100% 用 720 秒 -> 7.2 秒/百分点；pagerd_102 读次数 3 倍 -> 整轮 2160 秒；b 已开始但未给进度按 100% 剩余估算；pagerd_103 页数 2 倍 -> 整轮 1440 秒
+Assert-Work ($tl.Stages[1].Status -eq 'Estimated' -and [math]::Abs($tl.Stages[1].RemainingSeconds - 2160) -lt 0.01 -and $tl.Stages[2].Status -eq 'Estimated' -and [math]::Abs($tl.Stages[2].RemainingSeconds - 1440) -lt 0.01 -and $tl.Unknown.Count -eq 0 -and $tl.Status -eq 'Estimated') '已知一次 pagerd 后按读次数与页数比例估算后续不同规格 pagerd'
+
+# 已完成 pagerd 只有一个百分比点（无法拟合斜率），用其实测起止总耗时作为后续轮折算依据
+$doneOnly = '{"pagerd_201":{"specifiedblock":["0-3"],"page":[3],"duplication":100000},"pagerd_202":{"specifiedblock":["0-3"],"page":[3],"duplication":200000}}'
+$doneLog = @(
+    '[20261203-100000]pagerd_201 <status> start',
+    '[20261203-101000]pagerd_201 Progress:50 page:3',
+    '[20261203-102000]pagerd_201 <status> complete',
+    '[20261203-102005]pagerd_202 <status> start'
+)
+$td = Invoke-WorkTiming $doneOnly $doneLog
+Assert-Work ($td.Stages[0].Status -eq 'Done' -and $td.Stages[0].MeasuredUnitRate -eq $null -and $td.Stages[1].Status -eq 'Estimated' -and [math]::Abs($td.Stages[1].RemainingSeconds - 2400) -lt 0.01 -and $td.Stages[1].RateSource -match '实测整轮耗时' -and $td.Unknown.Count -eq 0) '前一轮 pagerd 只有总耗时时也能供后续读次数不同的轮次借用'
+
+# 读模式（ON/OFF）、组宽、额外读配置不同仍不跨组借用，且估算速率不接力放大
+$iso = '{"pagerd_301":{"folder":"x_RRon","specifiedblock":["0-3"],"page":[3],"duplication":100000},"pagerd_302":{"folder":"x_RRoff","specifiedblock":["0-3"],"page":[3],"duplication":100000},"pagerd_303":{"folder":"g_RRon","specifiedblock":["0-7"],"page":[3],"duplication":100000},"pagerd_304":{"folder":"s_RRon","specifiedblock":["0-3"],"page":[3],"duplication":100000,"SnapRead":true}}'
+$ti = Invoke-WorkTiming $iso @('[20261203-100000]pagerd_301 Progress:0','[20261203-100600]pagerd_301 Progress:100','[20261203-100610]pagerd_302 <status> start')
+Assert-Work ($ti.Stages[1].Status -eq 'Unknown' -and $ti.Stages[2].Status -eq 'Unknown' -and $ti.Stages[3].Status -eq 'Unknown') 'ON/OFF 模式、组宽或读配置不同的 pagerd 保持待估不混用'
 
 $cycle = '{"program_1":{"folder":"A","specifiedblock":[0],"duplication":2,"page":[1,2],"delay(ms)":1000},"program_2":{"folder":"B","specifiedblock":[3,4],"duplication":3,"page":["0-3"],"delay(ms)":2000}}'
 $t = Invoke-WorkTiming $cycle @('[20261203-100000]program_1 <block>0 <cycle>1','[20261203-100005]program_1 <block>0 <cycle>2')

@@ -102,7 +102,35 @@ function Add-WbMeasuredRate($Rates, $Source) {
     } else { $Rates[$key] = $Source }
 }
 
-function Set-WbOnceEstimate($Stage, $Rates, $Estimates) {
+# pagerd 折算的工作量单位：读次数 × 选页数（未指定选页数时只按读次数）。PagerdKey 已约束两侧选页有无一致。
+function Get-WbPagerdWorkAmount($Stage) {
+    $dup = [double]$Stage.Duplication
+    if ($dup -le 0) { $dup = 1.0 }
+    $pagesFactor = 1.0
+    if ($Stage.PageCount -and [double]$Stage.PageCount -gt 0) { $pagesFactor = [double]$Stage.PageCount }
+    return ($dup * $pagesFactor)
+}
+
+# 仅把实测得到（非借用、非手填）的 pagerd 速率写入折算表，禁止估算值继续接力放大误差。
+function Add-WbPagerdRate($Table, $Stage) {
+    if ($Stage.Prefix -ne 'pagerd' -or -not $Stage.PagerdKey -or $Stage.Status -notin @('Done', 'Estimated')) { return }
+    $rate = $Stage.MeasuredUnitRate
+    $fromDuration = $false
+    if ((-not $rate -or $rate -le 0) -and $Stage.Status -eq 'Done' -and $Stage.ObservedSeconds -gt 0) {
+        # 百分比检查点不足（例如只打了一个进度点）但整轮已结束时，用实测耗时推算平均每分钟/百分点耗时。
+        $rate = [double]$Stage.ObservedSeconds / 100.0
+        $fromDuration = $true
+    }
+    if ($rate -gt 0) {
+        $Table[$Stage.PagerdKey] = @{
+            UnitRate = [double]$rate; WorkAmount = (Get-WbPagerdWorkAmount $Stage)
+            Key = [string]$Stage.Key; FromDuration = $fromDuration
+            Dup = [long][math]::Round([double]$Stage.Duplication); Pages = [long]($(if ($Stage.PageCount) { $Stage.PageCount } else { 0 }))
+        }
+    }
+}
+
+function Set-WbOnceEstimate($Stage, $Rates, $Estimates, $PagerdRates = $null) {
     $left = $Stage.WorkTotal - $Stage.WorkDone
     $rate = $Stage.UnitRate
     if (-not $rate -and [double]$Estimates[$Stage.Key] -gt 0) {
@@ -119,12 +147,28 @@ function Set-WbOnceEstimate($Stage, $Rates, $Estimates) {
             $Stage.RateSource = "同 Die $($source.Key) 实测，按本阶段工作量折算"
         }
     }
+    if (-not $rate -and $Stage.Prefix -eq 'pagerd' -and $Stage.PagerdKey -and $PagerdRates -and $PagerdRates.ContainsKey($Stage.PagerdKey)) {
+        $source = $PagerdRates[$Stage.PagerdKey]
+        $srcWork = [double]$source.WorkAmount
+        $tgtWork = Get-WbPagerdWorkAmount $Stage
+        if ($srcWork -gt 0 -and $tgtWork -gt 0) {
+            $scale = $tgtWork / $srcWork
+            $rate = [double]$source.UnitRate * $scale
+            $basis = $(if ($source.FromDuration) { "同 Die pagerd $($source.Key) 实测整轮耗时" } else { "同 Die pagerd $($source.Key) 实测百分比速率" })
+            if ([math]::Abs($scale - 1.0) -gt 0.0000001) {
+                $ratioText = $(if ($source.Pages -gt 0 -and $Stage.PageCount -gt 0 -and $source.Pages -ne $Stage.PageCount) { "读次数 $([int64]$source.Duplication) → $([int64]$Stage.Duplication)、选页 $($source.Pages) → $($Stage.PageCount) 页" } else { "读次数 $([int64]$source.Duplication) → $([int64]$Stage.Duplication)" })
+                $Stage.RateSource = "$basis 按总读取量折算（$ratioText）"
+            } else {
+                $Stage.RateSource = "$basis（同分组同页数配置）"
+            }
+        }
+    }
     if ($rate -gt 0 -and $left -gt 0) {
         $Stage.RateSeconds = $rate
         $Stage.RemainingSeconds = $left * $rate
         $Stage.Status = 'Estimated'
         if ($Stage.Prefix -eq 'pagerd') {
-            $Stage.Note = "剩余 $left 个百分点 × $([math]::Round($rate, 2)) 秒/百分点，整轮估时 $(Format-WbDuration (100 * $rate))"
+            $Stage.Note = "剩余 $left 个百分点 × $([math]::Round($rate, 4)) 秒/百分点，本轮整轮估时 $(Format-WbDuration (100 * $rate))"
         } else {
             $Stage.Note = "剩余 $left $($Stage.WorkUnit) × $([math]::Round($rate, 6)) 秒/$($Stage.WorkUnit)"
         }
@@ -287,8 +331,11 @@ function Get-WbTiming {
         if ($step.Physical -and $step.BlockCount -gt 0) { $plannedN = $step.BlockCount }
         $workKey = ''
         if ($step.WorkKey) { $workKey = $step.WorkKey + '|' + (Get-WbStepMode $step.Folder) }
+        $pagerdKey = ''
+        if ($step.PagerdKey) { $pagerdKey = $step.PagerdKey + '|' + (Get-WbStepMode $step.Folder) }
         [void]$stageList.Add(@{
-                WorkKey = $workKey; WorkTotal = $step.WorkTotal; WorkDone = 0L; WorkUnit = $step.WorkUnit
+                WorkKey = $workKey; PagerdKey = $pagerdKey; MeasuredUnitRate = $null
+                WorkTotal = $step.WorkTotal; WorkDone = 0L; WorkUnit = $step.WorkUnit
                 TrackPages = $step.TrackPages; SampleUnits = 0L
                 UnitRate = $null; Factor = $step.Factor; PageCount = $step.PageCount; BlockCount = $step.BlockCount
                 ProgressUnit = $(if ($step.WorkUnit -eq '页（按组）') { '组' } elseif ($step.WorkUnit -eq '页' -and -not $step.TrackPages) { '块' } else { $step.WorkUnit })
@@ -305,11 +352,12 @@ function Get-WbTiming {
     $lastChainSeg = $chain[$chain.Count - 1]
     # 仅索引实测速率，禁止用预测值或人工填写值继续推算下一步。
     $rates = @{}
+    $pagerdRates = @{}
     foreach ($source in $history) {
-        if ($source.Status -eq 'Done') { Add-WbMeasuredRate $rates $source }
+        if ($source.Status -eq 'Done') { Add-WbMeasuredRate $rates $source; Add-WbPagerdRate $pagerdRates $source }
     }
     for ($i = 0; $i -lt $stageList.Count; $i++) {
-        if ($i -gt 0) { Add-WbMeasuredRate $rates $stageList[$i - 1] }
+        if ($i -gt 0) { Add-WbMeasuredRate $rates $stageList[$i - 1]; Add-WbPagerdRate $pagerdRates $stageList[$i - 1] }
         $st = $stageList[$i]
         $infos = $allInfos[$i]
         $stepCycleAllowed = Test-WbCycleStepAllowed $st
@@ -330,7 +378,7 @@ function Get-WbTiming {
                 continue
             }
             if ($st.Kind -eq 'Once') {
-                Set-WbOnceEstimate $st $rates $Estimates
+                Set-WbOnceEstimate $st $rates $Estimates $pagerdRates
             }
             else {
                 if ($stepCycleAllowed) {
@@ -425,13 +473,14 @@ function Get-WbTiming {
                     $st.WorkDone = $st.Progress
                     if ($inf.ProgressRate -gt 0) {
                         $st.UnitRate = $inf.ProgressRate
+                        $st.MeasuredUnitRate = [double]$inf.ProgressRate
                         $st.RateSource = "根据本轮 pagerd 的 $($inf.ProgressCheckpoints) 个进度检查点拟合"
                     }
                 }
                 if ($laterStarted -or $st.Progress -eq 100) {
                     $st.Status = 'Done'; $st.RemainingSeconds = 0.0
                 } else {
-                    Set-WbOnceEstimate $st $rates $Estimates
+                    Set-WbOnceEstimate $st $rates $Estimates $pagerdRates
                 }
             }
             elseif ($st.WorkTotal -gt 0) {
@@ -445,7 +494,7 @@ function Get-WbTiming {
                     $st.UnitRate = $null
                     $st.Note = '已进入后续步骤，本阶段记录不全，不作为测速依据'
                 }
-                else { Set-WbOnceEstimate $st $rates $Estimates }
+                else { Set-WbOnceEstimate $st $rates $Estimates $pagerdRates }
             }
             elseif ($st.DoneOnRecord -or $laterStarted) { $st.Status = 'Done'; $st.RemainingSeconds = 0.0 }
             elseif ($null -ne $st.FixedSeconds) {
@@ -453,7 +502,7 @@ function Get-WbTiming {
                 $st.Status = 'Estimated'; $st.RateSource = 'JSON 等待时长'
             }
             elseif ($st.Prefix -in @('vtdistribution','vt','readmargin','program','read')) {
-                Set-WbOnceEstimate $st $rates $Estimates
+                Set-WbOnceEstimate $st $rates $Estimates $pagerdRates
             }
             else { $st.Status = 'ObservedOnly'; $st.Note = '末尾单次阶段没有完成标记，剩余时间未知' }
         }

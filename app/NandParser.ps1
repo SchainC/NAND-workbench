@@ -176,6 +176,7 @@ function New-WbPlan {
         $dup = ConvertTo-WbNumber ($v['duplication']) 1
         $delay = ConvertTo-WbNumber ($v['delay(ms)']) 0
         $workKey = ''
+        $pagerdKey = ''
         if ($unit -and $width -gt 0) { $workKey = "$prefix|$unit|$width|$signature" }
         if ($prefix -eq 'pagerd') {
             $unit = '%'
@@ -186,6 +187,12 @@ function New-WbPlan {
                 $groupWidths = ($groups | ForEach-Object { $_.Count } | Sort-Object) -join ','
                 $pageScope = ($pages.Groups | ForEach-Object { "$($_.First)-$($_.Last)" }) -join ','
                 $workKey = "pagerd|$configuredRounds|$delay|$groupWidths|$pageScope|$signature"
+            }
+            # 兼容折算键：要求分组宽度、delay 和读配置一致；允许读次数（duplication）与选页范围/页数不同，估算时按总读取量比例折算。
+            if ($groups.Count -gt 0 -and -not $issue -and $dup -gt 0) {
+                $groupWidths = ($groups | ForEach-Object { $_.Count } | Sort-Object) -join ','
+                $hasPages = $(if ($pages.Total -gt 0) { 1 } else { 0 })
+                $pagerdKey = "pagerd-iter|$delay|$groupWidths|$hasPages|$signature"
             }
         }
         $kind = 'Once'
@@ -207,7 +214,7 @@ function New-WbPlan {
                 MapAnchor = ($v['MP'] -eq 'true' -and $kind -eq 'Once' -and $prefix -in @('program','erase','read') -and $blockRanges.Width -gt 0)
                 BlockRanges = $blockRanges; Pages = $pages; PageCount = $pages.Total
                 WorkIssue = $issue; WorkUnit = $unit; WorkTotal = $total; Factor = $factor
-                WorkKey = $workKey
+                WorkKey = $workKey; PagerdKey = $pagerdKey
                 Cell       = $(if ($v.Contains('cell')) { [string]$v['cell'] } else { '' })
             })
         if ($kind -eq 'Cycle' -and $groups.Count -eq 0) { [void]$diag.Add("步骤 $key 有循环但未找到块列表，按日志观测到的 Block 数计算组数") }
