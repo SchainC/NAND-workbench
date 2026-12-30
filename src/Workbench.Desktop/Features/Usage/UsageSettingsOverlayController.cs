@@ -40,15 +40,21 @@ internal sealed class UsageSettingsOverlayController
 
     internal void Open()
     {
-        _view.RootPath.Text = _model.Settings.Root;
-        _view.RefreshOnVisible.IsChecked = _model.Settings.RefreshOnVisible;
-        _view.AutoTrae.IsChecked = _model.Settings.AutoTrae;
+        SyncFieldsFromSettings();
+        if (!_model.SettingsLoaded) _view.EnsureInitialLoad();
         _view.UsageSettingsSyncStatus.Text = string.Empty;
         _view.TraeSettingsCredError.Text = string.Empty;
         _view.TraeSettingsPassword.Clear();
         _view.UsageSettingsQuota.Text = _view.UsageQuotaSummary.Text;
         UpdateCredentialSummary(fillEmail: true);
         _view.SetOverlay(_view.UsageSettingsOverlay, true, _view.RootPath);
+    }
+
+    internal void SyncFieldsFromSettings()
+    {
+        _view.RootPath.Text = _model.Settings.Root;
+        _view.RefreshOnVisible.IsChecked = _model.Settings.RefreshOnVisible;
+        _view.AutoTrae.IsChecked = _model.Settings.AutoTrae;
     }
 
     internal void Close()

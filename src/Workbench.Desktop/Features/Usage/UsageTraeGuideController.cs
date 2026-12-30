@@ -80,6 +80,7 @@ internal sealed class UsageTraeGuideController : IDisposable
             _autoCheckTimer.Tick += (_, _) => _ = SyncAsync(automatic: true);
         }
         _autoCheckTimer.Start();
+        if (!_model.SettingsLoaded) return;
         _ = SyncAsync(automatic: true);
     }
 
@@ -255,6 +256,7 @@ internal sealed class UsageTraeGuideController : IDisposable
         _model.Status = result.Downloaded ? "TRAE 用量已同步。" : "TRAE 用量已检查，数据无变化。";
         Mode = GuideMode.Done;
         if (IsOpen) Open(Mode);
+        _view.UpdateStatus();
         _view.QueryPage();
     }
 

@@ -372,7 +372,11 @@ namespace Workbench.Desktop.Shell
         {
             RefreshCount++;
             FrameworkElement? active = ActivePageView;
-            if (active is IShellRefreshable refreshable)
+            if (active is IShellManualRefreshable manualRefreshable)
+            {
+                manualRefreshable.TriggerManualRefresh();
+            }
+            else if (active is IShellRefreshable refreshable)
             {
                 refreshable.RefreshPage();
             }

@@ -15,42 +15,121 @@ namespace Workbench.Tests.Desktop;
 
 internal sealed class M4UsageStore : IUsageStore
 {
-    internal List<UsageQueryRequest> Queries { get; } = new();
-    internal UsageSettingsData Settings { get; set; } = new() { RefreshOnVisible = false, AutoTrae = false };
-    internal string? SettingsPath { get; private set; }
-    internal TraeQuotaSnapshot? Quota { get; private set; }
-    internal TraeReportPayload? Report { get; private set; }
-    internal int ScanSaves { get; private set; }
+    private readonly object _gate = new();
+    private readonly List<UsageQueryRequest> _queries = new();
+    private UsageSettingsData _settings = new() { RefreshOnVisible = false, AutoTrae = false };
+    private TraeQuotaSnapshot? _quota;
+    private int _scanSaves;
+    private int _totalCalls;
+    private int _initializeDbCalls;
+    private int _loadSettingsCalls;
+    private int _lastSaveClaudeScanThreadId;
+    private int _lastQueryThreadId;
 
-    public void InitializeDb(string dbPath) { }
+    internal List<UsageQueryRequest> Queries { get { lock (_gate) return new List<UsageQueryRequest>(_queries); } }
+    internal UsageSettingsData Settings
+    {
+        get { lock (_gate) return _settings; }
+        set { lock (_gate) _settings = value; }
+    }
+    internal string? SettingsPath { get; private set; }
+    internal TraeQuotaSnapshot? Quota { get { lock (_gate) return _quota; } private set { _quota = value; } }
+    internal TraeReportPayload? Report { get; private set; }
+    internal int ScanSaves { get { lock (_gate) return _scanSaves; } }
+    internal int TotalCalls { get { lock (_gate) return _totalCalls; } }
+    internal int InitializeDbCalls { get { lock (_gate) return _initializeDbCalls; } }
+    internal int LoadSettingsCalls { get { lock (_gate) return _loadSettingsCalls; } }
+    internal int LastSaveClaudeScanThreadId { get { lock (_gate) return _lastSaveClaudeScanThreadId; } }
+    internal int LastQueryThreadId { get { lock (_gate) return _lastQueryThreadId; } }
+    internal Action<UsageQueryRequest>? BeforeQuery { get; set; }
+
+    public void InitializeDb(string dbPath)
+    {
+        lock (_gate) { _totalCalls++; _initializeDbCalls++; }
+    }
+
     public void SaveClaudeScan(string dbPath, IReadOnlyList<UsageEventRecord> rows,
-        IReadOnlyDictionary<string, UsageCursorState> cursors) => ScanSaves++;
-    public Dictionary<string, UsageCursorState> GetCursors(string dbPath) => new();
-    public Dictionary<string, UsagePricingEntry> LoadPricing(string? pricingPath = null) => new();
+        IReadOnlyDictionary<string, UsageCursorState> cursors)
+    {
+        lock (_gate)
+        {
+            _totalCalls++;
+            _scanSaves++;
+            _lastSaveClaudeScanThreadId = Environment.CurrentManagedThreadId;
+        }
+    }
+
+    public Dictionary<string, UsageCursorState> GetCursors(string dbPath)
+    {
+        lock (_gate) { _totalCalls++; return new(); }
+    }
+
+    public Dictionary<string, UsagePricingEntry> LoadPricing(string? pricingPath = null)
+    {
+        lock (_gate) { _totalCalls++; return new(); }
+    }
+
     public UsageViewData GetClaudeView(string dbPath, UsageQueryRequest query, DateTimeOffset now) => Query(query, false);
     public UsageViewData GetTraeView(string dbPath, UsageQueryRequest query, DateTimeOffset now) => Query(query, true);
-    public void SaveTraeSnapshot(string dbPath, TraeQuotaSnapshot snapshot) => Quota = snapshot;
-    public TraeQuotaSnapshot? GetLatestTraeSnapshot(string dbPath) => Quota;
-    public TraeReportPayload? GetTraeReport(string dbPath) => Report;
-    public void SaveTraeReport(string dbPath, TraeReportPayload report, bool skipSnapshot = false) => Report = report;
-    public TraeReportPayload ReadTraeWorkbook(string xlsxPath) => new();
-    public UsageSettingsData LoadSettings(string settingsPath) => Settings;
+
+    public void SaveTraeSnapshot(string dbPath, TraeQuotaSnapshot snapshot)
+    {
+        lock (_gate) { _totalCalls++; _quota = snapshot; }
+    }
+
+    public TraeQuotaSnapshot? GetLatestTraeSnapshot(string dbPath)
+    {
+        lock (_gate) { _totalCalls++; return _quota; }
+    }
+
+    public TraeReportPayload? GetTraeReport(string dbPath)
+    {
+        lock (_gate) { _totalCalls++; return Report; }
+    }
+
+    public void SaveTraeReport(string dbPath, TraeReportPayload report, bool skipSnapshot = false)
+    {
+        lock (_gate) { _totalCalls++; Report = report; }
+    }
+
+    public TraeReportPayload ReadTraeWorkbook(string xlsxPath)
+    {
+        lock (_gate) { _totalCalls++; return new(); }
+    }
+
+    public UsageSettingsData LoadSettings(string settingsPath)
+    {
+        lock (_gate) { _totalCalls++; _loadSettingsCalls++; return _settings; }
+    }
 
     public void SaveSettings(string settingsPath, UsageSettingsData settings)
     {
-        Settings = settings;
-        SettingsPath = settingsPath;
+        lock (_gate)
+        {
+            _totalCalls++;
+            _settings = settings;
+            SettingsPath = settingsPath;
+        }
+        string? dir = Path.GetDirectoryName(settingsPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         File.WriteAllText(settingsPath, JsonSerializer.Serialize(settings), new UTF8Encoding(false));
     }
 
     private UsageViewData Query(UsageQueryRequest request, bool trae)
     {
-        Queries.Add(new UsageQueryRequest
+        var snapshot = new UsageQueryRequest
         {
             App = request.App, Range = request.Range, Model = request.Model, Search = request.Search,
             Page = request.Page, PageSize = request.PageSize, SelectionStart = request.SelectionStart,
             SelectionEnd = request.SelectionEnd
-        });
+        };
+        lock (_gate)
+        {
+            _totalCalls++;
+            _lastQueryThreadId = Environment.CurrentManagedThreadId;
+            _queries.Add(snapshot);
+        }
+        BeforeQuery?.Invoke(snapshot);
 
         string[] models = trae ? new[] { "trae-a", "trae-b" } : new[] { "claude-a", "claude-b" };
         var rows = Enumerable.Range(1, 46).Select(i => new UsageDetailRow
@@ -58,14 +137,14 @@ internal sealed class M4UsageStore : IUsageStore
             Id = i.ToString(CultureInfo.InvariantCulture), Model = models[i % models.Length],
             TimestampUtc = new DateTime(2026, 12, 1, 0, i, 0, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
             TotalTokens = i + 20, CostUsd = trae ? null : i / 10m, RequestCount = i, CacheHitRate = 0.25m
-        }).Where(row => request.Model == null || request.Model == row.Model)
-          .Where(row => string.IsNullOrEmpty(request.Search) || row.Model.Contains(request.Search, StringComparison.Ordinal))
+        }).Where(row => snapshot.Model == null || snapshot.Model == row.Model)
+          .Where(row => string.IsNullOrEmpty(snapshot.Search) || row.Model.Contains(snapshot.Search, StringComparison.Ordinal))
           .ToList();
 
         return new UsageViewData
         {
-            Range = request.Range, IsTrae = trae, Page = request.Page, PageSize = request.PageSize,
-            Rows = rows.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize).ToList(),
+            Range = snapshot.Range, IsTrae = trae, Page = snapshot.Page, PageSize = snapshot.PageSize,
+            Rows = rows.Skip((snapshot.Page - 1) * snapshot.PageSize).Take(snapshot.PageSize).ToList(),
             TotalRows = rows.Count,
             Models = rows.GroupBy(row => row.Model).Select(group => new UsageModelStats
                 { Model = group.Key, Records = group.Count(), TotalTokens = group.Sum(row => row.TotalTokens) }).ToList(),
