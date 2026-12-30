@@ -19,6 +19,7 @@ namespace Workbench.Desktop.Features.Todo
         private bool _initializing;
         private bool _restoringSelection;
         private string _tagSignature = string.Empty;
+        private readonly Dictionary<Button, bool> _filterButtonVisuals = new Dictionary<Button, bool>();
 
         public TodoView()
             : this(
@@ -74,7 +75,7 @@ namespace Workbench.Desktop.Features.Todo
             {
                 if (_initializing) return;
                 ViewModel.SearchText = TodoSearch.Text;
-                RefreshPage();
+                RefreshPage(refreshTags: false);
             };
             TodoStatusFilter.SelectionChanged += (_, _) =>
             {
@@ -147,7 +148,9 @@ namespace Workbench.Desktop.Features.Todo
         public event EventHandler? TasksChanged;
         public event EventHandler? FilterChanged;
 
-        public void RefreshPage()
+        public void RefreshPage() => RefreshPage(refreshTags: true);
+
+        private void RefreshPage(bool refreshTags)
         {
             var prevIds = TodoGrid.SelectedItems.OfType<TaskRowItem>().Select(r => r.Id).ToList();
             string? prevCurrentId = (TodoGrid.CurrentItem as TaskRowItem)?.Id ?? (TodoGrid.SelectedItem as TaskRowItem)?.Id;
@@ -156,28 +159,30 @@ namespace Workbench.Desktop.Features.Todo
             SelectionRestoreResult restore = _rowSync.ResolveSelectionAfterSync(
                 ViewModel.Rows, prevIds, prevCurrentId, AnchorId, AnchorIndex);
 
+            var rowsById = new Dictionary<string, TaskRowItem>(ViewModel.Rows.Count, StringComparer.Ordinal);
+            foreach (TaskRowItem row in ViewModel.Rows)
+            {
+                rowsById[row.Id] = row;
+            }
+
             _restoringSelection = true;
             try
             {
-                TodoGrid.SelectedItems.Clear();
+                if (TodoGrid.SelectedItems.Count > 0) TodoGrid.SelectedItems.Clear();
                 foreach (TaskRowItem r in restore.SelectedRows)
                 {
-                    TaskRowItem? match = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, r.Id, StringComparison.Ordinal));
-                    if (match != null) TodoGrid.SelectedItems.Add(match);
+                    if (rowsById.TryGetValue(r.Id, out TaskRowItem? match)) TodoGrid.SelectedItems.Add(match);
                 }
 
-                if (restore.CurrentRow != null)
+                if (restore.CurrentRow != null &&
+                    rowsById.TryGetValue(restore.CurrentRow.Id, out TaskRowItem? cur))
                 {
-                    TaskRowItem? cur = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, restore.CurrentRow.Id, StringComparison.Ordinal));
-                    if (cur != null)
-                    {
-                        try { TodoGrid.CurrentItem = cur; } catch (InvalidOperationException) { }
-                    }
+                    try { TodoGrid.CurrentItem = cur; } catch (InvalidOperationException) { }
                 }
 
                 if (restore.AnchorRow != null)
                 {
-                    TaskRowItem? anc = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, restore.AnchorRow.Id, StringComparison.Ordinal));
+                    rowsById.TryGetValue(restore.AnchorRow.Id, out TaskRowItem? anc);
                     AnchorId = anc?.Id;
                     AnchorIndex = restore.AnchorIndex;
                 }
@@ -193,7 +198,7 @@ namespace Workbench.Desktop.Features.Todo
             }
 
             UpdateFilterVisuals();
-            RefreshTagItems();
+            if (refreshTags) RefreshTagItems();
             UpdateHeaderAndBanners();
             UpdateUndoBar();
             UpdateActionBar();
@@ -436,8 +441,11 @@ namespace Workbench.Desktop.Features.Todo
             PaintFilterButton(TodoFilterOverdue, !ViewModel.ShowArchived && ViewModel.Bucket == TaskFilterBucket.Overdue);
         }
 
-        private static void PaintFilterButton(Button button, bool active)
+        private void PaintFilterButton(Button button, bool active)
         {
+            if (_filterButtonVisuals.TryGetValue(button, out bool previous) && previous == active) return;
+            _filterButtonVisuals[button] = active;
+
             if (active)
             {
                 button.SetResourceReference(Control.BackgroundProperty, "Brush.AccentSoft");

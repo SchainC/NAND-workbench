@@ -606,6 +606,113 @@ namespace Workbench.Tests.Desktop
         }
 
         [Fact]
+        public void Todo_500Tasks_SearchFiltering_BatchResetsAndVirtualizationAndZeroResetToggle()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var coord = M2TestFactories.CreateRealCoordinator();
+                DateTimeOffset now = DateTimeOffset.Now;
+                string[] tags = { "压测", "回归", "日常", "机台" };
+                for (int i = 0; i < 500; i++)
+                {
+                    string marker = (i % 5 == 0) ? "性能" : (i % 10 == 1) ? "Alpha" : "常规";
+                    string kind = (i % 12 == 0) ? TaskKind.NandEta : (i % 12 == 6) ? TaskKind.Bake : TaskKind.Manual;
+                    coord.CreateTask($"{marker} 基准任务 #{i + 1:D4}", now.AddHours((i % 48) + 1), kind,
+                        status: (i % 3 == 0) ? TaskStatusNames.Done : TaskStatusNames.NotStarted,
+                        priority: i % 5, tags: new[] { tags[i % tags.Length] });
+                }
+
+                var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                Window? host = null;
+                try
+                {
+                    host = new Window { Width = 1100, Height = 760, Content = todo, ShowInTaskbar = false };
+                    host.Show();
+                    todo.SetFilter(TaskFilterBucket.All);
+                    var search = Assert.IsType<TextBox>(todo.FindName("TodoSearch"));
+                    search.Text = string.Empty;
+                    todo.UpdateLayout();
+                    StaRunner.PumpLayout();
+                    todo.PrimaryGrid.UpdateLayout();
+
+                    Assert.Equal(500, todo.Rows.Count);
+                    object sourceBefore = todo.PrimaryGrid.ItemsSource!;
+                    Assert.Same(todo.Rows, sourceBefore);
+                    Assert.True(VirtualizingPanel.GetIsVirtualizing(todo.PrimaryGrid));
+                    Assert.True(todo.PrimaryGrid.EnableRowVirtualization);
+                    int initialRealized = FindVisualChildren<DataGridRow>(todo.PrimaryGrid).Count;
+                    Assert.True(initialRealized > 0 && initialRealized < 60, $"initial realized rows={initialRealized}");
+
+                    int resetCount = 0;
+                    int nonResetCollectionEvents = 0;
+                    NotifyCollectionChangedEventHandler handler = (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resetCount++;
+                        else nonResetCollectionEvents++;
+                    };
+                    todo.Rows.CollectionChanged += handler;
+                    try
+                    {
+                        foreach (string query in new[] { "性能", "不存在关键词XYZ", string.Empty })
+                        {
+                            var beforeById = todo.Rows.ToDictionary(r => r.Id, StringComparer.Ordinal);
+                            resetCount = 0;
+                            nonResetCollectionEvents = 0;
+                            search.Text = query;
+                            todo.UpdateLayout();
+                            StaRunner.PumpLayout();
+                            todo.PrimaryGrid.UpdateLayout();
+
+                            Assert.Same(sourceBefore, todo.PrimaryGrid.ItemsSource);
+                            Assert.True(resetCount <= 1, $"query='{query}' emitted {resetCount} Resets");
+                            Assert.Equal(TaskRowSyncMode.BatchReset, todo.LastSyncResult?.Mode);
+                            int expected = string.IsNullOrEmpty(query) ? 500 : query == "性能" ? 100 : 0;
+                            Assert.Equal(expected, todo.Rows.Count);
+                            Assert.Equal(expected, todo.LastSyncResult!.FinalCount);
+                            Assert.Equal(expected - todo.LastSyncResult.AddedCount, todo.LastSyncResult.CommonCount);
+                            foreach (TaskRowItem row in todo.Rows)
+                            {
+                                if (beforeById.TryGetValue(row.Id, out TaskRowItem? prior))
+                                {
+                                    Assert.Same(prior, row);
+                                }
+                            }
+                            int realized = FindVisualChildren<DataGridRow>(todo.PrimaryGrid).Count;
+                            Assert.True(realized < 60, $"query='{query}' realized rows={realized}");
+                        }
+
+                        resetCount = 0;
+                        nonResetCollectionEvents = 0;
+                        string targetId = todo.Rows[10].Id;
+                        TaskRowItem targetInstance = todo.Rows[10];
+                        bool nextDone = !targetInstance.IsDone;
+                        todo.ToggleTaskRow(targetId, nextDone);
+                        todo.UpdateLayout();
+                        StaRunner.PumpLayout();
+
+                        Assert.Same(sourceBefore, todo.PrimaryGrid.ItemsSource);
+                        Assert.Equal(0, resetCount);
+                        Assert.Equal(0, nonResetCollectionEvents);
+                        Assert.Equal(500, todo.Rows.Count);
+                        Assert.Same(targetInstance, todo.Rows.First(r => r.Id == targetId));
+                        Assert.Equal(nextDone, coord.State.Tasks.First(t => t.Id == targetId).Done);
+                    }
+                    finally
+                    {
+                        todo.Rows.CollectionChanged -= handler;
+                    }
+                }
+                finally
+                {
+                    SafeClose(host);
+                    todo.UndoController.Dismiss();
+                    ResetToLight();
+                }
+            });
+        }
+
+        [Fact]
         public void Bake_StageArrhenius_AndFixedPreset_LivePreview_AndOffHoursWarning()
         {
             StaRunner.Run(() =>
