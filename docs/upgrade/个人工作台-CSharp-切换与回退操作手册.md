@@ -31,7 +31,9 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\switch-workbench-entry.ps1 -Mode Preview
 ```
 
-仅在输出 `PREVIEW_READY=True` 后按提示运行发布目录中的 `启动新版工作台-预览.bat`（或直接带 `--state-dir "%TEMP%\wb-cs-preview"` 启动）。校验要求清单、程序 EXE/DLL、runtimeconfig、deps、字体许可证及发布标记齐全；磁盘文件必须与清单逐项匹配，且无清单外文件。预览期间：
+`Preview` 与 `SwitchToCSharp` 均要求正式状态目录已存在，其中的 `state.json`、`links.json` 和 `usage\usage.db` 均须为普通文件，路径不得经过重解析点。发现缺失或无效路径时，脚本输出 `PREVIEW_READY=False`、列出问题路径并退出，且不会创建目录、锁文件或改写入口。
+
+仅在输出 `PREVIEW_READY=True` 后按提示运行发布目录中的 `启动新版工作台-预览.bat`（或直接带 `--state-dir "%TEMP%\wb-cs-preview"` 启动）。校验要求清单、程序 EXE/DLL、runtimeconfig、deps、字体许可证及发布标记齐全；磁盘文件必须与清单逐项匹配，且无清单外文件。实际预览启动可在隔离目录初始化状态。预览期间：
 - 仅使用 `%TEMP%\wb-cs-preview` 隔离目录，不会修改 `启动个人工作台.bat` 与正式 `data\`；
 - **严禁把生产环境的 `usage\trae-credentials.json` 或 `usage\trae-browser-profile` 复制进预览目录演练**。
 
@@ -48,7 +50,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\switch-workbench-entry
    - 校验发布清单与全部产物。将原入口、`data-manifest.json`、`backup-meta.json` 作为一组暂存并原子移入备份目录。元数据记录切换 ID、仓库和状态路径，以及原入口、新入口、基线和发布清单的 SHA-256；
    - 状态基线仅记录普通文件（包括 `usage.db`）的相对路径、大小和 SHA-256，不复制状态文件。扫描在目录层跳过 `*credential*`、`trae-browser-profile`、`*.lock`、`*.lock.info`，只记录跳过项的路径和原因；遇到重解析点即拒绝，不跟随链接；
    - 切换和回退在状态扫描前独占获取 `.workbench.lock` 和 `usage\trae-sync.lock`，直到入口替换和操作结束。任一锁占用即拒绝。操作互斥可阻止其他切换或回退同时执行，但**不会阻止不获取 `.workbench.lock` 的旧版入口**；整个操作期间不得启动旧版。
-   - 将根目录 `启动个人工作台.bat` 原子替换为无 BOM UTF-8 启动脚本，默认调用 `Workbench.Desktop.exe --state-dir "%WB_APP%data" %*`（支持 `WB_USE_DOTNET_HOST=1` 回退至 `dotnet.exe Workbench.Desktop.dll`），并将重复实例退出码 `5` 正常归为 `exit /b 0`。
+   - 将根目录 `启动个人工作台.bat` 原子替换为无 BOM UTF-8 启动脚本，默认调用 `Workbench.Desktop.exe --state-dir "%WB_APP%data" --expect-existing-data %*`。设置 `WB_USE_DOTNET_HOST=1` 时，`dotnet.exe Workbench.Desktop.dll` 分支传入相同的参数。正式状态目录或必需文件缺失时，入口报告缺失路径并返回 `6`，不会创建空状态目录。重复实例退出码 `5` 归为 `exit /b 0`。
 4. 切换后运行 `-Mode Status` 核对 `ENTRY_TARGET=CSharp` 且 `BACKUP_EXISTS=True`，并确认**跨会话旧版 PowerShell 进程均已退出**后再开放正式数据写入。
 
 ## 4. 观察期核对项
@@ -77,7 +79,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\switch-workbench-entry
 若切换后状态目录中任意普通业务文件发生新增、修改或删除，不带参数的 `RollbackToPs` 会**主动拒绝**（退出码 `3`），避免盲目回退造成数据覆盖或兼容性损坏。请按迁移方案 §6 和以下流程处理：
 
 1. **停写并释放锁**：完全退出新版工作台、旧版入口和同步工具，确认 `.workbench.lock` 与 `usage\trae-sync.lock` 均已释放，暂停自动同步，直到完成快照。
-2. **制作过滤后的最新业务数据快照**：在独立、访问受限、非发布目录中，仅复制演练所需的普通业务文件。逐层筛选并跳过所有重解析点、`*credential*`、`trae-browser-profile`、`*.lock`、`*.lock.info`，以及原始 `usage.db`、`usage.db-wal`、`usage.db-shm`。`CurrentUser` DPAPI 保护的 TRAE 凭据、浏览器会话和 Cookie 留在原用户环境，不进入快照、演练目录或发布包。**严禁用切换前备份覆盖新数据。**
+2. **制作过滤后的最新业务数据快照**：在独立、访问受限、非发布目录中，仅复制演练所需的普通业务文件。逐层筛选并跳过所有重解析点、`*credential*`、`trae-browser-profile`、`*.lock`、`*.lock.info`、`*.tmp`，以及 `*.db`、`*.db-wal`、`*.db-shm`、`*.db-journal`，包括原始 `usage.db`、`usage.db-wal`、`usage.db-shm`。`CurrentUser` DPAPI 保护的 TRAE 凭据、浏览器会话和 Cookie 留在原用户环境，不进入快照、演练目录或发布包。**严禁用切换前备份覆盖新数据。**
 3. **独立副本验证兼容**：在过滤快照的独立副本中核验书签、待办、Bake、DPPM/NAND 的读写一致性，不把演练变更写回正式状态。如果必须验证 AI 用量库，先获得数据所有者批准，保持工作台与同步进程停写，再用 SQLite Online Backup API（如可信 SQLite CLI 的 `.backup`）从只读打开的源库生成一致性快照。对目标库运行 `PRAGMA integrity_check;`（结果应为 `ok`），只把核准的快照副本放入隔离演练目录 `usage\usage.db`。不得用文件复制替代数据库备份，也不得把库或快照打入发布包。没有批准或快照校验失败时，不用生产库继续演练。
 4. **人工确认差异**：如发现结构损坏或格式差异，按稳定 ID 与三方差异逐项核对增删改、提醒 `shown` 记录与游标，由所有者确认取舍。
 5. **仅切回入口脚本**：完成上述保全与验证后，显式附加 `-ForceDataChanged` 恢复入口（该参数**不会修改或覆盖 `data\`**）：
@@ -97,3 +99,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\switch-workbench-entry
 | 敏感凭证（禁拷贝） | `data\usage\trae-credentials.json` | 仅含 `CurrentUser` DPAPI 凭据；发布包与入口备份严禁读取或复制 |
 | 浏览器配置（禁拷贝） | `data\usage\trae-browser-profile\` | 严禁进入发布包、预览目录与入口备份 |
 | `switch-workbench-entry.ps1` 退出码 | `0` / `1` / `2` / `3` | `0`=成功；`1`=产物/备份/状态错误；`2`=锁占用拒绝；`3`=切换后 `data\` 已变更且未传 `-ForceDataChanged` |
+| 切换后的正式 BAT 退出码 | `6` | 正式状态目录或必需状态文件缺失，启动已拒绝 |
