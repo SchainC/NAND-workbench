@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Threading;
+using System.Xml;
 using Workbench.Core.Contracts;
 
 namespace Workbench.Core.UsedBlocks
@@ -13,9 +15,10 @@ namespace Workbench.Core.UsedBlocks
         public HashSet<long> Before { get; }
         public HashSet<long> Requested { get; }
         public HashSet<long> Added { get; }
-        public long[] After { get; }
+        public long[] After => (long[])_after.Clone();
         public int Duplicates { get; }
 
+        private readonly long[] _after;
         private readonly int _overlapCount;
 
         public string CeLabel => "CE" + Ce.ToString(CultureInfo.InvariantCulture);
@@ -35,7 +38,7 @@ namespace Workbench.Core.UsedBlocks
         }
 
         public int AddedCount => Added.Count;
-        public int AfterCount => After.Length;
+        public int AfterCount => _after.Length;
 
         public UsedBlockChange(long ce, long die, HashSet<long> before, HashSet<long> requested, HashSet<long> added, long[] after, int duplicates)
         {
@@ -44,7 +47,7 @@ namespace Workbench.Core.UsedBlocks
             Before = before;
             Requested = requested;
             Added = added;
-            After = after;
+            _after = after != null ? (long[])after.Clone() : Array.Empty<long>();
             Duplicates = duplicates;
             int overlap = 0;
             foreach (long b in requested) { if (before.Contains(b)) { overlap++; } }
@@ -96,6 +99,17 @@ namespace Workbench.Core.UsedBlocks
         public List<UsedBlockColorGroup> ColorGroups { get; internal set; } = new List<UsedBlockColorGroup>();
 
         internal Dictionary<long, List<int>>? JobsByCe { get; set; }
+        internal UsedBlockExportSnapshot? ExportSnapshot { get; private set; }
+
+        internal void CaptureSnapshot()
+        {
+            ExportSnapshot = UsedBlockExportSnapshot.FromPlan(this);
+        }
+
+        internal UsedBlockExportSnapshot GetExportSnapshot()
+        {
+            return ExportSnapshot ?? throw new UsedBlockValidationException("解析计划无效，请重新点击“解析并预览”。");
+        }
 
         public IEnumerable<int> GetSourceJobs(long ce, long die)
         {
@@ -124,10 +138,272 @@ namespace Workbench.Core.UsedBlocks
         }
     }
 
+    internal sealed class UsedBlockExportSnapshot
+    {
+        internal sealed class JobSnapshot
+        {
+            internal string Path { get; }
+            internal string Sha256 { get; }
+
+            internal JobSnapshot(string path, string sha256)
+            {
+                Path = path;
+                Sha256 = sha256;
+            }
+        }
+
+        internal sealed class DataScanSnapshot
+        {
+            internal ImmutableArray<string> Paths { get; }
+            internal ImmutableArray<string> SourcePaths { get; }
+            internal ImmutableDictionary<CeDieKey, ImmutableHashSet<long>> Targets { get; }
+            internal ImmutableDictionary<string, ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>> SourceTargets { get; }
+
+            internal DataScanSnapshot(UsedBlockDataScan scan)
+            {
+                Paths = scan.Paths.ToImmutableArray();
+                SourcePaths = scan.SourcePaths.ToImmutableArray();
+                Targets = CopyTargets(scan.Targets);
+                ImmutableDictionary<string, ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>>.Builder sb =
+                    ImmutableDictionary.CreateBuilder<string, ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>>(StringComparer.Ordinal);
+                foreach (KeyValuePair<string, Dictionary<CeDieKey, HashSet<long>>> kv in scan.SourceTargets)
+                {
+                    sb[kv.Key] = CopyTargets(kv.Value);
+                }
+                SourceTargets = sb.ToImmutable();
+            }
+
+            private static ImmutableDictionary<CeDieKey, ImmutableHashSet<long>> CopyTargets(Dictionary<CeDieKey, HashSet<long>> source)
+            {
+                ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>.Builder builder =
+                    ImmutableDictionary.CreateBuilder<CeDieKey, ImmutableHashSet<long>>();
+                foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in source)
+                {
+                    builder[new CeDieKey(kv.Key.Ce, kv.Key.Die)] = kv.Value.ToImmutableHashSet();
+                }
+                return builder.ToImmutable();
+            }
+
+            internal bool TargetsEqual(Dictionary<CeDieKey, HashSet<long>> current)
+            {
+                return DictEqual(Targets, current);
+            }
+
+            internal bool SourceTargetsEqual(Dictionary<string, Dictionary<CeDieKey, HashSet<long>>> current)
+            {
+                if (SourceTargets.Count != current.Count) { return false; }
+                foreach (KeyValuePair<string, ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>> kv in SourceTargets)
+                {
+                    if (!current.TryGetValue(kv.Key, out Dictionary<CeDieKey, HashSet<long>>? other)) { return false; }
+                    if (!DictEqual(kv.Value, other)) { return false; }
+                }
+                return true;
+            }
+
+            private static bool DictEqual(ImmutableDictionary<CeDieKey, ImmutableHashSet<long>> expected, Dictionary<CeDieKey, HashSet<long>> current)
+            {
+                if (expected.Count != current.Count) { return false; }
+                foreach (KeyValuePair<CeDieKey, ImmutableHashSet<long>> kv in expected)
+                {
+                    if (!current.TryGetValue(kv.Key, out HashSet<long>? other)) { return false; }
+                    if (kv.Value.Count != other.Count || !kv.Value.SetEquals(other)) { return false; }
+                }
+                return true;
+            }
+        }
+
+        internal sealed class DieColumnSnapshot
+        {
+            internal long Die { get; }
+            internal int Col { get; }
+            internal int DefaultStyle { get; }
+            internal ImmutableHashSet<long> Blocks { get; }
+            internal ImmutableDictionary<long, int> Styles { get; }
+
+            internal DieColumnSnapshot(UsedBlockDieColumn col)
+            {
+                Die = col.Die;
+                Col = col.Col;
+                DefaultStyle = col.DefaultStyle;
+                Blocks = col.Blocks.ToImmutableHashSet();
+                Styles = col.Styles.ToImmutableDictionary();
+            }
+        }
+
+        internal sealed class SheetSnapshot
+        {
+            private readonly byte[] _treeXml;
+
+            internal string Name { get; }
+            internal long Ce { get; }
+            internal string Path { get; }
+            internal int LastColumn { get; }
+            internal ImmutableDictionary<long, DieColumnSnapshot> ColumnsByDie { get; }
+
+            internal SheetSnapshot(UsedBlockSheet sheet)
+            {
+                Name = sheet.Name;
+                Ce = sheet.Ce;
+                Path = sheet.Path;
+                LastColumn = sheet.LastColumn;
+                _treeXml = UblXml.Serialize(sheet.Tree);
+                ImmutableDictionary<long, DieColumnSnapshot>.Builder cols =
+                    ImmutableDictionary.CreateBuilder<long, DieColumnSnapshot>();
+                foreach (KeyValuePair<long, UsedBlockDieColumn> kv in sheet.ColumnsByDie)
+                {
+                    cols[kv.Key] = new DieColumnSnapshot(kv.Value);
+                }
+                ColumnsByDie = cols.ToImmutable();
+            }
+
+            internal XmlDocument LoadTree()
+            {
+                return UblXml.Load(_treeXml);
+            }
+        }
+
+        internal sealed class WorkbookSnapshot
+        {
+            private readonly byte[] _raw;
+            private readonly ImmutableDictionary<string, byte[]> _parts;
+
+            internal ImmutableDictionary<long, SheetSnapshot> Sheets { get; }
+            internal ImmutableArray<KeyValuePair<int, int>> StyleMap { get; }
+            internal string CustomPath { get; }
+
+            internal WorkbookSnapshot(UsedBlockWorkbook workbook)
+            {
+                _raw = (byte[])workbook.Raw.Clone();
+                ImmutableDictionary<string, byte[]>.Builder parts =
+                    ImmutableDictionary.CreateBuilder<string, byte[]>(StringComparer.Ordinal);
+                foreach (KeyValuePair<string, byte[]> kv in workbook.Parts)
+                {
+                    parts[kv.Key] = (byte[])kv.Value.Clone();
+                }
+                _parts = parts.ToImmutable();
+
+                ImmutableDictionary<long, SheetSnapshot>.Builder sheets =
+                    ImmutableDictionary.CreateBuilder<long, SheetSnapshot>();
+                foreach (KeyValuePair<long, UsedBlockSheet> kv in workbook.Sheets)
+                {
+                    sheets[kv.Key] = new SheetSnapshot(kv.Value);
+                }
+                Sheets = sheets.ToImmutable();
+                StyleMap = workbook.StyleMap.Items.ToImmutableArray();
+                CustomPath = workbook.CustomPath;
+            }
+
+            internal byte[] CopyRaw()
+            {
+                return (byte[])_raw.Clone();
+            }
+
+            internal Dictionary<string, byte[]> CloneParts()
+            {
+                Dictionary<string, byte[]> copy = new Dictionary<string, byte[]>(_parts.Count, StringComparer.Ordinal);
+                foreach (KeyValuePair<string, byte[]> kv in _parts)
+                {
+                    copy[kv.Key] = (byte[])kv.Value.Clone();
+                }
+                return copy;
+            }
+        }
+
+        internal sealed class ChangeSnapshot
+        {
+            internal long Ce { get; }
+            internal long Die { get; }
+            internal ImmutableHashSet<long> Before { get; }
+            internal ImmutableArray<long> After { get; }
+
+            internal ChangeSnapshot(UsedBlockChange change)
+            {
+                Ce = change.Ce;
+                Die = change.Die;
+                Before = change.Before.ToImmutableHashSet();
+                After = change.After.ToImmutableArray();
+            }
+        }
+
+        internal sealed class ColorGroupSnapshot
+        {
+            internal string Color { get; }
+            internal ImmutableDictionary<CeDieKey, ImmutableHashSet<long>> Blocks { get; }
+
+            internal ColorGroupSnapshot(UsedBlockColorGroup group)
+            {
+                Color = group.Color;
+                ImmutableDictionary<CeDieKey, ImmutableHashSet<long>>.Builder blocks =
+                    ImmutableDictionary.CreateBuilder<CeDieKey, ImmutableHashSet<long>>();
+                foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in group.Blocks)
+                {
+                    blocks[new CeDieKey(kv.Key.Ce, kv.Key.Die)] = kv.Value.ToImmutableHashSet();
+                }
+                Blocks = blocks.ToImmutable();
+            }
+        }
+
+        internal WorkbookSnapshot Workbook { get; }
+        internal string ExcelPath { get; }
+        internal string ExcelHash { get; }
+        internal string? JsonPath { get; }
+        internal string? JsonHash { get; }
+        internal bool ColorByPath { get; }
+        internal ImmutableArray<JobSnapshot> Jobs { get; }
+        internal DataScanSnapshot? DataScan { get; }
+        internal ImmutableArray<ChangeSnapshot> Changes { get; }
+        internal ImmutableArray<ColorGroupSnapshot> ColorGroups { get; }
+
+        private UsedBlockExportSnapshot(UsedBlockPlan plan)
+        {
+            Workbook = new WorkbookSnapshot(plan.Workbook);
+            ExcelPath = plan.ExcelPath;
+            ExcelHash = plan.ExcelHash;
+            JsonPath = plan.JsonPath;
+            JsonHash = plan.JsonHash;
+            ColorByPath = plan.ColorByPath;
+
+            ImmutableArray<JobSnapshot>.Builder jobs = ImmutableArray.CreateBuilder<JobSnapshot>(plan.Jobs.Count);
+            foreach (UsedBlockScriptJob job in plan.Jobs)
+            {
+                jobs.Add(new JobSnapshot(job.Path, job.Sha256));
+            }
+            Jobs = jobs.MoveToImmutable();
+
+            DataScan = plan.DataScan != null ? new DataScanSnapshot(plan.DataScan) : null;
+
+            ImmutableArray<ChangeSnapshot>.Builder changes = ImmutableArray.CreateBuilder<ChangeSnapshot>(plan.Changes.Count);
+            foreach (UsedBlockChange change in plan.Changes)
+            {
+                changes.Add(new ChangeSnapshot(change));
+            }
+            Changes = changes.MoveToImmutable();
+
+            ImmutableArray<ColorGroupSnapshot>.Builder groups = ImmutableArray.CreateBuilder<ColorGroupSnapshot>(plan.ColorGroups.Count);
+            foreach (UsedBlockColorGroup group in plan.ColorGroups)
+            {
+                groups.Add(new ColorGroupSnapshot(group));
+            }
+            ColorGroups = groups.MoveToImmutable();
+        }
+
+        internal static UsedBlockExportSnapshot FromPlan(UsedBlockPlan plan)
+        {
+            if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
+            return new UsedBlockExportSnapshot(plan);
+        }
+    }
+
     internal static class UsedBlockPlanner
     {
         internal static UsedBlockPlan MakeMultiPlan(UsedBlockWorkbook workbook, List<UsedBlockScriptJob>? jobs, UsedBlockDataScan? dataScan,
             bool colorByScript, bool colorByPath, CancellationToken ct = default)
+        {
+            return MakeMultiPlanCore(workbook, jobs, dataScan, colorByScript, colorByPath, string.Empty, string.Empty, null, null, ct);
+        }
+
+        internal static UsedBlockPlan MakeMultiPlanCore(UsedBlockWorkbook workbook, List<UsedBlockScriptJob>? jobs, UsedBlockDataScan? dataScan,
+            bool colorByScript, bool colorByPath, string excelPath, string excelHash, string? jsonPath, string? jsonHash, CancellationToken ct = default)
         {
             if (workbook == null) { throw new ArgumentNullException(nameof(workbook)); }
             jobs = jobs != null ? new List<UsedBlockScriptJob>(jobs) : new List<UsedBlockScriptJob>();
@@ -273,7 +549,7 @@ namespace Workbench.Core.UsedBlocks
             List<long> dies = new List<long>(allDies);
             dies.Sort();
 
-            return new UsedBlockPlan
+            UsedBlockPlan plan = new UsedBlockPlan
             {
                 Workbook = workbook,
                 Script = new UsedBlockScript(allCases, allIgnored),
@@ -282,10 +558,16 @@ namespace Workbench.Core.UsedBlocks
                 Jobs = jobs,
                 JobsByCe = jobsByCe,
                 DataScan = dataScan,
+                ExcelPath = excelPath,
+                ExcelHash = excelHash,
+                JsonPath = jsonPath,
+                JsonHash = jsonHash,
                 ColorByScript = colorByScript,
                 ColorByPath = colorByPath,
                 ColorGroups = BuildColorGroups(workbook, changes, jobs, dataScan, colorByScript, colorByPath, ct)
             };
+            plan.CaptureSnapshot();
+            return plan;
         }
 
         private static string TakeColor(IEnumerator<string> iterator)

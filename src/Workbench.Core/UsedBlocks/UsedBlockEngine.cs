@@ -128,15 +128,21 @@ namespace Workbench.Core.UsedBlocks
             if (dataList.Count > 0) { reportProgress?.Invoke("正在扫描测试数据目录…"); }
             UsedBlockDataScan? scan = dataList.Count > 0 ? UsedBlockDataScanner.ScanDataSources(dataList, cancellationToken) : null;
             reportProgress?.Invoke("正在合并 CE / Die 并分配标色…");
-            UsedBlockPlan plan = UsedBlockPlanner.MakeMultiPlan(workbook, jobs, scan, colorByScript, colorByPath, cancellationToken);
-            plan.ExcelPath = Path.GetFullPath(excelPath);
-            plan.ExcelHash = UblCommon.Sha256Hex(excelRaw);
-            if (jobs.Count > 0)
-            {
-                plan.JsonPath = jobs[0].Path;
-                plan.JsonHash = jobs[0].Sha256;
-            }
-            return plan;
+            string fullExcelPath = Path.GetFullPath(excelPath);
+            string excelHash = UblCommon.Sha256Hex(excelRaw);
+            string? primaryJsonPath = jobs.Count > 0 ? jobs[0].Path : null;
+            string? primaryJsonHash = jobs.Count > 0 ? jobs[0].Sha256 : null;
+            return UsedBlockPlanner.MakeMultiPlanCore(
+                workbook,
+                jobs,
+                scan,
+                colorByScript,
+                colorByPath,
+                fullExcelPath,
+                excelHash,
+                primaryJsonPath,
+                primaryJsonHash,
+                cancellationToken);
         }
 
         private static string SafeFileName(string? path)
@@ -206,6 +212,13 @@ namespace Workbench.Core.UsedBlocks
 
         internal static Task<string> ExportPlanCoreAsync(UsedBlockPlan plan, string destination, CancellationToken cancellationToken, Action<string>? reportProgress)
         {
+            if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
+            return ExportSnapshotCoreAsync(plan.GetExportSnapshot(), destination, cancellationToken, reportProgress);
+        }
+
+        internal static Task<string> ExportSnapshotCoreAsync(UsedBlockExportSnapshot snapshot, string destination, CancellationToken cancellationToken, Action<string>? reportProgress)
+        {
+            if (snapshot == null) { throw new ArgumentNullException(nameof(snapshot)); }
             if (cancellationToken.IsCancellationRequested)
             {
                 return Task.FromCanceled<string>(cancellationToken);
@@ -213,7 +226,7 @@ namespace Workbench.Core.UsedBlocks
             string dest = destination;
             return Task.Factory.StartNew(() =>
             {
-                UsedBlockExporter.ExportPlan(plan, dest, cancellationToken, reportProgress);
+                UsedBlockExporter.ExportPlan(snapshot, dest, cancellationToken, reportProgress);
                 return Path.GetFullPath(dest);
             }, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         }

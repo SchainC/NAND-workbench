@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -24,11 +25,41 @@ namespace Workbench.Core.UsedBlocks
             internal Dictionary<string, int> FillIds = new Dictionary<string, int>(StringComparer.Ordinal);
         }
 
+        private sealed class WorkingSheet
+        {
+            internal string Name = string.Empty;
+            internal string Path = string.Empty;
+            internal XmlDocument Tree = new XmlDocument();
+            internal Dictionary<long, UsedBlockExportSnapshot.DieColumnSnapshot> ColumnsByDie =
+                new Dictionary<long, UsedBlockExportSnapshot.DieColumnSnapshot>();
+            internal int LastColumn;
+        }
+
+        private sealed class MutableDieColumn
+        {
+            internal readonly int Col;
+            internal readonly int DefaultStyle;
+            internal readonly ImmutableDictionary<long, int> Styles;
+
+            internal MutableDieColumn(int col, int defaultStyle, ImmutableDictionary<long, int> styles)
+            {
+                Col = col;
+                DefaultStyle = defaultStyle;
+                Styles = styles;
+            }
+        }
+
         internal static byte[] ExportBytes(UsedBlockPlan plan, CancellationToken ct, Action<string>? reportProgress = null)
         {
             if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
-            UsedBlockWorkbook wb = plan.Workbook;
-            Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(wb.Parts, StringComparer.Ordinal);
+            return ExportBytes(plan.GetExportSnapshot(), ct, reportProgress);
+        }
+
+        internal static byte[] ExportBytes(UsedBlockExportSnapshot snapshot, CancellationToken ct, Action<string>? reportProgress = null)
+        {
+            if (snapshot == null) { throw new ArgumentNullException(nameof(snapshot)); }
+            UsedBlockExportSnapshot.WorkbookSnapshot wb = snapshot.Workbook;
+            Dictionary<string, byte[]> parts = wb.CloneParts();
 
             StyleContext sc = new StyleContext
             {
@@ -46,7 +77,7 @@ namespace Workbench.Core.UsedBlocks
             sc.Xfs = xfs;
 
             sc.Mapping = new OrderedMap<int, int>();
-            foreach (KeyValuePair<int, int> kv in wb.StyleMap.Items) { sc.Mapping[kv.Key] = kv.Value; }
+            foreach (KeyValuePair<int, int> kv in wb.StyleMap) { sc.Mapping[kv.Key] = kv.Value; }
             foreach (KeyValuePair<int, int> kv in sc.Mapping.Items)
             {
                 if (kv.Key < 0 || kv.Key >= sc.XfList.Count || kv.Value < 0 || kv.Value >= sc.XfList.Count)
@@ -84,10 +115,10 @@ namespace Workbench.Core.UsedBlocks
             }
 
             Dictionary<CeDieKey, Dictionary<long, string>> colorLookup = new Dictionary<CeDieKey, Dictionary<long, string>>();
-            foreach (UsedBlockColorGroup group in plan.ColorGroups)
+            foreach (UsedBlockExportSnapshot.ColorGroupSnapshot group in snapshot.ColorGroups)
             {
                 ct.ThrowIfCancellationRequested();
-                foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in group.Blocks)
+                foreach (KeyValuePair<CeDieKey, ImmutableHashSet<long>> kv in group.Blocks)
                 {
                     if (!colorLookup.TryGetValue(kv.Key, out Dictionary<long, string>? byBlock))
                     {
@@ -98,27 +129,45 @@ namespace Workbench.Core.UsedBlocks
                 }
             }
 
-            Dictionary<long, List<UsedBlockChange>> byCe = new Dictionary<long, List<UsedBlockChange>>();
+            Dictionary<long, List<UsedBlockExportSnapshot.ChangeSnapshot>> byCe =
+                new Dictionary<long, List<UsedBlockExportSnapshot.ChangeSnapshot>>();
             List<long> ceOrder = new List<long>();
-            foreach (UsedBlockChange change in plan.Changes)
+            foreach (UsedBlockExportSnapshot.ChangeSnapshot change in snapshot.Changes)
             {
-                if (!byCe.TryGetValue(change.Ce, out List<UsedBlockChange>? list))
+                if (!byCe.TryGetValue(change.Ce, out List<UsedBlockExportSnapshot.ChangeSnapshot>? list))
                 {
-                    list = new List<UsedBlockChange>();
+                    list = new List<UsedBlockExportSnapshot.ChangeSnapshot>();
                     byCe[change.Ce] = list;
                     ceOrder.Add(change.Ce);
                 }
                 list.Add(change);
             }
 
-            Dictionary<long, UsedBlockSheet> sheets = new Dictionary<long, UsedBlockSheet>(wb.Sheets);
+            Dictionary<long, WorkingSheet> sheets = new Dictionary<long, WorkingSheet>();
+            foreach (KeyValuePair<long, UsedBlockExportSnapshot.SheetSnapshot> kv in wb.Sheets)
+            {
+                Dictionary<long, UsedBlockExportSnapshot.DieColumnSnapshot> colMap =
+                    new Dictionary<long, UsedBlockExportSnapshot.DieColumnSnapshot>();
+                foreach (KeyValuePair<long, UsedBlockExportSnapshot.DieColumnSnapshot> colKv in kv.Value.ColumnsByDie)
+                {
+                    colMap[colKv.Key] = colKv.Value;
+                }
+                sheets[kv.Key] = new WorkingSheet
+                {
+                    Name = kv.Value.Name,
+                    Path = kv.Value.Path,
+                    Tree = kv.Value.LoadTree(),
+                    ColumnsByDie = colMap,
+                    LastColumn = kv.Value.LastColumn
+                };
+            }
             List<long> newCes = new List<long>();
             foreach (long ce in ceOrder) { if (!sheets.ContainsKey(ce)) { newCes.Add(ce); } }
             if (newCes.Count > 0)
             {
                 newCes.Sort();
-                Dictionary<long, UsedBlockSheet> created = AddCeSheets(parts, newCes);
-                foreach (KeyValuePair<long, UsedBlockSheet> kv in created) { sheets[kv.Key] = kv.Value; }
+                Dictionary<long, WorkingSheet> created = AddCeSheets(parts, newCes);
+                foreach (KeyValuePair<long, WorkingSheet> kv in created) { sheets[kv.Key] = kv.Value; }
             }
 
             int sheetIndex = 0;
@@ -127,9 +176,9 @@ namespace Workbench.Core.UsedBlocks
                 ct.ThrowIfCancellationRequested();
                 sheetIndex++;
                 reportProgress?.Invoke("正在生成工作表 " + sheetIndex + " / " + ceOrder.Count + "（CE" + ce + "）…");
-                List<UsedBlockChange> changes = byCe[ce];
-                UsedBlockSheet sheet = sheets[ce];
-                XmlDocument tree = (XmlDocument)sheet.Tree.CloneNode(true);
+                List<UsedBlockExportSnapshot.ChangeSnapshot> changes = byCe[ce];
+                WorkingSheet sheet = sheets[ce];
+                XmlDocument tree = sheet.Tree;
                 XmlElement? treeRoot = tree.DocumentElement;
                 XmlElement? data = UblXml.FirstChildNs(treeRoot, "sheetData");
                 if (data == null)
@@ -144,10 +193,13 @@ namespace Workbench.Core.UsedBlocks
                     rows[rowNum] = rowEl;
                 }
 
-                Dictionary<long, UsedBlockDieColumn> cols = new Dictionary<long, UsedBlockDieColumn>();
-                foreach (KeyValuePair<long, UsedBlockDieColumn> kv in sheet.ColumnsByDie) { cols[kv.Key] = kv.Value; }
+                Dictionary<long, MutableDieColumn> cols = new Dictionary<long, MutableDieColumn>();
+                foreach (KeyValuePair<long, UsedBlockExportSnapshot.DieColumnSnapshot> kv in sheet.ColumnsByDie)
+                {
+                    cols[kv.Key] = new MutableDieColumn(kv.Value.Col, kv.Value.DefaultStyle, kv.Value.Styles);
+                }
                 HashSet<long> newDiesSet = new HashSet<long>();
-                foreach (UsedBlockChange c in changes) { if (!cols.ContainsKey(c.Die)) { newDiesSet.Add(c.Die); } }
+                foreach (UsedBlockExportSnapshot.ChangeSnapshot c in changes) { if (!cols.ContainsKey(c.Die)) { newDiesSet.Add(c.Die); } }
                 List<long> newDies = new List<long>(newDiesSet);
                 newDies.Sort();
                 if (newDies.Count > 0)
@@ -171,12 +223,12 @@ namespace Workbench.Core.UsedBlocks
                         int colIndex = startCol + i;
                         XmlElement cell = CreateCell(tree, UblCommon.ColumnName(colIndex) + "1", "n", headerStyle, die.ToString(CultureInfo.InvariantCulture));
                         header.AppendChild(cell);
-                        cols[die] = new UsedBlockDieColumn(die, colIndex, new List<string>(), new HashSet<long>(), new Dictionary<long, int>(), 0);
+                        cols[die] = new MutableDieColumn(colIndex, 0, ImmutableDictionary<long, int>.Empty);
                     }
                 }
 
                 HashSet<int> targetCols = new HashSet<int>();
-                foreach (UsedBlockChange c in changes) { targetCols.Add(cols[c.Die].Col); }
+                foreach (UsedBlockExportSnapshot.ChangeSnapshot c in changes) { targetCols.Add(cols[c.Die].Col); }
                 foreach (KeyValuePair<int, XmlElement> rowKv in rows)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -188,9 +240,9 @@ namespace Workbench.Core.UsedBlocks
                     }
                 }
 
-                foreach (UsedBlockChange change in changes)
+                foreach (UsedBlockExportSnapshot.ChangeSnapshot change in changes)
                 {
-                    UsedBlockDieColumn col = cols[change.Die];
+                    MutableDieColumn col = cols[change.Die];
                     string prefix = UblCommon.ColumnName(col.Col);
                     int defaultStyle = col.DefaultStyle;
                     colorLookup.TryGetValue(new CeDieKey(ce, change.Die), out Dictionary<long, string>? colors);
@@ -259,15 +311,15 @@ namespace Workbench.Core.UsedBlocks
             {
                 parts["xl/styles.xml"] = UblXml.Serialize(sc.StylesDoc);
             }
-            if (plan.ColorGroups.Count > 0)
+            if (snapshot.ColorGroups.Length > 0)
             {
-                string lastColor = plan.ColorGroups[plan.ColorGroups.Count - 1].Color;
+                string lastColor = snapshot.ColorGroups[snapshot.ColorGroups.Length - 1].Color;
                 string lastSix = lastColor.Substring(lastColor.Length - 6);
                 UpdateStyleProperty(parts, wb.CustomPath, sc.Mapping, lastSix);
             }
 
             reportProgress?.Invoke("正在压缩工作簿…");
-            return WriteZip(wb.Raw, parts, ct);
+            return WriteZip(wb.CopyRaw(), parts, ct);
         }
 
         private static int NonNamespaceAttributeCount(XmlElement el)
@@ -353,17 +405,17 @@ namespace Workbench.Core.UsedBlocks
             return n;
         }
 
-        private static bool StyleMapEquals(OrderedMap<int, int> a, OrderedMap<int, int> b)
+        private static bool StyleMapEquals(ImmutableArray<KeyValuePair<int, int>> a, OrderedMap<int, int> b)
         {
-            if (a.Count != b.Count) { return false; }
-            foreach (KeyValuePair<int, int> kv in a.Items)
+            if (a.Length != b.Count) { return false; }
+            foreach (KeyValuePair<int, int> kv in a)
             {
                 if (!b.TryGetValue(kv.Key, out int bv) || bv != kv.Value) { return false; }
             }
             return true;
         }
 
-        private static Dictionary<long, UsedBlockSheet> AddCeSheets(Dictionary<string, byte[]> parts, List<long> newCes)
+        private static Dictionary<long, WorkingSheet> AddCeSheets(Dictionary<string, byte[]> parts, List<long> newCes)
         {
             const string bookPath = "xl/workbook.xml", relsPath = "xl/_rels/workbook.xml.rels", typesPath = "[Content_Types].xml";
             XmlDocument book = UblXml.Load(parts[bookPath]);
@@ -387,7 +439,7 @@ namespace Workbench.Core.UsedBlocks
             XmlElement typesRoot = types.DocumentElement ?? throw new UsedBlockValidationException("Excel Content_Types 根节点缺失。");
             string typeNs = typesRoot.NamespaceURI.Length > 0 ? typesRoot.NamespaceURI : UblCommon.ContentNs;
 
-            Dictionary<long, UsedBlockSheet> result = new Dictionary<long, UsedBlockSheet>();
+            Dictionary<long, WorkingSheet> result = new Dictionary<long, WorkingSheet>();
             int partNumber = 0;
             foreach (long ce in newCes)
             {
@@ -438,14 +490,12 @@ namespace Workbench.Core.UsedBlocks
                 XmlElement sheetData = tree.CreateElement("sheetData", UblCommon.MainNs);
                 ws.AppendChild(sheetData);
 
-                result[ce] = new UsedBlockSheet
+                result[ce] = new WorkingSheet
                 {
                     Name = name,
-                    Ce = ce,
                     Path = path,
                     Tree = tree,
-                    Columns = new List<UsedBlockDieColumn>(),
-                    ColumnsByDie = new Dictionary<long, UsedBlockDieColumn>(),
+                    ColumnsByDie = new Dictionary<long, UsedBlockExportSnapshot.DieColumnSnapshot>(),
                     LastColumn = 0
                 };
             }
@@ -573,24 +623,27 @@ namespace Workbench.Core.UsedBlocks
                 HashSet<string> existing = new HashSet<string>(StringComparer.Ordinal);
                 using (MemoryStream inMs = new MemoryStream(originalRaw, false))
                 using (ZipArchive original = new ZipArchive(inMs, ZipArchiveMode.Read, false))
-                using (ZipArchive zip = new ZipArchive(output, ZipArchiveMode.Create, true))
                 {
-                    foreach (ZipArchiveEntry info in original.Entries)
+                    UsedBlockWorkbookReader.ValidatePackageBeforeWrite(original.Entries.Select(e => e.FullName), parts, ct);
+                    using (ZipArchive zip = new ZipArchive(output, ZipArchiveMode.Create, true))
                     {
-                        ZipArchiveEntry entry = zip.CreateEntry(info.FullName, CompressionLevel.Optimal);
-                        try { entry.LastWriteTime = info.LastWriteTime; } catch (Exception) { }
-                        byte[] content = parts[info.FullName];
-                        using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
-                        existing.Add(info.FullName);
-                    }
-                    List<string> extra = new List<string>();
-                    foreach (string name in parts.Keys) { if (!existing.Contains(name)) { extra.Add(name); } }
-                    extra.Sort(StringComparer.Ordinal);
-                    foreach (string name in extra)
-                    {
-                        ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
-                        byte[] content = parts[name];
-                        using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
+                        foreach (ZipArchiveEntry info in original.Entries)
+                        {
+                            ZipArchiveEntry entry = zip.CreateEntry(info.FullName, CompressionLevel.Optimal);
+                            try { entry.LastWriteTime = info.LastWriteTime; } catch (Exception) { }
+                            byte[] content = parts[info.FullName];
+                            using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
+                            existing.Add(info.FullName);
+                        }
+                        List<string> extra = new List<string>();
+                        foreach (string name in parts.Keys) { if (!existing.Contains(name)) { extra.Add(name); } }
+                        extra.Sort(StringComparer.Ordinal);
+                        foreach (string name in extra)
+                        {
+                            ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+                            byte[] content = parts[name];
+                            using (Stream es = entry.Open()) { WriteChunks(es, content, ct); }
+                        }
                     }
                 }
                 return output.ToArray();
@@ -599,12 +652,18 @@ namespace Workbench.Core.UsedBlocks
 
         internal static void VerifySources(UsedBlockPlan plan, CancellationToken ct)
         {
+            if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
+            VerifySources(plan.GetExportSnapshot(), ct);
+        }
+
+        internal static void VerifySources(UsedBlockExportSnapshot snapshot, CancellationToken ct)
+        {
             List<KeyValuePair<string?, string?>> sources = new List<KeyValuePair<string?, string?>>
             {
-                new KeyValuePair<string?, string?>(plan.ExcelPath, plan.ExcelHash)
+                new KeyValuePair<string?, string?>(snapshot.ExcelPath, snapshot.ExcelHash)
             };
-            foreach (UsedBlockScriptJob job in plan.Jobs) { sources.Add(new KeyValuePair<string?, string?>(job.Path, job.Sha256)); }
-            if (plan.Jobs.Count == 0) { sources.Add(new KeyValuePair<string?, string?>(plan.JsonPath, plan.JsonHash)); }
+            foreach (UsedBlockExportSnapshot.JobSnapshot job in snapshot.Jobs) { sources.Add(new KeyValuePair<string?, string?>(job.Path, job.Sha256)); }
+            if (snapshot.Jobs.Length == 0) { sources.Add(new KeyValuePair<string?, string?>(snapshot.JsonPath, snapshot.JsonHash)); }
             foreach (KeyValuePair<string?, string?> pair in sources)
             {
                 ct.ThrowIfCancellationRequested();
@@ -623,15 +682,15 @@ namespace Workbench.Core.UsedBlocks
                 }
             }
 
-            if (plan.DataScan != null)
+            if (snapshot.DataScan != null)
             {
-                List<string> paths = plan.ColorByPath ? plan.DataScan.SourcePaths : plan.DataScan.Paths;
+                ImmutableArray<string> paths = snapshot.ColorByPath ? snapshot.DataScan.SourcePaths : snapshot.DataScan.Paths;
                 UsedBlockDataScan currentScan = UsedBlockDataScanner.ScanDataSources(paths, ct);
-                if (!UblCommon.TargetDictEqual(currentScan.Targets, plan.DataScan.Targets))
+                if (!snapshot.DataScan.TargetsEqual(currentScan.Targets))
                 {
                     throw new UsedBlockValidationException("测试数据中的 Die、CE 或 Block 在预览后已变化，请重新解析并预览。");
                 }
-                if (plan.ColorByPath && !UblCommon.SourceDictEqual(currentScan.SourceTargets, plan.DataScan.SourceTargets))
+                if (snapshot.ColorByPath && !snapshot.DataScan.SourceTargetsEqual(currentScan.SourceTargets))
                 {
                     throw new UsedBlockValidationException("测试数据的来源目录在预览后已变化，请重新解析并核对分色。");
                 }
@@ -640,6 +699,13 @@ namespace Workbench.Core.UsedBlocks
 
         internal static void ExportPlan(UsedBlockPlan plan, string destination, CancellationToken ct, Action<string>? reportProgress = null)
         {
+            if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
+            ExportPlan(plan.GetExportSnapshot(), destination, ct, reportProgress);
+        }
+
+        internal static void ExportPlan(UsedBlockExportSnapshot snapshot, string destination, CancellationToken ct, Action<string>? reportProgress = null)
+        {
+            if (snapshot == null) { throw new ArgumentNullException(nameof(snapshot)); }
             if (string.IsNullOrEmpty(destination)) { throw new UsedBlockValidationException("导出文件的扩展名必须是 .xlsx。"); }
             string output = Path.GetFullPath(destination);
             if (!string.Equals(Path.GetExtension(output), ".xlsx", StringComparison.OrdinalIgnoreCase))
@@ -647,10 +713,10 @@ namespace Workbench.Core.UsedBlocks
                 throw new UsedBlockValidationException("导出文件的扩展名必须是 .xlsx。");
             }
             reportProgress?.Invoke("正在复核输入文件和目录…");
-            VerifySources(plan, ct);
+            VerifySources(snapshot, ct);
 
-            List<string?> sourcesToCheck = new List<string?> { plan.ExcelPath, plan.JsonPath };
-            foreach (UsedBlockScriptJob job in plan.Jobs) { sourcesToCheck.Add(job.Path); }
+            List<string?> sourcesToCheck = new List<string?> { snapshot.ExcelPath, snapshot.JsonPath };
+            foreach (UsedBlockExportSnapshot.JobSnapshot job in snapshot.Jobs) { sourcesToCheck.Add(job.Path); }
             foreach (string? source in sourcesToCheck)
             {
                 if (string.IsNullOrEmpty(source)) { continue; }
@@ -663,19 +729,19 @@ namespace Workbench.Core.UsedBlocks
             }
 
             ct.ThrowIfCancellationRequested();
-            byte[] data = ExportBytes(plan, ct, reportProgress);
+            byte[] data = ExportBytes(snapshot, ct, reportProgress);
             reportProgress?.Invoke("正在回读并校验导出结果…");
             UsedBlockWorkbook actual = UsedBlockWorkbookReader.ReadWorkbook(data, ct);
 
             Dictionary<CeDieKey, HashSet<long>> expected = new Dictionary<CeDieKey, HashSet<long>>();
-            foreach (KeyValuePair<long, UsedBlockSheet> sheetKv in plan.Workbook.Sheets)
+            foreach (KeyValuePair<long, UsedBlockExportSnapshot.SheetSnapshot> sheetKv in snapshot.Workbook.Sheets)
             {
-                foreach (KeyValuePair<long, UsedBlockDieColumn> colKv in sheetKv.Value.ColumnsByDie)
+                foreach (KeyValuePair<long, UsedBlockExportSnapshot.DieColumnSnapshot> colKv in sheetKv.Value.ColumnsByDie)
                 {
                     expected[new CeDieKey(sheetKv.Key, colKv.Key)] = new HashSet<long>(colKv.Value.Blocks);
                 }
             }
-            foreach (UsedBlockChange c in plan.Changes) { expected[new CeDieKey(c.Ce, c.Die)] = new HashSet<long>(c.After); }
+            foreach (UsedBlockExportSnapshot.ChangeSnapshot c in snapshot.Changes) { expected[new CeDieKey(c.Ce, c.Die)] = new HashSet<long>(c.After); }
 
             foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in expected)
             {
@@ -691,12 +757,12 @@ namespace Workbench.Core.UsedBlocks
                 }
             }
 
-            foreach (UsedBlockChange change in plan.Changes)
+            foreach (UsedBlockExportSnapshot.ChangeSnapshot change in snapshot.Changes)
             {
                 if (change.Before.Count > 0)
                 {
                     UsedBlockDieColumn result = actual.Sheets[change.Ce].ColumnsByDie[change.Die];
-                    UsedBlockDieColumn original = plan.Workbook.Sheets[change.Ce].ColumnsByDie[change.Die];
+                    UsedBlockExportSnapshot.DieColumnSnapshot original = snapshot.Workbook.Sheets[change.Ce].ColumnsByDie[change.Die];
                     foreach (long b in change.Before)
                     {
                         if (result.Styles[b] != original.Styles[b])
@@ -707,11 +773,11 @@ namespace Workbench.Core.UsedBlocks
                 }
             }
 
-            foreach (UsedBlockColorGroup group in plan.ColorGroups)
+            foreach (UsedBlockExportSnapshot.ColorGroupSnapshot group in snapshot.ColorGroups)
             {
                 ct.ThrowIfCancellationRequested();
                 string colorSix = group.Color.Substring(group.Color.Length - 6);
-                foreach (KeyValuePair<CeDieKey, HashSet<long>> kv in group.Blocks)
+                foreach (KeyValuePair<CeDieKey, ImmutableHashSet<long>> kv in group.Blocks)
                 {
                     UsedBlockDieColumn result = actual.Sheets[kv.Key.Ce].ColumnsByDie[kv.Key.Die];
                     foreach (long b in kv.Value)

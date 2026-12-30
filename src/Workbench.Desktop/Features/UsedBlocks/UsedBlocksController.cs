@@ -13,11 +13,22 @@ namespace Workbench.Desktop.Features.UsedBlocks
 {
     public sealed class UsedBlocksController : IDisposable
     {
+        private sealed class OperationState
+        {
+            public readonly CancellationTokenSource Cts = new CancellationTokenSource();
+            public bool CancelRequested;
+            public bool Completed;
+            public bool DisposePending;
+            public int ActiveCancelUsers;
+        }
+
         private readonly UsedBlocksViewModel _vm;
         private readonly IUsedBlocksService _service;
         private readonly Dispatcher _dispatcher;
+        private readonly object _opLock = new object();
+        private OperationState? _activeOp;
         private IReadOnlyList<UsedBlockJobRow> _currentJobSelection = Array.Empty<UsedBlockJobRow>();
-        private bool _disposed;
+        private volatile bool _disposed;
 
         public UsedBlocksController(
             UsedBlocksViewModel viewModel,
@@ -126,6 +137,7 @@ namespace Workbench.Desktop.Features.UsedBlocks
 
         public void SyncDieEditor(IReadOnlyList<UsedBlockJobRow>? selected)
         {
+            if (_disposed) return;
             _currentJobSelection = selected ?? Array.Empty<UsedBlockJobRow>();
             _vm.SyncDieEditor(_currentJobSelection);
         }
@@ -136,8 +148,17 @@ namespace Workbench.Desktop.Features.UsedBlocks
             return _vm.WriteDiesToSelection(selected, text);
         }
 
-        public void ShowChangeDetail(UsedBlockChangeItem? item) => _vm.ShowChangeDetail(item);
-        public void ShowLegendDetail(UsedBlockColorGroupItem? group) => _vm.ShowLegendDetail(group);
+        public void ShowChangeDetail(UsedBlockChangeItem? item)
+        {
+            if (_disposed) return;
+            _vm.ShowChangeDetail(item);
+        }
+
+        public void ShowLegendDetail(UsedBlockColorGroupItem? group)
+        {
+            if (_disposed) return;
+            _vm.ShowLegendDetail(group);
+        }
 
         public Task StartAnalyzeAsync()
         {
@@ -199,9 +220,18 @@ namespace Workbench.Desktop.Features.UsedBlocks
 
         public void CancelCurrentTask()
         {
-            if (_disposed || !_vm.Busy || CurrentCts == null || _vm.IsCancelling) return;
-            try { CurrentCts.Cancel(); }
-            catch (ObjectDisposedException) { return; }
+            if (_disposed || !_vm.Busy || _vm.IsCancelling) return;
+            OperationState? op = null;
+            lock (_opLock)
+            {
+                if (_disposed || _activeOp == null || _activeOp.Completed || _activeOp.DisposePending || _activeOp.CancelRequested) return;
+                op = _activeOp;
+                op.CancelRequested = true;
+                op.ActiveCancelUsers++;
+            }
+            if (op == null) return;
+            CancelWithOwnership(op);
+            if (_disposed) return;
             _vm.SetBusy(true, _vm.ActiveKind, cancelling: true);
             _vm.SetStatus("正在取消，请稍候…");
         }
@@ -253,120 +283,245 @@ namespace Workbench.Desktop.Features.UsedBlocks
         {
             if (_disposed || _vm.Busy) return;
 
-            var cts = new CancellationTokenSource();
-            CurrentCts = cts;
-            _vm.LastStatusError = "";
-            _vm.SetBusy(true, kind, cancelling: false);
-            _vm.SetStatus(startMessage);
-
-            var progress = new UiProgress(_dispatcher, () =>
+            var op = new OperationState();
+            lock (_opLock)
             {
-                if (_disposed || cts.IsCancellationRequested || !_vm.Busy) return false;
-                return ReferenceEquals(CurrentCts, cts);
-            }, message =>
-            {
-                _vm.SetStatus(message);
-            });
-
-            Task<T> work;
-            try
-            {
-                work = operation(progress, cts.Token) ?? Task.FromResult(default(T)!);
+                if (_disposed || _activeOp != null)
+                {
+                    op.Completed = true;
+                    op.DisposePending = true;
+                }
+                else
+                {
+                    _activeOp = op;
+                    CurrentCts = op.Cts;
+                }
             }
-            catch (Exception ex)
+            if (op.Completed)
             {
-                work = Task.FromException<T>(ex);
-            }
-            ActiveTask = work;
-
-            T? result = default;
-            Exception? error = null;
-            bool canceled = false;
-            try
-            {
-                result = await work.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                canceled = true;
-            }
-            catch (Exception ex)
-            {
-                error = UsedBlocksViewModel.UnwrapException(ex);
-                if (error is OperationCanceledException) canceled = true;
-            }
-
-            if (canceled || cts.IsCancellationRequested) canceled = true;
-            if (_disposed)
-            {
-                _vm.SetBusy(false);
+                op.Cts.Dispose();
                 return;
             }
 
-            await MarshalToUiAsync(() =>
+            try
             {
+                _vm.LastStatusError = "";
+                _vm.SetBusy(true, kind, cancelling: false);
+                _vm.SetStatus(startMessage);
+
+                var progress = new UiProgress(_dispatcher, () =>
+                {
+                    if (_disposed || op.Cts.IsCancellationRequested || !_vm.Busy) return false;
+                    lock (_opLock)
+                    {
+                        return !op.Completed && ReferenceEquals(_activeOp, op);
+                    }
+                }, message =>
+                {
+                    if (!_disposed) _vm.SetStatus(message);
+                });
+
+                Task<T> work;
+                try
+                {
+                    work = operation(progress, op.Cts.Token) ?? Task.FromResult(default(T)!);
+                }
+                catch (Exception ex)
+                {
+                    work = Task.FromException<T>(ex);
+                }
+                lock (_opLock)
+                {
+                    if (ReferenceEquals(_activeOp, op)) ActiveTask = work;
+                }
+
+                T? result = default;
+                Exception? error = null;
+                bool canceled = false;
+                try
+                {
+                    result = await work.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    canceled = true;
+                }
+                catch (Exception ex)
+                {
+                    error = UsedBlocksViewModel.UnwrapException(ex);
+                    if (error is OperationCanceledException) canceled = true;
+                }
+
+                if (canceled || op.CancelRequested || op.Cts.IsCancellationRequested) canceled = true;
                 if (_disposed) return;
-                ActiveTask = null;
-                _vm.SetBusy(false);
-                SyncCurrentEditorAfterBusy();
-                if (canceled)
+
+                await MarshalToUiAsync(() =>
                 {
-                    _vm.ShowCanceled();
-                    return;
-                }
-                if (error != null)
+                    ReleaseOperation(op);
+                    if (_disposed) return;
+                    _vm.SetBusy(false);
+                    SyncCurrentEditorAfterBusy();
+                    if (canceled)
+                    {
+                        _vm.ShowCanceled();
+                        return;
+                    }
+                    if (error != null)
+                    {
+                        _vm.ShowError(kind, error);
+                        return;
+                    }
+                    onSuccess(result, kind);
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseOperation(op);
+            }
+        }
+
+        private void CancelWithOwnership(OperationState op)
+        {
+            try
+            {
+                op.Cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                bool shouldDispose = false;
+                lock (_opLock)
                 {
-                    _vm.ShowError(kind, error);
-                    return;
+                    op.ActiveCancelUsers--;
+                    if (op.DisposePending && op.ActiveCancelUsers == 0)
+                    {
+                        op.DisposePending = false;
+                        shouldDispose = true;
+                    }
                 }
-                onSuccess(result, kind);
-            }).ConfigureAwait(false);
+                if (shouldDispose)
+                {
+                    op.Cts.Dispose();
+                }
+            }
+        }
+
+        private void ReleaseOperation(OperationState op)
+        {
+            bool shouldDispose = false;
+            lock (_opLock)
+            {
+                if (!op.Completed)
+                {
+                    op.Completed = true;
+                    if (ReferenceEquals(_activeOp, op))
+                    {
+                        _activeOp = null;
+                        CurrentCts = null;
+                        ActiveTask = null;
+                    }
+                    if (op.ActiveCancelUsers == 0)
+                    {
+                        shouldDispose = true;
+                    }
+                    else
+                    {
+                        op.DisposePending = true;
+                    }
+                }
+            }
+            if (shouldDispose)
+            {
+                op.Cts.Dispose();
+            }
         }
 
         private void SyncCurrentEditorAfterBusy()
         {
+            if (_disposed) return;
             _vm.SyncDieEditor(_currentJobSelection);
         }
 
         private Task MarshalToUiAsync(Action action)
         {
+            if (_disposed || _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+            {
+                return Task.CompletedTask;
+            }
             if (_dispatcher.CheckAccess())
             {
                 action();
                 return Task.CompletedTask;
             }
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+            try
             {
-                try
+                var operation = _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
                 {
-                    action();
-                    tcs.TrySetResult(true);
-                }
-                catch (Exception ex)
-                {
-                    tcs.TrySetException(ex);
-                }
-            }));
+                    try
+                    {
+                        if (!_disposed) action();
+                        tcs.TrySetResult(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                }));
+                operation.Aborted += (_, _) => tcs.TrySetResult(true);
+            }
+            catch (InvalidOperationException)
+            {
+                tcs.TrySetResult(true);
+            }
             return tcs.Task;
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            try
+            OperationState? opToCancel = null;
+            lock (_opLock)
             {
-                if (CurrentCts != null && !CurrentCts.IsCancellationRequested) CurrentCts.Cancel();
+                if (_disposed) return;
+                _disposed = true;
+                if (_activeOp != null && !_activeOp.Completed && !_activeOp.DisposePending)
+                {
+                    opToCancel = _activeOp;
+                    opToCancel.CancelRequested = true;
+                    opToCancel.ActiveCancelUsers++;
+                }
             }
-            catch (ObjectDisposedException)
+
+            if (opToCancel != null)
             {
+                CancelWithOwnership(opToCancel);
             }
-            _vm.SetBusy(false);
-            _vm.SyncDieEditor(Array.Empty<UsedBlockJobRow>());
+
             DataSelectionRequested = null;
             ScriptSelectionRequested = null;
             SelectAllScriptsRequested = null;
+
+            if (_dispatcher.CheckAccess())
+            {
+                _vm.SetBusy(false);
+                _vm.SyncDieEditor(Array.Empty<UsedBlockJobRow>());
+            }
+            else if (!_dispatcher.HasShutdownStarted && !_dispatcher.HasShutdownFinished)
+            {
+                try
+                {
+                    _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                    {
+                        _vm.SetBusy(false);
+                        _vm.SyncDieEditor(Array.Empty<UsedBlockJobRow>());
+                    }));
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
         }
 
         private sealed class UiProgress : IProgress<string>
@@ -384,11 +539,17 @@ namespace Workbench.Desktop.Features.UsedBlocks
 
             public void Report(string value)
             {
-                if (string.IsNullOrEmpty(value)) return;
-                _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                if (string.IsNullOrEmpty(value) || _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished) return;
+                try
                 {
-                    if (_canReport()) _apply(value);
-                }));
+                    _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                    {
+                        if (_canReport()) _apply(value);
+                    }));
+                }
+                catch (InvalidOperationException)
+                {
+                }
             }
         }
     }

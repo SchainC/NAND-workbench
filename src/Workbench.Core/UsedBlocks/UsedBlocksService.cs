@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Workbench.Core.Contracts;
@@ -10,7 +11,13 @@ namespace Workbench.Core.UsedBlocks
 {
     public sealed class UsedBlocksService : IUsedBlocksService
     {
+        private sealed class OpaquePlanToken
+        {
+        }
+
         private const int LegendDetailLimit = 200;
+        private readonly ConditionalWeakTable<OpaquePlanToken, UsedBlockExportSnapshot> _issuedPlans =
+            new ConditionalWeakTable<OpaquePlanToken, UsedBlockExportSnapshot>();
 
         public string Version => UsedBlockEngine.Version;
 
@@ -39,7 +46,7 @@ namespace Workbench.Core.UsedBlocks
             return AnalyzeManyMappedAsync(excelPath, entries, dataPaths, colorByScript, colorByPath, reporter, cancellationToken);
         }
 
-        private static async Task<UsedBlockAnalysisResult> AnalyzeManyMappedAsync(
+        private async Task<UsedBlockAnalysisResult> AnalyzeManyMappedAsync(
             string excelPath,
             IReadOnlyList<UsedBlockScriptEntry> entries,
             IReadOnlyList<string> dataPaths,
@@ -56,7 +63,10 @@ namespace Workbench.Core.UsedBlocks
                 colorByPath,
                 cancellationToken,
                 reporter).ConfigureAwait(false);
-            return MapPlanToResult(plan);
+            UsedBlockExportSnapshot snapshot = plan.GetExportSnapshot();
+            OpaquePlanToken token = new OpaquePlanToken();
+            _issuedPlans.Add(token, snapshot);
+            return MapPlanToResult(plan, token);
         }
 
         public Task<string> ExportPlanAsync(
@@ -66,7 +76,8 @@ namespace Workbench.Core.UsedBlocks
             CancellationToken cancellationToken = default)
         {
             if (plan == null) { throw new ArgumentNullException(nameof(plan)); }
-            if (plan.OpaquePlan is not UsedBlockPlan internalPlan)
+            if (plan.OpaquePlan is not OpaquePlanToken token ||
+                !_issuedPlans.TryGetValue(token, out UsedBlockExportSnapshot? snapshot))
             {
                 throw new UsedBlockValidationException("解析计划无效，请重新点击“解析并预览”。");
             }
@@ -75,7 +86,7 @@ namespace Workbench.Core.UsedBlocks
                 return Task.FromCanceled<string>(cancellationToken);
             }
             Action<string>? reporter = progress != null ? msg => progress.Report(msg) : null;
-            return UsedBlockEngine.ExportPlanCoreAsync(internalPlan, destination, cancellationToken, reporter);
+            return UsedBlockEngine.ExportSnapshotCoreAsync(snapshot, destination, cancellationToken, reporter);
         }
 
         public Task<string[]> FilterDropAsync(
@@ -87,7 +98,7 @@ namespace Workbench.Core.UsedBlocks
             return UsedBlockEngine.FilterDropAsync(copy, kind, cancellationToken);
         }
 
-        private static UsedBlockAnalysisResult MapPlanToResult(UsedBlockPlan plan)
+        private static UsedBlockAnalysisResult MapPlanToResult(UsedBlockPlan plan, OpaquePlanToken token)
         {
             UsedBlockDataScan? scan = plan.DataScan;
             List<UsedBlockChangeItem> changes = new List<UsedBlockChangeItem>(plan.Changes.Count);
@@ -105,11 +116,11 @@ namespace Workbench.Core.UsedBlocks
                     AddedCount = c.AddedCount,
                     AfterCount = c.AfterCount,
                     Duplicates = c.Duplicates,
-                    BeforeBlocks = ToSortedArray(c.Before),
-                    RequestedBlocks = ToSortedArray(c.Requested),
-                    AddedBlocks = ToSortedArray(c.Added),
-                    AfterBlocks = (long[])c.After.Clone(),
-                    SourceScriptIndexes = new List<int>(plan.GetSourceJobs(c.Ce, c.Die)).ToArray()
+                    BeforeBlocks = Array.AsReadOnly(ToSortedArray(c.Before)),
+                    RequestedBlocks = Array.AsReadOnly(ToSortedArray(c.Requested)),
+                    AddedBlocks = Array.AsReadOnly(ToSortedArray(c.Added)),
+                    AfterBlocks = Array.AsReadOnly(c.After),
+                    SourceScriptIndexes = Array.AsReadOnly(new List<int>(plan.GetSourceJobs(c.Ce, c.Die)).ToArray())
                 });
             }
 
@@ -137,7 +148,7 @@ namespace Workbench.Core.UsedBlocks
                     ColorHex = g.ColorHex,
                     Count = g.Count,
                     SummaryText = $"填充色 {g.ColorHex}\u3000来源：{g.Label}（共 {g.Count} 条新增记录）",
-                    CeDieLines = lines.ToArray()
+                    CeDieLines = Array.AsReadOnly(lines.ToArray())
                 });
             }
 
@@ -147,7 +158,21 @@ namespace Workbench.Core.UsedBlocks
                 jobStatuses[i] = $"{plan.Jobs[i].Script.Cases.Count} 个 case · 通过";
             }
 
-            List<UsedBlockCaseRow> caseRows = plan.CaseRows ?? UsedBlockUiBuilder.BuildCaseRows(plan);
+            List<UsedBlockCaseRow> sourceCaseRows = plan.CaseRows ?? UsedBlockUiBuilder.BuildCaseRows(plan);
+            UsedBlockCaseRow[] clonedCaseRows = new UsedBlockCaseRow[sourceCaseRows.Count];
+            for (int i = 0; i < sourceCaseRows.Count; i++)
+            {
+                UsedBlockCaseRow row = sourceCaseRows[i];
+                clonedCaseRows[i] = new UsedBlockCaseRow
+                {
+                    SourceScript = row.SourceScript,
+                    CaseName = row.CaseName,
+                    Dies = row.Dies,
+                    CeText = row.CeText,
+                    BlockCount = row.BlockCount,
+                    Blocks = row.Blocks
+                };
+            }
 
             return new UsedBlockAnalysisResult
             {
@@ -162,19 +187,19 @@ namespace Workbench.Core.UsedBlocks
                 CsvCount = scan != null ? scan.CsvCount : 0,
                 MatchedCsvCount = scan != null ? scan.MatchedCount : 0,
                 SkippedCsvCount = scan != null ? scan.SkippedCount : 0,
-                SkippedCsvExamples = scan != null ? scan.SkippedExamples.ToArray() : Array.Empty<string>(),
+                SkippedCsvExamples = Array.AsReadOnly(scan != null ? scan.SkippedExamples.ToArray() : Array.Empty<string>()),
                 ScriptJobCount = plan.Jobs.Count,
                 ValidCaseCount = plan.Script.Cases.Count,
-                Changes = changes.ToArray(),
-                CaseRows = caseRows.ToArray(),
-                ColorGroups = colorGroups.ToArray(),
-                JobStatuses = jobStatuses,
+                Changes = Array.AsReadOnly(changes.ToArray()),
+                CaseRows = Array.AsReadOnly(clonedCaseRows),
+                ColorGroups = Array.AsReadOnly(colorGroups.ToArray()),
+                JobStatuses = Array.AsReadOnly(jobStatuses),
                 HighlightColor = plan.HighlightColor,
                 TotalAdded = plan.TotalAdded,
                 TotalOverlap = plan.TotalOverlap,
                 TotalDuplicates = plan.TotalDuplicates,
-                Notes = BuildNotes(plan),
-                OpaquePlan = plan
+                Notes = Array.AsReadOnly(BuildNotes(plan)),
+                OpaquePlan = token
             };
         }
 

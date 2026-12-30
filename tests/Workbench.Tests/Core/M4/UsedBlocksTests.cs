@@ -1026,7 +1026,8 @@ namespace Workbench.Tests.Core.M4
             Assert.Equal(1, result.ScriptJobCount);
             Assert.Equal(1, result.ValidCaseCount);
             Assert.Equal(new[] { "1 个 case · 通过" }, result.JobStatuses);
-            Assert.IsType<UsedBlockPlan>(result.OpaquePlan);
+            Assert.NotNull(result.OpaquePlan);
+            Assert.IsNotType<UsedBlockPlan>(result.OpaquePlan);
             Assert.Equal(2, result.Changes.Count);
 
             UsedBlockChangeItem ce0d1 = result.Changes[0];
@@ -1106,6 +1107,304 @@ namespace Workbench.Tests.Core.M4
             Assert.Contains("其余 5 个 CE / Die 组合", group.CeDieLines[200], StringComparison.Ordinal);
             Assert.Equal("#DDF4E7", group.ColorHex);
             Assert.Equal("FFDDF4E7", result.HighlightColor);
+        }
+
+        [Fact]
+        public void DataScan_RejectsJunctionRootAndSubdirectoryUnderJunctionAncestor()
+        {
+            string realRoot = Path.Combine(_runDir, "reparse_real");
+            string realSub = Path.Combine(realRoot, "Die_1");
+            Directory.CreateDirectory(realSub);
+            WriteBytes(Path.Combine("reparse_real", "Die_1", "CE_0 B_1.csv"), Array.Empty<byte>());
+
+            string junctionRoot = Path.Combine(_runDir, "reparse_junction");
+            CreateDirectoryJunction(junctionRoot, realRoot);
+            try
+            {
+                AssertValidationError(() => UsedBlockEngine.ScanDataSources(new[] { junctionRoot }), "重解析点");
+
+                string ordinarySubUnderJunction = Path.Combine(junctionRoot, "Die_1");
+                Assert.True(Directory.Exists(ordinarySubUnderJunction));
+                Assert.Equal((FileAttributes)0, File.GetAttributes(ordinarySubUnderJunction) & FileAttributes.ReparsePoint);
+                AssertValidationError(() => UsedBlockEngine.ScanDataSources(new[] { ordinarySubUnderJunction }), "重解析点");
+
+                // Valid real root still scans normally.
+                UsedBlockDataScan okScan = UsedBlockEngine.ScanDataSources(new[] { realRoot });
+                Assert.Equal(1, okScan.MatchedCount);
+
+                // Reparse child inside a valid real root is still skipped without scanning its target.
+                string realExtra = Path.Combine(_runDir, "reparse_extra");
+                Directory.CreateDirectory(Path.Combine(realExtra, "Die_2"));
+                WriteBytes(Path.Combine("reparse_extra", "Die_2", "CE_0 B_99.csv"), Array.Empty<byte>());
+                string nestedJunction = Path.Combine(realRoot, "linked_child");
+                CreateDirectoryJunction(nestedJunction, realExtra);
+                try
+                {
+                    UsedBlockDataScan skipLinkedChild = UsedBlockEngine.ScanDataSources(new[] { realRoot });
+                    Assert.Equal(1, skipLinkedChild.MatchedCount);
+                    Assert.DoesNotContain(new CeDieKey(0, 2), skipLinkedChild.Targets.Keys);
+                }
+                finally
+                {
+                    TryDeleteDirectoryLink(nestedJunction);
+                }
+            }
+            finally
+            {
+                TryDeleteDirectoryLink(junctionRoot);
+            }
+        }
+
+        [Fact]
+        public async Task ServiceAndEnginePlans_AreImmutableAgainstUiAndPlanMutation()
+        {
+            string excelPath = WriteBytes(Path.Combine("immut", "in.xlsx"), NewFixtureRawBook());
+            string scriptPath = WriteUtf8(Path.Combine("immut", "s.json"), "{\"root\":{\"read\":{\"CE\":[0],\"specifiedblock\":[61,63]}}}");
+
+            UsedBlockAnalysisResult preview = await _service.AnalyzeManyAsync(
+                excelPath,
+                new[] { new UsedBlockScriptEntry(scriptPath, "1") },
+                Array.Empty<string>(),
+                colorByScript: false,
+                colorByPath: false);
+
+            // OpaquePlan cannot be cast to mutable UsedBlockPlan.
+            Assert.NotNull(preview.OpaquePlan);
+            Assert.Null(preview.OpaquePlan as UsedBlockPlan);
+
+            // All UI-projected collections are truly read-only.
+            Assert.Throws<NotSupportedException>(() => ((IList<UsedBlockChangeItem>)preview.Changes).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<long>)preview.Changes[0].AfterBlocks)[0] = 999);
+            Assert.Throws<NotSupportedException>(() => ((IList<long>)preview.Changes[0].AddedBlocks).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<UsedBlockCaseRow>)preview.CaseRows).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<UsedBlockColorGroupItem>)preview.ColorGroups).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)preview.ColorGroups[0].CeDieLines)[0] = "tampered");
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)preview.Notes)[0] = "tampered");
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)preview.JobStatuses)[0] = "tampered");
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)preview.SkippedCsvExamples).Add("tampered"));
+
+            // Mutate mutable DTO fields on CaseRows; export must remain unchanged.
+            preview.CaseRows[0].Blocks = "999999";
+
+            string outService = Path.Combine(_runDir, "immut", "svc_out.xlsx");
+            await _service.ExportPlanAsync(preview, outService);
+            UsedBlockWorkbook svcWb = UsedBlockEngine.ReadWorkbook(File.ReadAllBytes(outService));
+            Assert.True(svcWb.Sheets[0].ColumnsByDie[1].Blocks.SetEquals(new long[] { 60, 61, 62, 63 }));
+
+            // Token from another service instance or replaced with a fake UsedBlockPlan is rejected.
+            IUsedBlocksService otherService = new UsedBlocksService();
+            await Assert.ThrowsAsync<UsedBlockValidationException>(() => otherService.ExportPlanAsync(preview, outService));
+            UsedBlockPlan forgedPlan = UsedBlockEngine.AnalyzeMany(excelPath, new List<UsedBlockScriptEntry> { new UsedBlockScriptEntry(scriptPath, "1") }, new List<string>());
+            UsedBlockAnalysisResult tamperedResult = new UsedBlockAnalysisResult { OpaquePlan = forgedPlan };
+            await Assert.ThrowsAsync<UsedBlockValidationException>(() => _service.ExportPlanAsync(tamperedResult, outService));
+
+            // Mutating direct UsedBlockEngine plan & workbook objects after AnalyzeMany cannot alter exported output or bypass verification.
+            long[] afterCopy = forgedPlan.Changes[0].After;
+            afterCopy[0] = 777;
+            forgedPlan.Changes[0].Added.Clear();
+            forgedPlan.Changes.Clear();
+            forgedPlan.ColorGroups.Clear();
+            forgedPlan.Workbook.Raw[0] = 0xFF;
+            forgedPlan.Workbook.Parts["xl/worksheets/sheet1.xml"][0] = 0xFF;
+            forgedPlan.Workbook.Sheets.Clear();
+            forgedPlan.Jobs.Clear();
+
+            string outEngine = Path.Combine(_runDir, "immut", "engine_out.xlsx");
+            UsedBlockEngine.ExportPlan(forgedPlan, outEngine);
+            UsedBlockWorkbook engWb = UsedBlockEngine.ReadWorkbook(File.ReadAllBytes(outEngine));
+            Assert.True(engWb.Sheets[0].ColumnsByDie[1].Blocks.SetEquals(new long[] { 60, 61, 62, 63 }));
+
+            // Source verification still detects modified script even though forgedPlan.Jobs was cleared.
+            File.WriteAllText(scriptPath, "{\"root\":{}}", Utf8NoBom);
+            AssertValidationError(() => UsedBlockEngine.ExportPlan(forgedPlan, outEngine), "预览后已修改");
+        }
+
+        [Fact]
+        public void ReadWorkbook_RejectsZipBombAndForgedDeclaredSizes()
+        {
+            // 1) Entry with benign declared size in ZIP headers whose actual decompressed size exceeds declared size.
+            byte[] forgedSmall = ForgeEntryUncompressedSize(NewFixtureRawBook(), "xl/worksheets/sheet2.xml", 12);
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(forgedSmall), "声明不一致");
+
+            // 2) Entry with oversized forged declared size (larger than actual bytes).
+            byte[] forgedLarge = ForgeEntryUncompressedSize(NewFixtureRawBook(), "xl/worksheets/sheet2.xml", 999999);
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(forgedLarge), "声明不一致");
+
+            // 3) True zip bomb: two entries with small benign declared sizes (100 bytes each) whose actual
+            //    decompressed stream exceeds 256 MiB in aggregate (compares compressed ~260 KiB payload).
+            Dictionary<string, byte[]> bombParts = NewFixtureParts();
+            byte[] bombChunk = new byte[130 * 1024 * 1024];
+            bombParts["xl/bomb1.bin"] = bombChunk;
+            bombParts["xl/bomb2.bin"] = bombChunk;
+            byte[] bombRaw = PackParts(bombParts);
+            bombRaw = ForgeEntryUncompressedSize(bombRaw, "xl/bomb1.bin", 100);
+            bombRaw = ForgeEntryUncompressedSize(bombRaw, "xl/bomb2.bin", 100);
+            Assert.True(bombRaw.Length < 1024 * 1024);
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(bombRaw));
+        }
+
+        [Fact]
+        public void ReadWorkbook_RejectsExternalRelationshipsInRootAndAllRelsParts()
+        {
+            // Root _rels/.rels custom-properties with TargetMode="External".
+            byte[] extRootCustom = EditXmlPart(
+                NewFixtureRawBook(),
+                "_rels/.rels",
+                "</Relationships>",
+                $"<Relationship Id=\"rIdCustom\" Type=\"{NsRel}/custom-properties\" Target=\"https://evil.invalid/custom.xml\" TargetMode=\"External\"/></Relationships>");
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(extRootCustom), "External");
+
+            // Workbook rels with TargetMode="External".
+            byte[] extWorkbook = EditXmlPart(
+                NewFixtureRawBook(),
+                "xl/_rels/workbook.xml.rels",
+                "</Relationships>",
+                $"<Relationship Id=\"rIdExt\" Type=\"{NsRel}/hyperlink\" Target=\"https://evil.invalid/\" TargetMode=\"External\"/></Relationships>");
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(extWorkbook), "External");
+
+            // Secondary worksheet .rels with TargetMode="External".
+            Dictionary<string, byte[]> wsRelParts = ExpandParts(NewFixtureRawBook());
+            wsRelParts["xl/worksheets/_rels/sheet1.xml.rels"] = Utf8NoBom.GetBytes(
+                $"<Relationships xmlns=\"{NsPkgRel}\"><Relationship Id=\"rIdH\" Type=\"{NsRel}/hyperlink\" Target=\"https://evil.invalid/\" TargetMode=\"external\"/></Relationships>");
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(PackParts(wsRelParts)), "external");
+
+            // Root custom-properties targeting traversal path.
+            byte[] travCustom = EditXmlPart(
+                NewFixtureRawBook(),
+                "_rels/.rels",
+                "</Relationships>",
+                $"<Relationship Id=\"rIdCustom\" Type=\"{NsRel}/custom-properties\" Target=\"../outside.xml\"/></Relationships>");
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(travCustom), "外部部件路径");
+
+            // Percent-encoded traversal target.
+            byte[] encTrav = EditXmlPart(
+                NewFixtureRawBook(),
+                "xl/_rels/workbook.xml.rels",
+                "</Relationships>",
+                $"<Relationship Id=\"rIdEnc\" Type=\"{NsRel}/worksheet\" Target=\"%2e%2e/%2e%2e/outside.xml\"/></Relationships>");
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(encTrav), "外部部件路径");
+        }
+
+        [Fact]
+        public void ReadWorkbook_RejectsUnsafeZipEntryNamesAndCaseCollisions()
+        {
+            string[] unsafeNames =
+            {
+                "../escape.xml",
+                "xl/../escape.xml",
+                "/xl/extra.xml",
+                "xl\\backslash.xml",
+                "xl/ctrl\x07.xml",
+                "xl/drive:stream.xml"
+            };
+            foreach (string badName in unsafeNames)
+            {
+                byte[] badZip = PackExtraEntry(NewFixtureRawBook(), badName, Utf8NoBom.GetBytes("<x/>"));
+                AssertValidationError(() => UsedBlockEngine.ReadWorkbook(badZip));
+            }
+
+            // Case-colliding duplicate entry name.
+            byte[] caseDup = PackExtraEntry(NewFixtureRawBook(), "XL/STYLES.XML", NewFixtureParts()["xl/styles.xml"]);
+            AssertValidationError(() => UsedBlockEngine.ReadWorkbook(caseDup), "重复部件");
+        }
+
+        private static void CreateDirectoryJunction(string linkPath, string targetPath)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            using System.Diagnostics.Process proc = System.Diagnostics.Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J");
+            proc.StandardInput.Close();
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            if (proc.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"mklink /J failed ({proc.ExitCode}): {stdout} {stderr}");
+            }
+        }
+
+        private static void TryDeleteDirectoryLink(string linkPath)
+        {
+            try
+            {
+                if (Directory.Exists(linkPath))
+                {
+                    Directory.Delete(linkPath, recursive: false);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static byte[] PackExtraEntry(byte[] baseRaw, string entryName, byte[] content)
+        {
+            using MemoryStream ms = new MemoryStream();
+            using (ZipArchive src = new ZipArchive(new MemoryStream(baseRaw, writable: false), ZipArchiveMode.Read))
+            using (ZipArchive dst = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (ZipArchiveEntry e in src.Entries)
+                {
+                    ZipArchiveEntry copy = dst.CreateEntry(e.FullName, CompressionLevel.Optimal);
+                    using Stream sIn = e.Open();
+                    using Stream sOut = copy.Open();
+                    sIn.CopyTo(sOut);
+                }
+                ZipArchiveEntry extra = dst.CreateEntry(entryName, CompressionLevel.Optimal);
+                using Stream extraStream = extra.Open();
+                extraStream.Write(content, 0, content.Length);
+            }
+            return ms.ToArray();
+        }
+
+        private static byte[] ForgeEntryUncompressedSize(byte[] zipBytes, string targetEntryName, uint forgedSize)
+        {
+            byte[] copy = (byte[])zipBytes.Clone();
+            byte[] nameBytes = Utf8NoBom.GetBytes(targetEntryName);
+            int patchedLocal = 0;
+            int patchedCentral = 0;
+
+            for (int i = 0; i <= copy.Length - 30; i++)
+            {
+                // Local file header signature: 0x04034B50
+                if (copy[i] == 0x50 && copy[i + 1] == 0x4B && copy[i + 2] == 0x03 && copy[i + 3] == 0x04)
+                {
+                    ushort nameLen = BitConverter.ToUInt16(copy, i + 26);
+                    if (nameLen == nameBytes.Length && i + 30 + nameLen <= copy.Length &&
+                        copy.AsSpan(i + 30, nameLen).SequenceEqual(nameBytes))
+                    {
+                        byte[] lenBytes = BitConverter.GetBytes(forgedSize);
+                        Buffer.BlockCopy(lenBytes, 0, copy, i + 22, 4);
+                        patchedLocal++;
+                    }
+                }
+                // Central directory file header signature: 0x02014B50
+                else if (i <= copy.Length - 46 && copy[i] == 0x50 && copy[i + 1] == 0x4B && copy[i + 2] == 0x01 && copy[i + 3] == 0x02)
+                {
+                    ushort nameLen = BitConverter.ToUInt16(copy, i + 28);
+                    if (nameLen == nameBytes.Length && i + 46 + nameLen <= copy.Length &&
+                        copy.AsSpan(i + 46, nameLen).SequenceEqual(nameBytes))
+                    {
+                        byte[] lenBytes = BitConverter.GetBytes(forgedSize);
+                        Buffer.BlockCopy(lenBytes, 0, copy, i + 24, 4);
+                        patchedCentral++;
+                    }
+                }
+            }
+            Assert.True(patchedLocal == 1 && patchedCentral == 1,
+                $"Expected to patch 1 local & 1 central header for {targetEntryName}, got local={patchedLocal}, central={patchedCentral}.");
+            return copy;
         }
 
         private sealed class SynchronousProgress : IProgress<string>

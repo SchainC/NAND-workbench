@@ -330,10 +330,42 @@ namespace Workbench.Core.UsedBlocks
             row = (int)r;
         }
 
+        private static bool HasControlChar(string value)
+        {
+            foreach (char ch in value)
+            {
+                if (ch < 0x20 || ch == 0x7F) { return true; }
+            }
+            return false;
+        }
+
+        private static void ValidateTargetSyntax(string candidate)
+        {
+            if (HasControlChar(candidate) ||
+                candidate.StartsWith("//", StringComparison.Ordinal) ||
+                candidate.IndexOf(':') >= 0 ||
+                candidate.IndexOf('\\') >= 0)
+            {
+                throw new UsedBlockValidationException("Excel 包含不支持的外部部件路径。");
+            }
+        }
+
         internal static string PartPath(string? source, string? target)
         {
             source = source ?? string.Empty;
             target = target ?? string.Empty;
+            ValidateTargetSyntax(target);
+            string unescapedTarget;
+            try
+            {
+                unescapedTarget = Uri.UnescapeDataString(target);
+            }
+            catch (UriFormatException ex)
+            {
+                throw new UsedBlockValidationException("Excel 包含不支持的外部部件路径。", ex);
+            }
+            ValidateTargetSyntax(unescapedTarget);
+
             string combined;
             if (target.StartsWith("/", StringComparison.Ordinal))
             {
@@ -350,7 +382,10 @@ namespace Workbench.Core.UsedBlocks
             foreach (string part in parts)
             {
                 if (part.Length == 0 || part == ".") { continue; }
-                if (part == "..")
+                string unescapedPart;
+                try { unescapedPart = Uri.UnescapeDataString(part); }
+                catch (UriFormatException ex) { throw new UsedBlockValidationException("Excel 包含不支持的外部部件路径。", ex); }
+                if (unescapedPart == "..")
                 {
                     if (stack.Count > 0 && stack[stack.Count - 1] != "..") { stack.RemoveAt(stack.Count - 1); }
                     else { stack.Add(".."); }
@@ -362,7 +397,7 @@ namespace Workbench.Core.UsedBlocks
             }
             string path = string.Join("/", stack.ToArray());
             if (path.StartsWith("../", StringComparison.Ordinal) || path == ".." ||
-                path.IndexOf(':') >= 0 || path.IndexOf('\\') >= 0)
+                path.IndexOf(':') >= 0 || path.IndexOf('\\') >= 0 || HasControlChar(path))
             {
                 throw new UsedBlockValidationException("Excel 包含不支持的外部部件路径。");
             }
