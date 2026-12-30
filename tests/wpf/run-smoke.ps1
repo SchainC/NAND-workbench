@@ -61,9 +61,11 @@ foreach ($case in $cases) {
         if ($m.Pages -ne 9) { $fail.Add("Pages=$($m.Pages)") }
         if ($case -eq 'UsedBlocks') {
             $ub = $m.UsedBlocksTest
-            $required = @('DllLoaded', 'NavPlacementOk', 'FlatLayoutAndInlineEditOk', 'MenuTagsOk', 'SessionMultiSelectDieOk', 'FolderAndJsonAutoDieOk',
-                'SwitchInvalidates', 'AsyncAnalyzeWithLockedSessionsOk', 'PlanCountsOk', 'RowSummariesOk', 'NotesInlineDetailsOk', 'ResultGridOk',
-                'ThemeZeroRebuildOk', 'RecursiveFindSessionsOk', 'ExportCompleted', 'ExportVerifiedAndAtomicOk', 'EditInvalidatesPlan', 'InlineErrorHandledOk')
+            $required = @('DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DataDedupOk', 'ScriptMultiSelectAndEditorOnAdd',
+                'BatchDieWriteOk', 'SingleSelectionSync', 'PerScriptIsolationOk', 'MixedScopeBlankOk', 'SwitchInvalidatesPreview',
+                'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'ScanSkipReported', 'JobStatusUpdated',
+                'ThemeZeroRebuildOk', 'AsyncExportCompleted', 'ExportedValuesOk', 'InputUntouchedAndAtomicOk', 'ExportedHighlightsAndCursorOk',
+                'EditInvalidatesPlan', 'ValidationErrorHandled')
             if (-not $ub) { $fail.Add('缺少 UsedBlocksTest 结果') }
             else { foreach ($k in $required) { if (-not [bool]$ub.$k) { $fail.Add("UsedBlock 验证未通过：$k") } } }
         }

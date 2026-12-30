@@ -28,9 +28,11 @@ try {
         throw "Unexpected WPF marker: $($marker.SmokeError) $($marker.ErrorLog)"
     }
     $required = @(
-        'DllLoaded', 'NavPlacementOk', 'FlatLayoutAndInlineEditOk', 'MenuTagsOk', 'DropFilterOk', 'SessionMultiSelectDieOk',
-        'FolderAndJsonAutoDieOk', 'SwitchInvalidates', 'AsyncAnalyzeWithLockedSessionsOk', 'PlanCountsOk', 'RowSummariesOk', 'NotesInlineDetailsOk', 'ResultGridOk',
-        'DetailSelectionOk', 'ThemeZeroRebuildOk', 'InvalidDropPreservesPlan', 'CancelExportOk', 'RecursiveFindSessionsOk', 'ExportCompleted', 'ExportVerifiedAndAtomicOk', 'EditInvalidatesPlan', 'InlineErrorHandledOk'
+        'DllLoaded', 'LinksAdjacentSettings', 'NavPlacementOk', 'InitialStateOk', 'DropFilterOk', 'InvalidDropPreservesPlan', 'DataDedupOk', 'CancelExportOk', 'ScriptMultiSelectAndEditorOnAdd',
+        'BatchDieWriteOk', 'SingleSelectionSync', 'PerScriptIsolationOk', 'MixedScopeBlankOk', 'SwitchInvalidatesPreview',
+        'AsyncAnalyzeCompleted', 'PlanCountsOk', 'KpiAndTabUpdated', 'GridPopulationOk', 'DetailSelectionOk', 'ScanSkipReported', 'JobStatusUpdated',
+        'ThemeZeroRebuildOk', 'AsyncExportCompleted', 'ExportedValuesOk', 'InputUntouchedAndAtomicOk', 'ExportedHighlightsAndCursorOk',
+        'EditInvalidatesPlan', 'ValidationErrorHandled'
     )
     $failed = @($required | Where-Object { -not [bool]$marker.UsedBlocksTest.$_ })
     if ($failed.Count) {

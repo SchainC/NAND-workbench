@@ -3494,6 +3494,218 @@ function New-NandSegment([string]$Path, [string]$Relation, [string]$Json, [strin
     } catch { $seg.HeaderError = [string]$_.Exception.Message }
     return $seg
 }
+function Ensure-WbFolderPickerLoaded {
+    if ('WbFolderPicker' -as [type]) { return }
+    $src = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class WbFolderPicker
+{
+    [DllImport("ole32.dll")] private static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
+    [DllImport("ole32.dll")] private static extern void CoUninitialize();
+    [DllImport("ole32.dll")] private static extern void CoTaskMemFree(IntPtr pv);
+    [DllImport("ole32.dll")] private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint clsContext, ref Guid iid, out IntPtr ppv);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+
+    private const uint FosNoChangeDir = 0x8;
+    private const uint FosPickFolders = 0x20;
+    private const uint FosForceFileSystem = 0x40;
+    private const uint FosAllowMultiSelect = 0x200;
+    private const uint SigdnFileSysPath = 0x80058000;
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetOptionsDelegate(IntPtr self, uint options);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetOptionsDelegate(IntPtr self, out uint options);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetFolderDelegate(IntPtr self, IntPtr item);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetTitleDelegate(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string title);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int SetOkLabelDelegate(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string text);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int ShowDelegate(IntPtr self, IntPtr parent);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetResultsDelegate(IntPtr self, out IntPtr results);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetCountDelegate(IntPtr self, out uint count);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetItemAtDelegate(IntPtr self, uint index, out IntPtr item);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int GetDisplayNameDelegate(IntPtr self, uint sigdn, out IntPtr name);
+
+    private static void CheckHr(int hr) { if (hr < 0) { Marshal.ThrowExceptionForHR(hr); } }
+
+    private static void ReadResults(IntPtr arrayPtr, List<string> paths)
+    {
+        if (arrayPtr == IntPtr.Zero) { return; }
+        try
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(arrayPtr);
+            GetCountDelegate getCount = (GetCountDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 7 * IntPtr.Size), typeof(GetCountDelegate));
+            GetItemAtDelegate getItemAt = (GetItemAtDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 8 * IntPtr.Size), typeof(GetItemAtDelegate));
+            uint count = 0;
+            CheckHr(getCount(arrayPtr, out count));
+            for (uint i = 0; i < count; i++)
+            {
+                IntPtr item = IntPtr.Zero;
+                CheckHr(getItemAt(arrayPtr, i, out item));
+                if (item == IntPtr.Zero) { continue; }
+                try
+                {
+                    IntPtr itemVtable = Marshal.ReadIntPtr(item);
+                    GetDisplayNameDelegate getName = (GetDisplayNameDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(itemVtable, 5 * IntPtr.Size), typeof(GetDisplayNameDelegate));
+                    IntPtr namePtr = IntPtr.Zero;
+                    try
+                    {
+                        CheckHr(getName(item, SigdnFileSysPath, out namePtr));
+                        string path = Marshal.PtrToStringUni(namePtr);
+                        if (!string.IsNullOrEmpty(path) && System.IO.Directory.Exists(path)) { paths.Add(path); }
+                    }
+                    finally { if (namePtr != IntPtr.Zero) { CoTaskMemFree(namePtr); } }
+                }
+                finally { Marshal.Release(item); }
+            }
+        }
+        finally { Marshal.Release(arrayPtr); }
+    }
+
+    private static IntPtr CreateDialog(out IntPtr vtable)
+    {
+        Guid clsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+        Guid iid = new Guid("d57c7288-d4ad-4768-be02-9d969532d960");
+        IntPtr ptr = IntPtr.Zero;
+        CheckHr(CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out ptr));
+        vtable = Marshal.ReadIntPtr(ptr);
+        return ptr;
+    }
+
+    private static void ConfigureDialog(IntPtr dialogPtr, IntPtr vtable, string initialFolder, out IntPtr folderPtr)
+    {
+        folderPtr = IntPtr.Zero;
+        SetOptionsDelegate setOptions = (SetOptionsDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 9 * IntPtr.Size), typeof(SetOptionsDelegate));
+        GetOptionsDelegate getOptions = (GetOptionsDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 10 * IntPtr.Size), typeof(GetOptionsDelegate));
+        SetTitleDelegate setTitle = (SetTitleDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 17 * IntPtr.Size), typeof(SetTitleDelegate));
+        uint options = 0;
+        CheckHr(getOptions(dialogPtr, out options));
+        CheckHr(setOptions(dialogPtr, options | FosNoChangeDir | FosPickFolders | FosForceFileSystem | FosAllowMultiSelect));
+        CheckHr(setTitle(dialogPtr, "选择文件夹（可多选）"));
+        if (!string.IsNullOrEmpty(initialFolder) && System.IO.Directory.Exists(initialFolder))
+        {
+            Guid itemIid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+            if (SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref itemIid, out folderPtr) >= 0 && folderPtr != IntPtr.Zero)
+            {
+                SetFolderDelegate setFolder = (SetFolderDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 12 * IntPtr.Size), typeof(SetFolderDelegate));
+                setFolder(dialogPtr, folderPtr);
+            }
+        }
+    }
+
+    public static uint VerifyConfiguration(string initialFolder)
+    {
+        int initHr = CoInitializeEx(IntPtr.Zero, 2);
+        bool uninit = initHr >= 0;
+        IntPtr dialogPtr = IntPtr.Zero, folderPtr = IntPtr.Zero, vtable = IntPtr.Zero;
+        try
+        {
+            dialogPtr = CreateDialog(out vtable);
+            ConfigureDialog(dialogPtr, vtable, initialFolder, out folderPtr);
+            GetOptionsDelegate getOptions = (GetOptionsDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 10 * IntPtr.Size), typeof(GetOptionsDelegate));
+            uint after = 0;
+            CheckHr(getOptions(dialogPtr, out after));
+            return after;
+        }
+        finally
+        {
+            if (folderPtr != IntPtr.Zero) { Marshal.Release(folderPtr); }
+            if (dialogPtr != IntPtr.Zero) { Marshal.Release(dialogPtr); }
+            if (uninit) { CoUninitialize(); }
+        }
+    }
+
+    public static string[] Pick(IntPtr ownerHandle, string initialFolder)
+    {
+        int initHr = CoInitializeEx(IntPtr.Zero, 2);
+        bool uninit = initHr >= 0;
+        IntPtr dialogPtr = IntPtr.Zero, folderPtr = IntPtr.Zero, vtable = IntPtr.Zero;
+        try
+        {
+            dialogPtr = CreateDialog(out vtable);
+            ConfigureDialog(dialogPtr, vtable, initialFolder, out folderPtr);
+            SetOkLabelDelegate setOk = (SetOkLabelDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 18 * IntPtr.Size), typeof(SetOkLabelDelegate));
+            setOk(dialogPtr, "选择");
+            ShowDelegate show = (ShowDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 3 * IntPtr.Size), typeof(ShowDelegate));
+            IntPtr owner = ownerHandle != IntPtr.Zero ? ownerHandle : GetForegroundWindow();
+            int status = show(dialogPtr, owner);
+            if (unchecked((uint)status) == 0x800704C7u) { return new string[0]; }
+            CheckHr(status);
+            GetResultsDelegate getResults = (GetResultsDelegate)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 27 * IntPtr.Size), typeof(GetResultsDelegate));
+            IntPtr results = IntPtr.Zero;
+            CheckHr(getResults(dialogPtr, out results));
+            List<string> paths = new List<string>();
+            ReadResults(results, paths);
+            return paths.ToArray();
+        }
+        finally
+        {
+            if (folderPtr != IntPtr.Zero) { Marshal.Release(folderPtr); }
+            if (dialogPtr != IntPtr.Zero) { Marshal.Release(dialogPtr); }
+            if (uninit) { CoUninitialize(); }
+        }
+    }
+}
+'@
+    Add-Type -TypeDefinition $src -ErrorAction Stop
+}
+
+function Pick-WbSessionFolders {
+    Ensure-WbFolderPickerLoaded
+    $initDir = ''
+    $last = [string]$script:State.settings.lastSessionDir
+    if ($last -and [System.IO.Directory]::Exists($last)) { $initDir = $last }
+    elseif ([System.IO.Directory]::Exists([string]$script:State.settings.logRoot)) { $initDir = [string]$script:State.settings.logRoot }
+    $hwnd = [IntPtr]::Zero
+    try { if ($script:Window) { $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($script:Window)).Handle } } catch { }
+    $picked = @([WbFolderPicker]::Pick($hwnd, $initDir) | Where-Object { $_ })
+    if ($picked.Count -gt 0) {
+        $parent = [System.IO.Path]::GetDirectoryName([string]$picked[0])
+        $script:State.settings.lastSessionDir = $(if ($parent) { $parent } else { [string]$picked[0] })
+        try { Save-State } catch { }
+    }
+    return $picked
+}
+
+function Add-NandFolders([string[]]$Paths) {
+    if ($script:Closed) { return }
+    $clean = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($Paths)) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $full = $null
+        try { $full = [System.IO.Path]::GetFullPath($p.Trim().Trim('"')) } catch { continue }
+        $root = [System.IO.Path]::GetPathRoot($full)
+        while ($full.Length -gt $root.Length -and ($full.EndsWith('\') -or $full.EndsWith('/'))) { $full = $full.Substring(0, $full.Length - 1) }
+        if (-not [System.IO.Directory]::Exists($full)) { continue }
+        if ($seen.Add($full)) { [void]$clean.Add($full) }
+    }
+    if ($clean.Count -eq 0) {
+        Set-NandDetailState 'Warning'
+        $script:Ui.NandDetail.Text = '所选路径中没有可访问的文件夹，请选择包含 session*.dat 的目录。'
+        return
+    }
+    Start-NandFolderScan ([string[]]$clean.ToArray())
+}
+
+function Invoke-NandFolderPickAndScan {
+    if ($script:Closed) { return }
+    if ($script:Nand.ScanJob) {
+        Stop-NandFolderScan
+        Set-NandDetailState 'Normal'
+        $script:Ui.NandDetail.Text = '已取消扫描，已导入的 session 保持原样。'
+        return
+    }
+    try {
+        $paths = @(Pick-WbSessionFolders)
+        if ($paths.Count -gt 0) { Add-NandFolders ([string[]]$paths) }
+    } catch {
+        Set-NandDetailState 'Error'
+        $script:Ui.NandDetail.Text = '选择文件夹未完成：' + $_.Exception.Message
+    }
+}
+
 function Find-NandSessionFilesInFolder([string]$FolderPath) {
     $files = New-Object System.Collections.Generic.List[string]
     $skippedDirs = New-Object System.Collections.Generic.List[string]
@@ -3531,16 +3743,31 @@ function Find-NandSessionFilesInFolder([string]$FolderPath) {
 function Get-NandSessionFilesFromFolder([string]$FolderPath) {
     return @((Find-NandSessionFilesInFolder $FolderPath).Files)
 }
-function Prepare-NandFolderImports([string]$FolderPath, [string[]]$ExistingPaths, [string]$SelectedJson, [string]$PlanRoot) {
-    $scan = Find-NandSessionFilesInFolder $FolderPath
+function Prepare-NandFoldersImports([string[]]$FolderPaths, [string[]]$ExistingPaths, [string]$SelectedJson, [string]$PlanRoot) {
+    $allFiles = New-Object 'System.Collections.Generic.List[string]'
+    $seenFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $allSkipped = New-Object System.Collections.Generic.List[string]
+    $seenSkipped = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($root in @($FolderPaths)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $scan = Find-NandSessionFilesInFolder $root
+        foreach ($f in @($scan.Files)) {
+            $full = [System.IO.Path]::GetFullPath($f)
+            if ($seenFiles.Add($full)) { [void]$allFiles.Add($full) }
+        }
+        foreach ($d in @($scan.SkippedDirs)) {
+            if ($seenSkipped.Add([string]$d)) { [void]$allSkipped.Add([string]$d) }
+        }
+    }
+    $sortedFiles = @($allFiles.ToArray() | Sort-Object { $_.ToLowerInvariant() })
     $known = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($path in @($ExistingPaths)) { try { [void]$known.Add([System.IO.Path]::GetFullPath($path)) } catch { } }
     $items = New-Object System.Collections.Generic.List[object]
     $lookups = @{}
     $firstJson = $(if ($SelectedJson -and [System.IO.File]::Exists($SelectedJson)) { $SelectedJson } else { '' })
     $skipped = 0
-    foreach ($path in @($scan.Files)) {
-        if (-not $known.Add([System.IO.Path]::GetFullPath($path))) { $skipped++; continue }
+    foreach ($path in $sortedFiles) {
+        if (-not $known.Add($path)) { $skipped++; continue }
         $header = $null; $headerError = ''
         try { $header = Read-WbSessionHeader $path } catch { $headerError = [string]$_.Exception.Message }
         if (-not $firstJson -and $header -and $header.Script) {
@@ -3557,24 +3784,16 @@ function Prepare-NandFolderImports([string]$FolderPath, [string[]]$ExistingPaths
             HeaderError = $headerError
         })
     }
-    return @{ Files = @($scan.Files); Items = @($items.ToArray()); SkippedDirs = @($scan.SkippedDirs); Skipped = $skipped; FirstJson = $firstJson }
+    return @{ Files = @($sortedFiles); Items = @($items.ToArray()); SkippedDirs = @($allSkipped.ToArray()); Skipped = $skipped; FirstJson = $firstJson }
+}
+function Prepare-NandFolderImports([string]$FolderPath, [string[]]$ExistingPaths, [string]$SelectedJson, [string]$PlanRoot) {
+    return (Prepare-NandFoldersImports ([string[]]@($FolderPath)) $ExistingPaths $SelectedJson $PlanRoot)
 }
 function Set-NandAddMenuState([bool]$Scanning) {
     $u = $script:Ui
     if (-not $u.NandAdd) { return }
-    if ($u.NandAdd.ContextMenu) {
-        foreach ($item in @($u.NandAdd.ContextMenu.Items)) {
-            $tag = [string]$item.Tag
-            if ($tag -eq 'Files') {
-                $item.IsEnabled = -not $Scanning
-            } elseif ($tag -eq 'Folder' -or $tag -eq 'Cancel') {
-                $item.Header = $(if ($Scanning) { '取消扫描' } else { '递归选择文件夹…' })
-                $item.Tag = $(if ($Scanning) { 'Cancel' } else { 'Folder' })
-                $item.IsEnabled = $true
-            }
-        }
-    }
-    $u.NandAdd.Content = $(if ($Scanning) { '取消扫描 ▾' } else { '添加 session ▾' })
+    $u.NandAdd.IsEnabled = $true
+    $u.NandAdd.Content = $(if ($Scanning) { '取消扫描' } else { '选择文件夹（可多选）' })
 }
 function Clear-NandFolderScanJob($Job, [switch]$ReleaseCurrent) {
     if ($null -eq $Job) { return }
@@ -3657,14 +3876,17 @@ function Invoke-NandScanStartCheckpoint([string]$Stage, $Job) {
     # 仅 WPF 回归测试设置此回调，用于在各个资源创建边界注入异常。
     if ($script:NandScanStartCheckpoint) { $null = & $script:NandScanStartCheckpoint $Stage $Job }
 }
-function Start-NandFolderScan([string]$FolderPath) {
+function Start-NandFolderScan([string[]]$FolderPath) {
     if ($script:Closed) { return }
     Stop-NandFolderScan
+    $roots = [string[]]@($FolderPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($roots.Count -eq 0) { return }
     $n = $script:Nand
     $job = @{
         Gen = $n.ScanGen; InputVersion = $n.InputVersion; RecalcGen = $n.Generation
         SelectedJson = [string]$script:Ui.NandJson.Text; PlanRoot = [string]$script:State.settings.planRoot
         ExistingPaths = @($n.Segments | ForEach-Object { [string]$_.SessionPath })
+        FolderPaths = $roots
         Ps = $null; Async = $null; Timer = $null; Tick = $null; Released = $false
     }
     $n.ScanJob = $job
@@ -3672,18 +3894,19 @@ function Start-NandFolderScan([string]$FolderPath) {
     try {
         Set-NandAddMenuState $true
         Set-NandDetailState 'Loading'
-        $script:Ui.NandDetail.Text = "正在扫描文件夹并识别 session*.dat：$FolderPath"
+        $scanTargetText = $(if ($roots.Count -eq 1) { [string]$roots[0] } else { "共 $($roots.Count) 个文件夹：" + ($roots -join '；') })
+        $script:Ui.NandDetail.Text = "正在扫描文件夹并识别 session*.dat：$scanTargetText"
         Invoke-NandScanStartCheckpoint 'CreatePowerShell' $job
         $job.Ps = [powershell]::Create()
         Invoke-NandScanStartCheckpoint 'AddScript' $job
-        $workerScript = "param([string]`$FolderPath, [string[]]`$ExistingPaths, [string]`$SelectedJson, [string]`$PlanRoot)`r`n`$ErrorActionPreference = 'Stop'"
-        foreach ($name in @('ConvertTo-WbLogTime', 'Read-WbSessionPrefix', 'ConvertFrom-WbSessionHeader', 'Read-WbSessionHeader', 'Find-WbSessionPlanPath', 'Find-NandSessionFilesInFolder', 'Prepare-NandFolderImports')) {
+        $workerScript = "param([string[]]`$FolderPaths, [string[]]`$ExistingPaths, [string]`$SelectedJson, [string]`$PlanRoot)`r`n`$ErrorActionPreference = 'Stop'"
+        foreach ($name in @('ConvertTo-WbLogTime', 'Read-WbSessionPrefix', 'ConvertFrom-WbSessionHeader', 'Read-WbSessionHeader', 'Find-WbSessionPlanPath', 'Find-NandSessionFilesInFolder', 'Prepare-NandFoldersImports', 'Prepare-NandFolderImports')) {
             $body = (Get-Command $name -CommandType Function).Definition
             $workerScript += "`r`nfunction $name {`r`n$body`r`n}"
         }
-        $workerScript += "`r`n`$script:WbFirstRx = [regex]'(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+'`r`nPrepare-NandFolderImports `$FolderPath `$ExistingPaths `$SelectedJson `$PlanRoot"
+        $workerScript += "`r`n`$script:WbFirstRx = [regex]'(?m)^[ \t]*\[(\d{8})-(\d{6})\](\S+)[ \t]+'`r`nPrepare-NandFoldersImports `$FolderPaths `$ExistingPaths `$SelectedJson `$PlanRoot"
         $existingPaths = [string[]]$job.ExistingPaths
-        [void]$job.Ps.AddScript($workerScript).AddArgument($FolderPath).AddArgument($existingPaths).AddArgument($job.SelectedJson).AddArgument($job.PlanRoot)
+        [void]$job.Ps.AddScript($workerScript).AddArgument($roots).AddArgument($existingPaths).AddArgument($job.SelectedJson).AddArgument($job.PlanRoot)
         Invoke-NandScanStartCheckpoint 'BeginInvoke' $job
         $job.Async = $job.Ps.BeginInvoke()
         Invoke-NandScanStartCheckpoint 'CreateTimer' $job
@@ -5289,51 +5512,27 @@ function Remove-NandSelectedSessions {
 }
 function Initialize-Nand {
     $u = $script:Ui
-    if ($u.NandAdd.ContextMenu) {
-        foreach ($item in @($u.NandAdd.ContextMenu.Items)) {
-            $item.Add_Click({
-                    param($s, $e)
-                    switch ([string]$s.Tag) {
-                        'Files' {
-                            $dlg = New-Object Microsoft.Win32.OpenFileDialog
-                            try {
-                                $dlg.Filter = 'session 日志|session*.dat'
-                                $dlg.Multiselect = $true
-                                $last = [string]$script:State.settings.lastSessionDir
-                                if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.InitialDirectory = $last }
-                                elseif ([System.IO.Directory]::Exists([string]$script:State.settings.logRoot)) { $dlg.InitialDirectory = [string]$script:State.settings.logRoot }
-                                if ($dlg.ShowDialog($script:Window)) {
-                                    $script:State.settings.lastSessionDir = [System.IO.Path]::GetDirectoryName($dlg.FileNames[0]); Save-State
-                                    Add-NandSessions $dlg.FileNames 'Continue' ''
-                                }
-                            } finally { }
-                        }
-                        'Folder' {
-                            Add-Type -AssemblyName System.Windows.Forms
-                            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-                            $dlg.Description = '选择包含 session*.dat 的文件夹'
-                            $last = [string]$script:State.settings.lastSessionDir
-                            if ($last -and [System.IO.Directory]::Exists($last)) { $dlg.SelectedPath = $last }
-                            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-                                $script:State.settings.lastSessionDir = $dlg.SelectedPath; Save-State
-                                Start-NandFolderScan $dlg.SelectedPath
-                            }
-                        }
-                        'Cancel' {
-                            Stop-NandFolderScan
-                            Set-NandDetailState 'Normal'
-                            $script:Ui.NandDetail.Text = '已取消扫描，已导入的 session 保持原样。'
-                        }
-                    }
-                })
-        }
-    }
-    $u.NandAdd.Add_Click({
-            $menu = $script:Ui.NandAdd.ContextMenu
-            if (-not $menu) { return }
-            $menu.PlacementTarget = $script:Ui.NandAdd
-            $menu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
-            $menu.IsOpen = $true
+    $u.NandAdd.Add_Click({ Invoke-NandFolderPickAndScan })
+    $u.NandSessionGrid.Add_DragOver({
+            param($sender, $e)
+            if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { $e.Effects = [System.Windows.DragDropEffects]::Copy }
+            else { $e.Effects = [System.Windows.DragDropEffects]::None }
+            $e.Handled = $true
+        })
+    $u.NandSessionGrid.Add_Drop({
+            param($sender, $e)
+            $e.Handled = $true
+            if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
+            $items = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop) | Where-Object { $_ })
+            $dirs = @($items | Where-Object { [System.IO.Directory]::Exists([string]$_) } | ForEach-Object { [string]$_ })
+            $files = @($items | Where-Object { [System.IO.File]::Exists([string]$_) -and ([string]$_).ToLowerInvariant().EndsWith('.dat') } | ForEach-Object { [string]$_ })
+            if ($dirs.Count -eq 0 -and $files.Count -eq 0) {
+                Set-NandDetailState 'Warning'
+                $script:Ui.NandDetail.Text = '请拖入包含 session*.dat 的文件夹。'
+                return
+            }
+            if ($files.Count -gt 0) { Add-NandSessions ([string[]]$files) 'Continue' '' }
+            if ($dirs.Count -gt 0) { Add-NandFolders ([string[]]$dirs) }
         })
     $u.NandBrowse.Add_Click({
             $dlg = New-Object Microsoft.Win32.OpenFileDialog

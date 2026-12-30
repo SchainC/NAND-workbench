@@ -35,11 +35,11 @@ function Run-NandMultiFolderTest {
             [System.IO.File]::WriteAllText($pair[0], $txt, (New-Object System.Text.UTF8Encoding($false)))
         }
 
-        $menuItems = @($script:Ui.NandAdd.ContextMenu.Items)
-        $menuTags = @($menuItems | ForEach-Object { [string]$_.Tag })
-        $menuHeaders = @($menuItems | ForEach-Object { [string]$_.Header })
-        Add-NandCheck 'NAND 合并为添加 session 入口且菜单两项' ($menuItems.Count -eq 2 -and ($menuTags -join ',') -eq 'Files,Folder' -and ($menuHeaders -join '|') -match 'session 文件' -and ($menuHeaders -join '|') -match '文件夹') ("tags=$($menuTags -join ',') headers=$($menuHeaders -join '|')")
+        Add-NandCheck 'NAND session 入口改为直接选择文件夹按钮且列表支持拖放' ($null -eq $script:Ui.NandAdd.ContextMenu -and [string]$script:Ui.NandAdd.Content -eq '选择文件夹（可多选）' -and $script:Ui.NandSessionGrid.AllowDrop) "content=$($script:Ui.NandAdd.Content)"
         Add-NandCheck '旧选择入口移除且追加续跑保留' ($null -eq $script:Ui.NandChoose -and $null -eq $script:Ui.NandChooseFolder -and $null -ne $script:Ui.NandResume) ''
+        Ensure-WbFolderPickerLoaded
+        $pickerFlags = [WbFolderPicker]::VerifyConfiguration($inputDir)
+        Add-NandCheck '多选文件夹原生对话框多选标志配置正确' (($pickerFlags -band 0x268) -eq 0x268) ("flags=0x{0:X}" -f $pickerFlags)
 
         $scanDir = Join-Path $root 'scan-input'
         Copy-Item $planA (Join-Path $scanDir 'QA PE Single.json')
@@ -48,15 +48,13 @@ function Run-NandMultiFolderTest {
         Update-NandSessionRows
         $beforeCancel = $script:Nand.Segments.Count
         $cancelled = Start-CompletedNandScanForTest $scanDir
-        $cancelItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Cancel' }) | Select-Object -First 1
-        $filesItem = @($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Files' }) | Select-Object -First 1
-        $duringScan = ([string]$script:Ui.NandAdd.Content -match '取消扫描') -and ($null -ne $cancelItem) -and ([string]$cancelItem.Header -eq '取消扫描') -and (-not $filesItem.IsEnabled)
-        $cancelItem.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.MenuItem]::ClickEvent))
+        $duringScan = ([string]$script:Ui.NandAdd.Content -eq '取消扫描') -and $script:Ui.NandAdd.IsEnabled
+        $script:Ui.NandAdd.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         $afterCancel = $script:Nand.Segments.Count
-        $restored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
+        $restored = ([string]$script:Ui.NandAdd.Content -eq '选择文件夹（可多选）') -and $script:Ui.NandAdd.IsEnabled
         $chainKept = $false
         if ($afterCancel -gt 0) { $chainKept = ([string]$script:Nand.Segments[0].ChainId -eq 'keep-chain') }
-        Add-NandCheck '扫描期间同一入口可取消且不清空列表' ($duringScan -and ($afterCancel -eq $beforeCancel) -and $restored -and $chainKept) "during=$duringScan after=$afterCancel/$beforeCancel restored=$restored chainKept=$chainKept"
+        Add-NandCheck '扫描期间点击同一按钮可取消且不清空列表' ($duringScan -and ($afterCancel -eq $beforeCancel) -and $restored -and $chainKept) "during=$duringScan after=$afterCancel/$beforeCancel restored=$restored chainKept=$chainKept"
 
         $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
         Update-NandSessionRows
@@ -69,11 +67,34 @@ function Run-NandMultiFolderTest {
         $scanRows = $script:Nand.Segments.Count
         $scanSegment = $(if ($scanRows -gt 0) { $script:Nand.Segments[0] } else { $null })
         $scanDetail = [string]$script:Ui.NandDetail.Text
-        $menuRestored = ([string]$script:Ui.NandAdd.Content -eq '添加 session ▾') -and (@($script:Ui.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' }).Count -eq 1) -and $filesItem.IsEnabled
+        $menuRestored = ([string]$script:Ui.NandAdd.Content -eq '选择文件夹（可多选）') -and $script:Ui.NandAdd.IsEnabled
         $preparedHeader = $scanSegment -and $scanSegment.Die -eq '85' -and $scanSegment.ScriptName -eq 'QA PE Single.json' -and -not $scanSegment.HeaderError
         $preparedJson = $scanSegment -and [string]$scanSegment.Json -eq '' -and [string]$script:Ui.NandJson.Text -like '*\scan-input\QA PE Single.json' -and (Test-Path -LiteralPath $script:Ui.NandJson.Text)
         Add-NandCheck '递归扫描在后台读取头信息和匹配 JSON' ($preparedHeader -and $preparedJson) "die=$($scanSegment.Die) script=$($scanSegment.ScriptName) json=$($script:Ui.NandJson.Text)"
-        Add-NandCheck '递归扫描结束导入 session 并恢复菜单' ($scanRows -eq 1 -and $scanDetail -match '本次新增 1 个' -and $menuRestored) "rows=$scanRows detail=$scanDetail restored=$menuRestored"
+        Add-NandCheck '递归扫描结束导入 session 并恢复按钮' ($scanRows -eq 1 -and $scanDetail -match '本次新增 1 个' -and $menuRestored) "rows=$scanRows detail=$scanDetail restored=$menuRestored"
+
+        # 多选文件夹（按 Block 清单原始数据目录逻辑）：只选多个文件夹即可，工具自己找 session 并各自匹配 JSON。
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Nand.SelectedChain = $null
+        $script:Ui.NandJson.Text = ''; $script:Nand.ManualJson = $false
+        Update-NandSessionRows
+        $d85 = Join-Path $inputDir 'Die85'
+        $d12 = Join-Path $inputDir 'Die12'
+        Start-NandFolderScan ([string[]]@($d85, $d12, $d85))
+        $multiEnd = [datetime]::Now.AddSeconds(30)
+        while ($script:Nand.ScanJob -and [datetime]::Now -lt $multiEnd) { & $pump }
+        $multiCount = $script:Nand.Segments.Count
+        $mDie85 = @($script:Nand.Segments | Where-Object { [string]$_.Die -eq '85' }).Count
+        $mDie12 = @($script:Nand.Segments | Where-Object { [string]$_.Die -eq '12' }).Count
+        Start-NandRecalc; & $waitNand
+        $mOkCount = @($script:Nand.Results | Where-Object { $_.Timing -and $_.Timing.Eta -and -not $_.Error }).Count
+        $mPlans = @($script:Nand.Results | ForEach-Object { if ($_.Timing -and $_.Timing.Plan) { [string]$_.Timing.Plan.Name } })
+        Add-NandCheck '多选文件夹一次扫描多个目录、去重导入并各自匹配 JSON 算出 ETA' ($multiCount -eq 2 -and $mDie85 -eq 1 -and $mDie12 -eq 1 -and $mOkCount -eq 2 -and ($mPlans -contains 'plan-a.json') -and ($mPlans -contains 'plan-b.json') -and [string]$script:Ui.NandAdd.Content -eq '选择文件夹（可多选）') "count=$multiCount ok=$mOkCount plans=$($mPlans -join ',')"
+        Start-NandFolderScan ([string[]]@($d85, $d12))
+        $multiEnd2 = [datetime]::Now.AddSeconds(30)
+        while ($script:Nand.ScanJob -and [datetime]::Now -lt $multiEnd2) { & $pump }
+        Add-NandCheck '重复选择同一批文件夹去重且保留已有计算结果' ($script:Nand.Segments.Count -eq 2 -and $null -ne $script:Nand.Timing -and $script:Nand.Results.Count -eq 2) "count=$($script:Nand.Segments.Count) timing=$($null -ne $script:Nand.Timing)"
+        $script:Nand.Segments = @(); $script:Nand.Results = @(); $script:Nand.Timing = $null; $script:Ui.NandJson.Text = ''
+        Update-NandSessionRows
 
         $startRecalc = (Get-Item 'function:Start-NandRecalc').ScriptBlock
         try {
@@ -292,16 +313,14 @@ function Test-NandStaleScanCallback($Scan) {
     $segments = $n.Segments; $results = $n.Results; $timing = $n.Timing
     $detail = $script:Ui.NandDetail.Text; $detailState = $script:NandDetailState; $status = $script:Ui.StatusText.Text
     $json = $script:Ui.NandJson.Text; $chain = $n.SelectedChain
-    $menu = [string]$script:Ui.NandAdd.Content
-    $menuItems = @($script:Ui.NandAdd.ContextMenu.Items | ForEach-Object { "$($_.Tag):$($_.Header):$($_.IsEnabled)" }) -join '|'
+    $menu = "$([string]$script:Ui.NandAdd.Content):$($script:Ui.NandAdd.IsEnabled)"
     $Scan.Tick.Invoke($Scan.Timer, [EventArgs]::Empty)
     Complete-NandFolderScanIfReady $Scan.Job
     return ([object]::ReferenceEquals($active, $n.ScanJob) -and [object]::ReferenceEquals($segments, $n.Segments) -and
         [object]::ReferenceEquals($results, $n.Results) -and [object]::ReferenceEquals($timing, $n.Timing) -and
         ($null -eq $otherTimer -or ([object]::ReferenceEquals($otherTimer, $active.Timer) -and $otherTimer.IsEnabled -eq $timerEnabled)) -and
         $detail -ceq $script:Ui.NandDetail.Text -and $detailState -eq $script:NandDetailState -and $status -ceq $script:Ui.StatusText.Text -and
-        $json -ceq $script:Ui.NandJson.Text -and $chain -eq $n.SelectedChain -and $menu -ceq [string]$script:Ui.NandAdd.Content -and
-        $menuItems -ceq (@($script:Ui.NandAdd.ContextMenu.Items | ForEach-Object { "$($_.Tag):$($_.Header):$($_.IsEnabled)" }) -join '|'))
+        $json -ceq $script:Ui.NandJson.Text -and $chain -eq $n.SelectedChain -and $menu -ceq "$([string]$script:Ui.NandAdd.Content):$($script:Ui.NandAdd.IsEnabled)")
 }
 function Run-NandScanContextChecks([string]$ScanDir, [string]$SessionA, [string]$SessionB, [string]$PlanA, [string]$PlanB, [scriptblock]$WaitNand) {
     $n = $script:Nand
@@ -375,7 +394,6 @@ function Run-NandScanContextChecks([string]$ScanDir, [string]$SessionA, [string]
     }
 
     $stages = @('CreatePowerShell', 'AddScript', 'BeginInvoke', 'CreateTimer', 'StartTimer', 'TimerStarted')
-    $filesItem = @($u.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Files' })[0]
     $u.NandClear.RaiseEvent([System.Windows.RoutedEventArgs]::new($click))
     Add-NandSessions @($SessionA) 'Continue' $PlanA
     foreach ($stage in $stages) {
@@ -390,8 +408,7 @@ function Run-NandScanContextChecks([string]$ScanDir, [string]$SessionA, [string]
         }.GetNewClosure()
         try { Start-NandFolderScan $ScanDir }
         finally { $script:NandScanStartCheckpoint = $null }
-        $menuRestored = $u.NandAdd.IsEnabled -and [string]$u.NandAdd.Content -eq '添加 session ▾' -and $filesItem.IsEnabled -and
-            @($u.NandAdd.ContextMenu.Items | Where-Object { [string]$_.Tag -eq 'Folder' -and $_.IsEnabled }).Count -eq 1
+        $menuRestored = $u.NandAdd.IsEnabled -and [string]$u.NandAdd.Content -eq '选择文件夹（可多选）'
         $rollback = $injected.Scan -and (Test-NandScanReleased $injected.Scan) -and $null -eq $n.ScanJob -and $menuRestored -and
             [object]::ReferenceEquals($before, $n.Segments) -and $script:NandDetailState -eq 'Error' -and $u.NandDetail.Text -like "*injected: $stage*"
         $retry = Start-CompletedNandScanForTest $ScanDir
@@ -1090,89 +1107,67 @@ function Invoke-WbUsedBlocksSmokeTest {
     $u = $s.Ui
     $r.DllLoaded = [bool]('Workbench.UsedBlocks.UsedBlockEngine' -as [type])
     $navParent = $script:Ui.NavLinks.Parent
-    $r.NavPlacementOk = (($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1)) -and ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1)))
-    $dieCols = @($u.JobGrid.Columns | Where-Object { -not $_.IsReadOnly })
-    $r.FlatLayoutAndInlineEditOk = ($null -eq $script:Ui.UsedBlocksTabConfig -and -not $u.JobGrid.IsReadOnly -and $dieCols.Count -eq 1 -and $dieCols[0].Binding.Path.Path -eq 'Dies' -and $null -eq $s.Plan -and -not $u.Export.IsEnabled)
-    $menuTags = @($u.Add.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] } | ForEach-Object { [string]$_.Tag })
-    $r.MenuTagsOk = ($menuTags -contains 'Files' -and $menuTags -contains 'Folders' -and $menuTags -contains 'FolderTree' -and $menuTags -contains 'Json')
+    $r.LinksAdjacentSettings = ($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1))
+    $r.NavPlacementOk = ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1))
+    $r.InitialStateOk = ($null -eq $s.Plan -and -not $u.Export.IsEnabled -and -not $u.OpenOutput.IsEnabled -and $script:PagesLoaded['UsedBlocks'])
 
-    $dir = Join-Path $script:StateDir 'ubl-smoke-v2'
-    if ([System.IO.Directory]::Exists($dir)) { [System.IO.Directory]::Delete($dir, $true) }
+    $dir = Join-Path $script:StateDir 'ubl-smoke'
     [void][System.IO.Directory]::CreateDirectory($dir)
     $inXlsx = Join-Path $dir 'input.xlsx'
     New-WbUsedBlocksSmokeBook $inXlsx
     $origHash = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
     $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $scriptA = Join-Path $dir 'scriptA.json'
+    $scriptB = Join-Path $dir 'scriptB.json'
+    [System.IO.File]::WriteAllText($scriptA, '{"read":{"CE":[0],"specifiedblock":["1-3"]}}', $utf8)
+    [System.IO.File]::WriteAllText($scriptB, '{"root":{"t":{"CE":[1],"specifiedblock":["7"]}}}', $utf8)
 
-    $s1Dir = Join-Path $dir 'run1\Die_41 Port_1 20261230-090000\25C'
-    [void][System.IO.Directory]::CreateDirectory((Join-Path $s1Dir 'sub'))
-    $sess1 = Join-Path $s1Dir 'session101.dat'
-    [System.IO.File]::WriteAllText($sess1, "<Tool > ViewTool+`r`n<Die > 41`r`n[20261230-090001]erase_0001 <block>0010 <cycle>0", $utf8)
-    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\1 PP_1500 L_0 CE_0 B_10 PT_1.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\2 PP_1500 L_0 CE_0 B_11 PT_1.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'sub\CE_1 B_12.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $s1Dir 'bad name.csv'), [byte[]]@(1))
-
-    $s2Dir = Join-Path $dir 'plain_run\stress_out'
-    [void][System.IO.Directory]::CreateDirectory((Join-Path $s2Dir 'step'))
-    $sess2 = Join-Path $s2Dir 'session102.dat'
-    [System.IO.File]::WriteAllText($sess2, "<Tool > ViewTool+`r`n<Die     > 22`r`n[20261230-090001]erase_0001 <block>0020 <cycle>0", $utf8)
-    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'step\CE_0 B_20.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'step\CE_0 B_21.csv'), [byte[]]@(1))
-    [System.IO.File]::WriteAllBytes((Join-Path $s2Dir 'CE_1 B_22.csv'), [byte[]]@(1))
-
-    $fSrc = Join-Path $dir 'folder_src'
-    [void][System.IO.Directory]::CreateDirectory((Join-Path $fSrc 'Die_43'))
-    [System.IO.File]::WriteAllBytes((Join-Path $fSrc 'Die_43\CE_0 B_30.csv'), [byte[]]@(1))
-
-    $jsonPath = Join-Path $dir 'Test Die2.json'
-    [System.IO.File]::WriteAllText($jsonPath, '{"root":{"valid":{"CE":[0],"specifiedblock":["7-8"]},"notFixed":{"CE":[0],"specifiedblock":[]},"onlyCe":{"CE":[0]}}}', $utf8)
+    $d1 = Join-Path $dir 'data1'
+    $d2 = Join-Path $dir 'data2'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $d1 'Die_40\run'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $d2 'Die_41'))
+    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\CE_0 B_50.csv'), [byte[]]@(1, 2))
+    [System.IO.File]::WriteAllBytes((Join-Path $d1 'Die_40\run\bad name.csv'), [byte[]]@(1))
+    [System.IO.File]::WriteAllBytes((Join-Path $d2 'Die_41\CE_1 B_60.csv'), [byte[]]@(3))
 
     $missing = Join-Path $dir 'missing.json'
-    Start-WbUsedBlocksDrop 'dropExcel' @($jsonPath, $inXlsx)
+    Start-WbUsedBlocksDrop 'dropExcel' @($scriptA, $inXlsx)
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $dropExcelOk = ($u.ExcelPath.Text -eq $inXlsx)
-
-    Add-WbUsedBlocksSessionFiles ([string[]]@($sess1, $sess2, $sess1))
-    $r.SessionMultiSelectDieOk = ($s.DataRows.Count -eq 2 -and $s.DataRows[0].DieText -eq '41' -and $s.DataRows[1].DieText -eq '22' -and $s.DataRows[1].FallbackDie -eq 22)
-
-    Start-WbUsedBlocksDrop 'dropData' @($fSrc, $inXlsx, $fSrc)
-    $deadline = [datetime]::Now.AddSeconds(20)
+    Start-WbUsedBlocksDrop 'dropData' @($d1, $inXlsx, $d2, $d1)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    Add-WbUsedBlocksFolders ([string[]]@($fSrc))
-    $r.DropFilterOk = ($dropExcelOk -and $s.DataRows.Count -eq 3 -and $u.ExcelPath.Text -eq $inXlsx)
-
-    Start-WbUsedBlocksDrop 'dropJson' @($missing, $inXlsx, $jsonPath)
-    $deadline = [datetime]::Now.AddSeconds(20)
+    $r.DataDedupOk = ($s.DataItems.Count -eq 2 -and $u.DataGrid.SelectedItems.Count -eq 2)
+    Start-WbUsedBlocksDrop 'dropJson' @($missing, $scriptA, $inXlsx, $scriptB)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.FolderAndJsonAutoDieOk = ($s.DataRows.Count -eq 3 -and $s.Jobs.Count -eq 1 -and $s.Jobs[0].Dies -eq '2' -and $s.Jobs[0].Path -eq $jsonPath)
+    $r.DropFilterOk = ($u.ExcelPath.Text -eq $inXlsx -and $s.Jobs.Count -eq 2 -and $s.Jobs[0].Path -eq $scriptA -and $s.Jobs[1].Path -eq $scriptB)
+    $r.ScriptMultiSelectAndEditorOnAdd = ($s.Jobs.Count -eq 2 -and $u.JobGrid.SelectedItems.Count -eq 2 -and $u.DieEditor.IsEnabled)
+
+    $u.DieEditor.Text = '2'
+    $r.BatchDieWriteOk = ($s.Jobs[0].Dies -eq '2' -and $s.Jobs[1].Dies -eq '2' -and $s.Jobs[0].DiesDisplay -eq '2')
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0])
+    $r.SingleSelectionSync = ($u.DieEditor.Text -eq '2')
+    $u.DieEditor.Text = '1'
+    $r.PerScriptIsolationOk = ($s.Jobs[0].Dies -eq '1' -and $s.Jobs[1].Dies -eq '2')
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[0]); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
+    $r.MixedScopeBlankOk = ($u.DieEditor.Text -eq '' -and $u.SelectionHint.Text -match '当前范围不同')
 
     $u.ColorByScript.IsChecked = $true
-    $r.SwitchInvalidates = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
-
-    $lock1 = [System.IO.FileStream]::new($sess1, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    $lock2 = [System.IO.FileStream]::new($sess2, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    try {
-        Start-WbUsedBlocksAnalyze
-        $deadline = [datetime]::Now.AddSeconds(20)
-        while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    } finally {
-        $lock1.Dispose(); $lock2.Dispose()
-    }
-    $r.AsyncAnalyzeWithLockedSessionsOk = (-not $s.Busy -and $null -ne $s.Plan -and [string]::IsNullOrEmpty($s.LastStatusError))
+    $r.SwitchInvalidatesPreview = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
+    Start-WbUsedBlocksAnalyze
+    $deadline = [datetime]::Now.AddSeconds(20)
+    while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
+    $r.AsyncAnalyzeCompleted = (-not $s.Busy -and $null -ne $s.Plan)
     if ($s.Plan) {
-        $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 6 -and $s.Plan.TotalAdded -eq 9 -and $s.Plan.TotalOverlap -eq 0 -and $s.Plan.DataScan.CsvCount -eq 8 -and $s.Plan.DataScan.SkippedCount -eq 1)
-        $r.RowSummariesOk = ($s.DataRows[0].State -eq '3 块' -and $s.DataRows[1].State -eq '3 块' -and $s.DataRows[2].State -eq '1 块' -and $s.DataRows[2].DieText -eq '43' -and $s.Jobs[0].State -eq '1 个 case · 忽略 2')
-        $r.NotesInlineDetailsOk = ($u.Notes.Visibility -eq 'Visible' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '非固定选块' -and $u.Notes.Text -match '跳过的 CSV 示例' -and $u.Notes.Text -match '将新增列')
-        $r.ResultGridOk = ($u.ChangeGrid.Items.Count -eq 6 -and $u.ChangeDetail.Text -match '新增（2）：7-8' -and $u.ResultTitle.Text -match '新增 9' -and $u.Export.IsEnabled)
-        $u.ChangeGrid.SelectedIndex = 0
-        Show-WbUsedBlocksChangeDetail
-        $t0 = $u.ChangeDetail.Text
+        $r.PlanCountsOk = ($s.Plan.Changes.Count -eq 4 -and $s.Plan.TotalAdded -eq 6 -and $s.Plan.TotalOverlap -eq 0)
+        $r.KpiAndTabUpdated = ($u.KpiSource.Text -eq '2 / 2' -and $u.KpiAdded.Text -eq '6' -and $u.TabChanges.IsChecked -and $u.PanelChanges.Visibility -eq 'Visible' -and $u.Export.IsEnabled)
+        $r.GridPopulationOk = ($u.ChangeGrid.Items.Count -eq 4 -and $u.CaseGrid.Items.Count -eq 2 -and $u.LegendGrid.Items.Count -eq 3 -and $u.Detail.Text -match '新增（3）：1-3')
         $u.ChangeGrid.SelectedIndex = 2
-        $t2 = $u.ChangeDetail.Text
+        $u.LegendGrid.SelectedIndex = 1
+        $r.DetailSelectionOk = ($u.ChangeDetail.Text -match '脚本 2. scriptB.json' -and $u.ChangeDetail.Text -notmatch 'scriptA' -and $u.LegendDetail.Text -match 'scriptB.json')
         $u.ChangeGrid.SelectedIndex = 0
-        $r.DetailSelectionOk = ($t0 -and $t2 -and $t0 -ne $t2 -and $t2 -match 'CE\d+ / Die \d+' -and $u.ChangeDetail.Text -eq $t0)
+        $u.LegendGrid.SelectedIndex = 0
+        $r.ScanSkipReported = ($u.DataSummary.Text -match '跳过 1 个' -and $u.Notes.Text -match '校验通过' -and $u.Notes.Text -match '跳过的 CSV 示例')
+        $r.JobStatusUpdated = ($s.Jobs[0].State -eq '1 个 case · 通过' -and $s.Jobs[1].State -eq '1 个 case · 通过')
     }
 
     $planRef = $s.Plan
@@ -1185,7 +1180,7 @@ function Invoke-WbUsedBlocksSmokeTest {
     Start-WbUsedBlocksDrop 'dropJson' @($missing, $inXlsx)
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.InvalidDropPreservesPlan = ($u.StatusText.Text -match '没有符合要求' -and $s.Jobs.Count -eq 1 -and [object]::ReferenceEquals($planRef, $s.Plan) -and $u.Export.IsEnabled)
+    $r.InvalidDropPreservesPlan = ($u.StatusText.Text -match '没有符合要求' -and $s.Jobs.Count -eq 2 -and [object]::ReferenceEquals($planRef, $s.Plan) -and $u.Export.IsEnabled)
 
     # 控制完成时机，确保取消发生在任务运行中，避免依赖磁盘速度。
     $pending = [System.Threading.Tasks.TaskCompletionSource[string]]::new()
@@ -1197,26 +1192,24 @@ function Invoke-WbUsedBlocksSmokeTest {
     Update-WbUsedBlocksPoll
     $r.CancelExportOk = ($enabled -and $requested -and -not $s.Busy -and -not $s.PollTimer.IsEnabled -and $u.Cancel.Visibility -eq 'Collapsed' -and $u.StatusText.Text -match '已取消' -and $u.Export.IsEnabled -and [object]::ReferenceEquals($planRef, $s.Plan))
 
-    $allSessions = @([Workbench.UsedBlocks.UsedBlockEngine]::FindSessionFiles($dir))
-    $r.RecursiveFindSessionsOk = ($allSessions.Count -eq 2 -and $allSessions -contains $sess1 -and $allSessions -contains $sess2)
-
     $outFile = Join-Path $dir 'exported.xlsx'
     $inBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($inXlsx))
     Start-WbUsedBlocksExportTo $outFile
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.ExportCompleted = (-not $s.Busy -and [System.IO.File]::Exists($outFile) -and $u.OpenOutput.IsEnabled -and [string]::IsNullOrEmpty($s.LastStatusError))
-    if ($r.ExportCompleted) {
+    $exportOk = (-not $s.Busy -and [System.IO.File]::Exists($outFile) -and $u.OpenOutput.IsEnabled -and [string]::IsNullOrEmpty($s.LastStatusError))
+    $r.AsyncExportCompleted = $exportOk
+    if ($exportOk) {
         $outBook = [Workbench.UsedBlocks.UsedBlockEngine]::ReadWorkbook([System.IO.File]::ReadAllBytes($outFile))
-        $bOk = ($outBook.Sheets[0].ColumnsByDie[2].Blocks.SetEquals([long[]]@(7, 8, 99)) -and
-            $outBook.Sheets[0].ColumnsByDie[41].Blocks.SetEquals([long[]]@(10, 11)) -and
-            $outBook.Sheets[1].ColumnsByDie[41].Blocks.SetEquals([long[]]@(12)) -and
-            $outBook.Sheets[0].ColumnsByDie[22].Blocks.SetEquals([long[]]@(20, 21)) -and
-            $outBook.Sheets[1].ColumnsByDie[22].Blocks.SetEquals([long[]]@(22)) -and
-            $outBook.Sheets[0].ColumnsByDie[43].Blocks.SetEquals([long[]]@(30)))
+        $c1 = $outBook.Sheets[0].ColumnsByDie[1].Blocks
+        $c40 = $outBook.Sheets[0].ColumnsByDie[40].Blocks
+        $c2 = $outBook.Sheets[1].ColumnsByDie[2].Blocks
+        $c41 = $outBook.Sheets[1].ColumnsByDie[41].Blocks
+        $r.ExportedValuesOk = ($c1.Count -eq 5 -and $c1.Contains(1) -and $c1.Contains(3) -and $c1.Contains(62) -and $c40.Count -eq 1 -and $c40.Contains(50) -and $c2.Contains(7) -and $c2.Contains(81) -and $c41.Contains(60))
         $origHashAfter = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($inXlsx)))
         $notesSame = ([System.Convert]::ToBase64String($inBook.Parts['xl/worksheets/notes.xml']) -eq [System.Convert]::ToBase64String($outBook.Parts['xl/worksheets/notes.xml']))
         $tempLeft = @(Get-ChildItem -LiteralPath $dir -Filter '.used_blocks_*.tmp' -ErrorAction SilentlyContinue).Count
+        $r.InputUntouchedAndAtomicOk = ($origHash -eq $origHashAfter -and $notesSame -and $tempLeft -eq 0)
         $colorOk = $true
         foreach ($g in $s.Plan.ColorGroups) {
             $six = $g.Color.Substring(2)
@@ -1228,18 +1221,18 @@ function Invoke-WbUsedBlocksSmokeTest {
                 }
             }
         }
-        $r.ExportVerifiedAndAtomicOk = ($bOk -and $origHash -eq $origHashAfter -and $notesSame -and $tempLeft -eq 0 -and $colorOk -and [bool]$outBook.LastColor)
+        $r.ExportedHighlightsAndCursorOk = ($colorOk -and $outBook.LastColor -eq 'FFD49E' -and $s.LastExportSummary -match '3 种颜色')
     }
 
-    $s.Jobs[0].Dies = '5-2'
-    Reset-WbUsedBlocksPreview
+    # 输入修改即时失效预览 + 错误提示走页面内说明且不弹窗（自动化模式）
+    $u.JobGrid.SelectedItems.Clear(); [void]$u.JobGrid.SelectedItems.Add($s.Jobs[1])
+    $u.DieEditor.Text = '5-2'
     $r.EditInvalidatesPlan = ($null -eq $s.Plan -and -not $u.Export.IsEnabled)
     Start-WbUsedBlocksAnalyze
     $deadline = [datetime]::Now.AddSeconds(20)
     while ($s.Busy -and [datetime]::Now -lt $deadline) { Pump-Ui }
-    $r.InlineErrorHandledOk = (-not $s.Busy -and $null -eq $s.Plan -and -not $u.Export.IsEnabled -and
-        $u.Notes.Visibility -eq 'Visible' -and $u.Notes.Text -match '起点大于终点' -and $u.Notes.Text -match '处理未完成' -and
-        $s.LastStatusError -match '起点大于终点' -and $s.Jobs[0].State -eq '请检查' -and [string]::IsNullOrEmpty([string]$script:SmokeError))
+    $r.ValidationErrorHandled = (-not $s.Busy -and $null -eq $s.Plan -and -not $u.Export.IsEnabled -and
+        $u.Notes.Text -match '起点大于终点' -and $u.TabNotes.IsChecked -and [string]::IsNullOrEmpty([string]$script:SmokeError))
 }
 
 function Run-Smoke {
