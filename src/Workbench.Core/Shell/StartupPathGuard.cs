@@ -48,6 +48,7 @@ namespace Workbench.Core.Shell
             "links.backup.json",
             "usage/settings.json",
             "usage/trae-usage-latest.json",
+            "usage/trae-report-commit.lock",
             "usage/trae-credentials.json",
             "usage/trae-browser-profile",
             "usage/usage.db-wal",

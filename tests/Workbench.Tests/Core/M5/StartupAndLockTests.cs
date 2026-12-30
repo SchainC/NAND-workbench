@@ -128,6 +128,29 @@ namespace Workbench.Tests.Core.M5
         }
 
         [Fact]
+        public void Evaluate_ChecksOptionalTraeReportCommitLockForReparsePoints()
+        {
+            string stateDir = CreateSubDir("report-lock-state");
+            WriteFile(stateDir, "state.json", "{}");
+            WriteFile(stateDir, "links.json", "{}");
+            WriteFile(stateDir, "usage/usage.db", "sqlite-placeholder");
+            const string relativePath = "usage/trae-report-commit.lock";
+            string lockPath = Path.GetFullPath(Path.Combine(stateDir, relativePath));
+
+            StartupPathCheckResult missingLock = StartupPathGuard.Evaluate(stateDir, expectExistingData: true);
+            Assert.True(missingLock.CanProceed);
+            Assert.Empty(missingLock.MissingExpectedFiles);
+            Assert.DoesNotContain(relativePath, StartupPathGuard.ExpectedStateFiles);
+
+            Assert.True(TryCreateJunction(lockPath, CreateSubDir("report-lock-junction-target")));
+
+            StartupPathCheckResult linkedLock = StartupPathGuard.Evaluate(stateDir, expectExistingData: true);
+            Assert.False(linkedLock.CanProceed);
+            Assert.Contains("reparse point", linkedLock.DiagnosticSummary);
+            Assert.Contains(lockPath, linkedLock.DiagnosticSummary);
+        }
+
+        [Fact]
         public void SafeStateCopier_CopiesOnlyAllowListAndExcludesSecretsLocksTempAndNestedCredentials()
         {
             string src = CreateSubDir("copy-src");

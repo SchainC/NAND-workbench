@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -23,11 +24,12 @@ namespace Workbench.Tests.Core.M4
         private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
         private const string Workbook = """
             <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-              <sheets><sheet name="问答用量明细" r:id="rId1"/></sheets>
+              <sheets><sheet name="补全用量明细" r:id="rId1"/><sheet name="问答用量明细" r:id="rId2"/></sheets>
             </workbook>
             """;
         private const string Relationships = "xl/_rels/workbook.xml.rels";
         private const string ReportMirror = "trae-usage-latest.json";
+        private const string ReportCommitLock = "trae-report-commit.lock";
         private readonly string _temp = Directory.CreateTempSubdirectory("wb-usage-integrity-").FullName;
         private readonly UsageStore _store = new();
         private readonly ClaudeUsageScanner _scanner = new();
@@ -68,9 +70,73 @@ namespace Workbench.Tests.Core.M4
             {
                 WritePart(zip, "xl/workbook.xml", Workbook, padding, Encoding.Unicode);
                 WritePart(zip, Relationships, RelXml("worksheets/sheet1.xml"), padding, Encoding.Unicode);
-                WritePart(zip, "xl/sharedStrings.xml", "<sst/>", padding, Encoding.Unicode);
+                WritePart(zip, "xl/unused.xml", "<unused/>", padding, Encoding.Unicode);
+                WritePart(zip, "xl/worksheets/sheet1.xml", "<worksheet/>");
+                WritePart(zip, "xl/worksheets/sheet2.xml", "<worksheet/>");
             });
             Assert.Contains("total expanded size", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(aggregate)).Message);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(128 * 1024)]
+        public void WorkbookRejectsDeclaredSizeThatDiffersFromRawDeflateOutput(int declaredPadding)
+        {
+            string path = MakeWorkbook("forged-size", zip => WriteMinimalWorkbook(zip, workbookPadding: 64 * 1024));
+            Assert.Single(_store.ReadTraeWorkbook(path).Rows);
+
+            const int centralExpandedSizeOffset = 24;
+            const int localExpandedSizeOffset = 22;
+            UpdateFirstEntryHeaders(path, centralExpandedSizeOffset, localExpandedSizeOffset,
+                (uint)(Utf8.GetByteCount(Workbook) + declaredPadding));
+
+            Assert.Contains("invalid expanded size", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(path)).Message);
+        }
+
+        [Fact]
+        public void WorkbookChecksCrcOfUnreferencedPart()
+        {
+            string path = MakeWorkbook("bad-crc", zip =>
+            {
+                WritePart(zip, "xl/unused.xml", "<unused/>");
+                WriteMinimalWorkbook(zip);
+            });
+            const int centralCrcOffset = 16;
+            const int localCrcOffset = 14;
+            UpdateFirstEntryHeaders(path, centralCrcOffset, localCrcOffset, 0);
+
+            Assert.Contains("CRC-32", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(path)).Message);
+        }
+
+        [Theory]
+        [InlineData("/xl/extra.xml")]
+        [InlineData("xl/../extra.xml")]
+        [InlineData("xl/./extra.xml")]
+        [InlineData("xl/extra\u0001.xml")]
+        [InlineData("xl/extra:part.xml")]
+        [InlineData("xl\\extra.xml")]
+        public void WorkbookRejectsUnsafeNamesEvenForUnreferencedEntries(string name)
+        {
+            string path = MakeWorkbook("unsafe-entry", zip =>
+            {
+                WriteMinimalWorkbook(zip);
+                WritePart(zip, name, "<unused/>");
+            });
+
+            Assert.Contains("unsafe ZIP entry name", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(path)).Message);
+        }
+
+        [Fact]
+        public void WorkbookRejectsCaseCollidingZipEntries()
+        {
+            string path = MakeWorkbook("case-collision", zip =>
+            {
+                WriteMinimalWorkbook(zip);
+                WritePart(zip, "xl/unused.xml", "<unused/>");
+                WritePart(zip, "XL/Unused.xml", "<unused/>");
+            });
+
+            Assert.Contains("duplicate ZIP entry name", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(path)).Message);
         }
 
         [Fact]
@@ -85,20 +151,45 @@ namespace Workbench.Tests.Core.M4
         [Theory]
         [InlineData("../../sheet.xml")]
         [InlineData("/../sheet.xml")]
+        [InlineData("/xl/../worksheets/sheet1.xml")]
+        [InlineData("..")]
         [InlineData("%2e%2e/sheet.xml")]
         [InlineData("worksheets%2fsheet.xml")]
         [InlineData("work\\sheet.xml")]
         [InlineData("//host/sheet.xml")]
-        public void WorkbookRejectsInvalidRelationshipBeforeLookup(string target)
+        [InlineData("/xl//worksheets/sheet1.xml")]
+        [InlineData("/xl/worksheets/sheet1.xml", "External")]
+        [InlineData("/xl/worksheets/sheet1.xml", "external")]
+        public void WorkbookRejectsInvalidRelationshipBeforeLookup(string target, string mode = "Internal")
         {
             string workbook = MakeWorkbook("relationship", zip =>
             {
                 WritePart(zip, "xl/workbook.xml", Workbook);
-                WritePart(zip, Relationships, RelXml(target));
-                WritePart(zip, "sheet.xml", "<worksheet/>");
+                WritePart(zip, Relationships, RelXml(target, mode));
+                WritePart(zip, "xl/worksheets/sheet1.xml", "<worksheet/>");
             });
             InvalidDataException error = Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(workbook));
             Assert.Contains("工作簿关系", error.Message);
+        }
+
+        [Fact]
+        public void WorkbookAcceptsInternalPackageRootRelativeSheetTarget()
+        {
+            string path = MakeWorkbook("absolute-sheet-target", zip => WriteMinimalWorkbook(zip, "/xl/worksheets/sheet1.xml"));
+
+            Assert.Equal(17, Assert.Single(_store.ReadTraeWorkbook(path).Rows).TotalTokens);
+        }
+
+        [Fact]
+        public void WorkbookRejectsExternalRelationshipsInUnreferencedParts()
+        {
+            string path = MakeWorkbook("external-unused-relationship", zip =>
+            {
+                WriteMinimalWorkbook(zip);
+                WritePart(zip, "_rels/.rels", RelXml("xl/workbook.xml", "External"));
+            });
+
+            Assert.Contains("工作簿关系", Assert.Throws<InvalidDataException>(() => _store.ReadTraeWorkbook(path)).Message);
         }
 
         [Fact]
@@ -149,65 +240,123 @@ namespace Workbench.Tests.Core.M4
             Assert.Empty(_store.GetCursors(db));
         }
 
-        [Fact]
-        public async Task SaveTraeReportSerializesSqliteCommitThroughMirrorReplaceAcrossDirectoryAliases()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void LockedMirrorPreservesSqliteReportAndCanBeRepairedAfterUnlock(bool reconcileExplicitly)
         {
             string usage = Directory.CreateDirectory(Path.Combine(_temp, "usage")).FullName;
-            string alias = Path.Combine(_temp, "alias");
+            string db = Path.Combine(usage, "usage.db");
+            string json = Path.Combine(usage, ReportMirror);
+            _store.SaveTraeReport(db, new TraeReportPayload { Signature = "authoritative", CueTokens = 42 });
+            string payload = ReadSqliteReport(db);
+            const string staleMirror = "{\"signature\":\"stale\"}";
+            File.WriteAllText(json, staleMirror, Utf8);
+            using (FileStream mirrorLock = File.Open(json, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.Equal("authoritative", _store.GetTraeReport(db)?.Signature);
+                Assert.Contains(ReportMirror, _store.LastMirrorSyncWarning);
+
+                UsageViewData view = _store.GetTraeView(db, new UsageQueryRequest(), DateTimeOffset.UtcNow);
+                Assert.Equal(42, view.CueTokens);
+                Assert.Contains(ReportMirror, _store.LastMirrorSyncWarning);
+
+                Assert.False(_store.TryReconcileTraeMirror(db, out string? error));
+                Assert.Contains(ReportMirror, error);
+                Assert.Equal(error, _store.LastMirrorSyncWarning);
+                Assert.Equal(staleMirror, File.ReadAllText(json, Utf8));
+            }
+
+            if (reconcileExplicitly)
+            {
+                Assert.True(_store.TryReconcileTraeMirror(db, out string? error), error);
+                Assert.Null(error);
+            }
+            else
+            {
+                Assert.Equal("authoritative", _store.GetTraeReport(db)?.Signature);
+            }
+
+            Assert.Equal(payload, File.ReadAllText(json, Utf8));
+            Assert.Null(_store.LastMirrorSyncWarning);
+        }
+
+        [Fact]
+        public void ReportReadAndWriteRejectReparsePointAtCommitLock()
+        {
+            string usage = Directory.CreateDirectory(Path.Combine(_temp, "usage")).FullName;
+            string target = Directory.CreateDirectory(Path.Combine(_temp, "target")).FullName;
+            string db = Path.Combine(usage, "usage.db");
+            string lockPath = Path.Combine(usage, ReportCommitLock);
+            _store.SaveTraeReport(db, new TraeReportPayload { Signature = "original" });
+            File.Delete(lockPath);
+            CreateLink("/J", lockPath, target);
             try
             {
-                CreateLink("/J", alias, usage);
-                string db = Path.Combine(usage, "usage.db");
-                string aliasDb = Path.Combine(alias, "usage.db");
-                string json = Path.Combine(usage, ReportMirror);
-                _store.SaveTraeReport(db, new TraeReportPayload { Signature = "initial" });
-                using var aCommitted = new ManualResetEventSlim();
-                using var resumeA = new ManualResetEventSlim();
-                using var bStarted = new ManualResetEventSlim();
-                using var bCommitted = new ManualResetEventSlim();
-                var second = new UsageStore { BeforeReportReplaceHook = (_, _) => bCommitted.Set() };
-                _store.BeforeReportReplaceHook = (_, _) =>
-                {
-                    aCommitted.Set();
-                    Assert.True(resumeA.Wait(WaitLimit));
-                };
-
-                Task saveA = LongRunning(() => _store.SaveTraeReport(db, new TraeReportPayload { Signature = "report-A" }));
-                Task saveB = Task.CompletedTask;
-                try
-                {
-                    Assert.True(aCommitted.Wait(WaitLimit));
-                    Assert.Contains("report-A", ReadSqliteReport(db));
-                    Assert.Contains("initial", File.ReadAllText(json, Utf8));
-                    saveB = LongRunning(() =>
-                    {
-                        bStarted.Set();
-                        second.SaveTraeReport(aliasDb, new TraeReportPayload { Signature = "report-B", Used = 23m });
-                    });
-                    Assert.True(bStarted.Wait(WaitLimit));
-                    Assert.False(bCommitted.Wait(TimeSpan.FromMilliseconds(350)), "Save B committed before save A could replace the mirror.");
-                }
-                finally
-                {
-                    resumeA.Set();
-                    await Task.WhenAll(saveA, saveB).WaitAsync(WaitLimit);
-                }
-
-                // Inspect the raw outputs before GetTraeReport has a chance to repair them.
-                string authoritative = ReadSqliteReport(db);
-                Assert.Contains("report-B", authoritative);
-                Assert.Equal(authoritative, File.ReadAllText(json, Utf8));
-                File.Delete(json);
-                Assert.Equal("report-B", _store.GetTraeReport(db)?.Signature);
-                Assert.Equal(authoritative, File.ReadAllText(json, Utf8));
+                IOException readError = Assert.Throws<IOException>(() => _store.GetTraeReport(db));
+                Assert.Contains("reparse point", readError.Message);
+                Assert.Contains(lockPath, readError.Message);
+                IOException writeError = Assert.Throws<IOException>(() =>
+                    _store.SaveTraeReport(db, new TraeReportPayload { Signature = "replacement" }));
+                Assert.Contains("reparse point", writeError.Message);
+                Assert.Contains(lockPath, writeError.Message);
+                Assert.Contains("original", ReadSqliteReport(db));
             }
             finally
             {
-                if (Directory.Exists(alias))
-                {
-                    Directory.Delete(alias);
-                }
+                Directory.Delete(lockPath);
             }
+        }
+
+        [Fact]
+        public async Task ReportReadsDuringCommitAndWritersSerializeAcrossPathCasing()
+        {
+            string usage = Directory.CreateDirectory(Path.Combine(_temp, "usage")).FullName;
+            string db = Path.Combine(usage, "usage.db");
+            string aliasDb = Path.Combine(_temp, "USAGE", "usage.db");
+            string json = Path.Combine(usage, ReportMirror);
+            _store.SaveTraeReport(db, new TraeReportPayload { Signature = "initial" });
+            using var aCommitted = new ManualResetEventSlim();
+            using var resumeA = new ManualResetEventSlim();
+            using var bStarted = new ManualResetEventSlim();
+            using var bCommitted = new ManualResetEventSlim();
+            var second = new UsageStore { BeforeReportReplaceHook = (_, _) => bCommitted.Set() };
+            _store.BeforeReportReplaceHook = (_, _) =>
+            {
+                aCommitted.Set();
+                Assert.True(resumeA.Wait(WaitLimit));
+            };
+
+            Task saveA = LongRunning(() => _store.SaveTraeReport(db, new TraeReportPayload { Signature = "report-A" }));
+            Task saveB = Task.CompletedTask;
+            try
+            {
+                Assert.True(aCommitted.Wait(WaitLimit));
+                Assert.Equal("report-A", second.GetTraeReport(db)?.Signature);
+                Assert.Contains(ReportCommitLock, second.LastMirrorSyncWarning);
+                Assert.Contains("initial", File.ReadAllText(json, Utf8));
+                saveB = LongRunning(() =>
+                {
+                    bStarted.Set();
+                    second.SaveTraeReport(aliasDb, new TraeReportPayload { Signature = "report-B", Used = 23m });
+                });
+                Assert.True(bStarted.Wait(WaitLimit));
+                Assert.False(bCommitted.Wait(TimeSpan.FromMilliseconds(350)), "Save B committed before save A could replace the mirror.");
+            }
+            finally
+            {
+                resumeA.Set();
+                await Task.WhenAll(saveA, saveB).WaitAsync(WaitLimit);
+            }
+
+            Assert.Null(second.LastMirrorSyncWarning);
+            // Inspect the raw outputs before GetTraeReport has a chance to repair them.
+            string authoritative = ReadSqliteReport(db);
+            Assert.Contains("report-B", authoritative);
+            Assert.Equal(authoritative, File.ReadAllText(json, Utf8));
+            File.Delete(json);
+            Assert.Equal("report-B", _store.GetTraeReport(db)?.Signature);
+            Assert.Equal(authoritative, File.ReadAllText(json, Utf8));
         }
 
         [Fact]
@@ -359,6 +508,41 @@ namespace Workbench.Tests.Core.M4
             return path;
         }
 
+        private static void WriteMinimalWorkbook(ZipArchive zip, string firstTarget = "worksheets/sheet1.xml", int workbookPadding = 0)
+        {
+            WritePart(zip, "xl/workbook.xml", Workbook, padding: workbookPadding);
+            WritePart(zip, Relationships, RelXml(firstTarget));
+            WritePart(zip, "xl/worksheets/sheet1.xml", """
+                <worksheet><sheetData>
+                  <row r="1">
+                    <c r="A1" t="inlineStr"><is><t>时间</t></is></c>
+                    <c r="B1" t="inlineStr"><is><t>客户端</t></is></c>
+                    <c r="C1" t="inlineStr"><is><t>模型</t></is></c>
+                    <c r="D1" t="inlineStr"><is><t>Token消耗</t></is></c>
+                  </row>
+                  <row r="2">
+                    <c r="A2" t="inlineStr"><is><t>2026-12-31 10:00:00</t></is></c>
+                    <c r="B2" t="inlineStr"><is><t>TRAE</t></is></c>
+                    <c r="C2" t="inlineStr"><is><t>test-model</t></is></c>
+                    <c r="D2"><v>17</v></c>
+                  </row>
+                </sheetData></worksheet>
+                """);
+            WritePart(zip, "xl/worksheets/sheet2.xml", "<worksheet/>");
+        }
+
+        private static void UpdateFirstEntryHeaders(string path, int centralField, int localField, uint value)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            const int endOfDirectorySize = 22; // ZipArchive writes no archive comment for these fixtures.
+            int endOfDirectory = bytes.Length - endOfDirectorySize;
+            int centralOffset = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(endOfDirectory + 16));
+            int localOffset = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(centralOffset + 42));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(centralOffset + centralField), value);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(localOffset + localField), value);
+            File.WriteAllBytes(path, bytes);
+        }
+
         private static void WritePart(ZipArchive zip, string name, string xml, int padding = 0, Encoding? encoding = null)
         {
             using var writer = new StreamWriter(zip.CreateEntry(name).Open(), encoding ?? Utf8);
@@ -376,9 +560,10 @@ namespace Workbench.Tests.Core.M4
             }
         }
 
-        private static string RelXml(string target) => $"""
+        private static string RelXml(string target, string mode = "Internal") => $"""
             <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}"/>
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}" TargetMode="{mode}"/>
+              <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
             </Relationships>
             """;
 
