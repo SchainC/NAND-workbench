@@ -35,7 +35,8 @@ namespace Workbench.Desktop.Features.Settings
         private Window? _hostWindow;
         private long _probeGeneration;
         private bool _updatingSourceSelection;
-        private int _lastRenderedSyncMessageCount;
+        private string? _lastRenderedSyncAt;
+        private string[] _lastRenderedSyncMessages = Array.Empty<string>();
         private long _credentialGeneration;
         private long _testSourceGeneration;
         private CancellationTokenSource? _credentialCts;
@@ -103,7 +104,8 @@ namespace Workbench.Desktop.Features.Settings
                 ClearSettingsSourceEditor();
 
                 WorkbenchSettingsModel s = _coordinator.State.Settings;
-                _lastRenderedSyncMessageCount = _coordinator.State.SyncMessages?.Count ?? 0;
+                _lastRenderedSyncAt = _coordinator.State.LastSync;
+                _lastRenderedSyncMessages = (_coordinator.State.SyncMessages ?? new List<string>()).ToArray();
                 SettingsPlanRoot.Text = s.PlanRoot ?? string.Empty;
                 SettingsSyncMinutes.Text = s.SyncMinutes.ToString(CultureInfo.InvariantCulture);
                 SettingsAutoArchiveOnDone.IsChecked = s.AutoArchiveOnDone;
@@ -677,11 +679,19 @@ namespace Workbench.Desktop.Features.Settings
 
             DrainProbeResults();
             EnsurePollTimerRunning();
-            _coordinator.State.LastSync = DateTimeOffset.Now.ToString("o");
-            _coordinator.State.LastSyncOk = true;
-            UpdateLastSyncText();
-            UpdateRootSummary();
-            AppendMessage("已完成立即检查（强制刷新目录探测）。");
+            if (RequestSyncCheck == null)
+            {
+                _coordinator.State.LastSync = DateTimeOffset.Now.ToString("o");
+                _coordinator.State.LastSyncOk = true;
+                UpdateLastSyncText();
+                UpdateRootSummary();
+                AppendMessage("已完成立即检查（强制刷新目录探测）。");
+            }
+            else
+            {
+                UpdateRootSummary();
+                AppendMessage("已触发立即检查（正在刷新目录探测与同步）…");
+            }
 
             _syncNowCallback?.Invoke();
             SyncNowRequested?.Invoke(this, EventArgs.Empty);
@@ -939,13 +949,51 @@ namespace Workbench.Desktop.Features.Settings
             }
 
             UpdateLastSyncText();
+            string? currentSyncAt = _coordinator.State.LastSync;
             List<string> syncMessages = _coordinator.State.SyncMessages ?? new List<string>();
-            if (_lastRenderedSyncMessageCount > syncMessages.Count) _lastRenderedSyncMessageCount = 0;
-            for (int i = _lastRenderedSyncMessageCount; i < syncMessages.Count; i++)
+            if (syncMessages.Count == 0)
+            {
+                _lastRenderedSyncAt = currentSyncAt;
+                _lastRenderedSyncMessages = Array.Empty<string>();
+                return;
+            }
+
+            bool sameTimestamp = string.Equals(_lastRenderedSyncAt, currentSyncAt, StringComparison.Ordinal);
+            if (sameTimestamp && syncMessages.Count == _lastRenderedSyncMessages.Length)
+            {
+                bool identical = true;
+                for (int i = 0; i < syncMessages.Count; i++)
+                {
+                    if (!string.Equals(syncMessages[i], _lastRenderedSyncMessages[i], StringComparison.Ordinal))
+                    {
+                        identical = false;
+                        break;
+                    }
+                }
+                if (identical) return;
+            }
+
+            int startIndex = 0;
+            if (sameTimestamp && syncMessages.Count > _lastRenderedSyncMessages.Length)
+            {
+                bool isPrefix = true;
+                for (int i = 0; i < _lastRenderedSyncMessages.Length; i++)
+                {
+                    if (!string.Equals(syncMessages[i], _lastRenderedSyncMessages[i], StringComparison.Ordinal))
+                    {
+                        isPrefix = false;
+                        break;
+                    }
+                }
+                if (isPrefix) startIndex = _lastRenderedSyncMessages.Length;
+            }
+
+            for (int i = startIndex; i < syncMessages.Count; i++)
             {
                 AppendMessage(syncMessages[i]);
             }
-            _lastRenderedSyncMessageCount = syncMessages.Count;
+            _lastRenderedSyncAt = currentSyncAt;
+            _lastRenderedSyncMessages = syncMessages.ToArray();
         }
 
         public async Task<bool> SetCredentialAndTestAsync()

@@ -1019,7 +1019,14 @@ namespace Workbench.Desktop.Shell
                         if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? tv) && tv is TodoView todoView)
                             todoView.FocusTaskById(task.Id);
                     };
-                    nand.TasksChanged += (_, _) => { if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal(); };
+                    nand.TasksChanged += (_, _) =>
+                    {
+                        if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ov) && ov is IShellRefreshable overviewRefresh)
+                            overviewRefresh.RefreshPage();
+                        if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
+                            todoRefresh.RefreshPage();
+                        if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+                    };
                     return nand;
                 }
                 case WorkbenchPageId.Dppm:
@@ -1042,7 +1049,7 @@ namespace Workbench.Desktop.Shell
         public void OpenTask(TaskModel task)
         {
             if (_windowClosed || task == null) return;
-            if (string.Equals(task.Kind, TaskKind.NandEta, StringComparison.Ordinal))
+            if (string.Equals(task.Kind, TaskKind.NandEta, StringComparison.Ordinal) && task.Binding != null)
             {
                 NavigateTo(WorkbenchPageId.Nand);
                 if (_pageCache.TryGetValue(WorkbenchPageId.Nand, out FrameworkElement? nv) && nv is NandView nandView)
@@ -1105,7 +1112,7 @@ namespace Workbench.Desktop.Shell
 
         private void OnSyncTimerTick(object? sender, EventArgs e)
         {
-            if (_windowClosed) return;
+            if (_windowClosed || GetCurrentLogRoots().Count == 0) return;
             _ = TriggerSyncAsync(false);
         }
 
@@ -1268,15 +1275,17 @@ namespace Workbench.Desktop.Shell
             }
 
             if (apply == null || _windowClosed || apply.IgnoredStale) return;
-            if (apply.SaveFailed)
-            {
-                StatusText.Text = apply.ErrorMessage ?? "同步结果保存失败";
-                return;
-            }
 
             SettingsView? cachedSettings = _pageCache.TryGetValue(WorkbenchPageId.Settings, out FrameworkElement? cachedSettingsElement)
                 ? cachedSettingsElement as SettingsView
                 : null;
+
+            if (apply.SaveFailed)
+            {
+                StatusText.Text = apply.ErrorMessage ?? "同步结果保存失败";
+                cachedSettings?.UpdateSyncStatusInPlace();
+                return;
+            }
 
             if (apply.TaskStateChanged)
             {
@@ -1285,12 +1294,9 @@ namespace Workbench.Desktop.Shell
                 if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
                     todoRefresh.RefreshPage();
                 if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
-                cachedSettings?.UpdateSyncStatusInPlace();
             }
-            else if (apply.SourceStatusChanged)
-            {
-                cachedSettings?.UpdateSyncStatusInPlace();
-            }
+
+            cachedSettings?.UpdateSyncStatusInPlace();
 
             if (apply.CompletionNotifications != null)
             {

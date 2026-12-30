@@ -878,19 +878,13 @@ namespace Workbench.Core.Nand
                 return null;
             }
 
-            // Priority: configured planRoot (recursive) -> session.Dir + up to 2 parents -> selectedPlanPath directory.
+            // Priority: configured planRoot (recursive, reparse-point-safe, wildcard-safe) -> session.Dir + up to 2 parents -> selectedPlanPath directory.
             if (!string.IsNullOrEmpty(planRoot) && SafeDirectoryExists(planRoot))
             {
-                try
+                string? found = FindFileInDirectoryTreeSafe(planRoot, name);
+                if (!string.IsNullOrEmpty(found))
                 {
-                    foreach (string file in Directory.EnumerateFiles(planRoot, name, SearchOption.AllDirectories))
-                    {
-                        return file;
-                    }
-                }
-                catch
-                {
-                    // Ignore inaccessible subdirectories and continue fallback chain.
+                    return found;
                 }
             }
 
@@ -1027,6 +1021,84 @@ namespace Workbench.Core.Nand
                 Script = script,
                 Die = die
             };
+        }
+
+        private static string? FindFileInDirectoryTreeSafe(string rootDir, string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName) ||
+                fileName.IndexOfAny(new[] { '*', '?' }) >= 0 ||
+                fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return null;
+            }
+
+            string rootFull;
+            try
+            {
+                rootFull = Path.GetFullPath(rootDir);
+            }
+            catch
+            {
+                return null;
+            }
+
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var stack = new Stack<string>();
+            visited.Add(rootFull);
+            stack.Push(rootFull);
+
+            while (stack.Count > 0)
+            {
+                string dir = stack.Pop();
+                try
+                {
+                    string candidate = Path.Combine(dir, fileName);
+                    if (SafeFileExists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+                catch
+                {
+                    // Ignore invalid combined path and continue scanning remaining directories.
+                }
+
+                string[] children;
+                try
+                {
+                    children = Directory.GetDirectories(dir);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                Array.Sort(children, StringComparer.OrdinalIgnoreCase);
+                for (int i = children.Length - 1; i >= 0; i--)
+                {
+                    string child = children[i];
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(child);
+                        if ((attrs & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
+
+                        string childFull = Path.GetFullPath(child);
+                        if (visited.Add(childFull))
+                        {
+                            stack.Push(childFull);
+                        }
+                    }
+                    catch
+                    {
+                        // Skip inaccessible or broken child directory.
+                    }
+                }
+            }
+
+            return null;
         }
 
         private static bool SafeFileExists(string path)

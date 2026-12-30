@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Workbench.Core.Contracts;
 
 namespace Workbench.Core.Sync
@@ -20,6 +21,7 @@ namespace Workbench.Core.Sync
         private static readonly Regex DriveRootRegex = new Regex(@"^([A-Za-z]):(?:\\(.*))?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
         private static readonly Regex SingleDriveLetterRegex = new Regex(@"^[A-Z]$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
         private static readonly Regex DriveCleanRegex = new Regex(@"[:\\\s]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        private const int ExternalCommandTimeoutMs = 15_000;
         private static readonly Regex AliasCleanRegex = new Regex(@"[^A-Za-z0-9._-]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         private readonly Func<string, int, int, bool>? _tcpProber;
@@ -1073,15 +1075,29 @@ namespace Workbench.Core.Sync
             using var process = new Process { StartInfo = psi };
             process.Start();
 
+            Task<string> stdOutTask = process.StandardOutput.ReadToEndAsync();
+            Task<string> stdErrTask = process.StandardError.ReadToEndAsync();
+
             if (stdinContent != null)
             {
-                using StreamWriter sw = process.StandardInput;
-                sw.WriteLine(stdinContent);
+                using (StreamWriter sw = process.StandardInput)
+                {
+                    sw.WriteLine(stdinContent);
+                }
             }
 
-            string stdOut = process.StandardOutput.ReadToEnd();
-            string stdErr = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(ExternalCommandTimeoutMs))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                try { process.WaitForExit(2000); } catch { }
+                _ = stdOutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                _ = stdErrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw new TimeoutException($"外部命令执行超时：{fileName}");
+            }
+
             process.WaitForExit();
+            string stdOut = stdOutTask.GetAwaiter().GetResult();
+            string stdErr = stdErrTask.GetAwaiter().GetResult();
 
             string combined = string.IsNullOrEmpty(stdErr)
                 ? stdOut

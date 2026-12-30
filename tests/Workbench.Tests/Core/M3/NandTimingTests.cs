@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -513,6 +514,97 @@ namespace Workbench.Tests.Core.M3
             Assert.Equal("Generic", _timingEngine.GetFlowCode("custom"));
             Assert.Equal("PE Cycle", _timingEngine.GetFlowName("PE"));
             Assert.Equal("通用脚本", _timingEngine.GetFlowName("UnknownCode"));
+        }
+
+        [Fact]
+        public void FindSessionPlanPath_SkipsWildcardsAndFindsNestedPlanDeterministically()
+        {
+            string planRoot = Path.Combine(_tempDir, "plan_root");
+            string subA = Path.Combine(planRoot, "sub_a");
+            string subB = Path.Combine(planRoot, "sub_b");
+            Directory.CreateDirectory(subA);
+            Directory.CreateDirectory(subB);
+
+            string targetA = Path.Combine(subA, "plan.json");
+            string targetB = Path.Combine(subB, "plan.json");
+            WriteUtf8(targetA, @"{""s1"":{""folder"":""A""}}");
+            WriteUtf8(targetB, @"{""s1"":{""folder"":""B""}}");
+
+            string? resolved = _sessionParser.FindSessionPlanPath(
+                new NandSessionHeader
+                {
+                    Path = Path.Combine(_tempDir, "session1.dat"),
+                    Name = "session1.dat",
+                    Dir = _tempDir,
+                    Script = @"C:\nonexistent\origin\plan.json"
+                },
+                selectedPlanPath: null,
+                planRoot: planRoot);
+            Assert.Equal(targetA, resolved);
+
+            string? wildcard = _sessionParser.FindSessionPlanPath(
+                new NandSessionHeader
+                {
+                    Path = Path.Combine(_tempDir, "session2.dat"),
+                    Name = "session2.dat",
+                    Dir = _tempDir,
+                    Script = @"C:\missing\*.json"
+                },
+                selectedPlanPath: null,
+                planRoot: planRoot);
+            Assert.Null(wildcard);
+
+            // Create a junction cycle inside planRoot (if supported) to prove traversal skips reparse points safely.
+            string junctionPath = Path.Combine(planRoot, "00_cycle");
+            bool junctionCreated = false;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                psi.ArgumentList.Add("/c");
+                psi.ArgumentList.Add("mklink");
+                psi.ArgumentList.Add("/J");
+                psi.ArgumentList.Add(junctionPath);
+                psi.ArgumentList.Add(planRoot);
+                using var proc = Process.Start(psi);
+                if (proc != null)
+                {
+                    proc.WaitForExit(5000);
+                    junctionCreated = proc.ExitCode == 0 && Directory.Exists(junctionPath);
+                }
+            }
+            catch
+            {
+                junctionCreated = false;
+            }
+
+            try
+            {
+                string? afterCycle = _sessionParser.FindSessionPlanPath(
+                    new NandSessionHeader
+                    {
+                        Path = Path.Combine(_tempDir, "session3.dat"),
+                        Name = "session3.dat",
+                        Dir = _tempDir,
+                        Script = @"C:\nonexistent\origin\plan.json"
+                    },
+                    selectedPlanPath: null,
+                    planRoot: planRoot);
+                Assert.Equal(targetA, afterCycle);
+            }
+            finally
+            {
+                if (junctionCreated)
+                {
+                    try { Directory.Delete(junctionPath, recursive: false); } catch { }
+                }
+            }
         }
     }
 }

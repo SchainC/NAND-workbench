@@ -21,7 +21,9 @@ using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Notifications;
+using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Settings;
+using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Shell;
 using Xunit;
 
@@ -116,6 +118,7 @@ namespace Workbench.Tests.Desktop
             IRemoteSourceService? remoteSourceService = null,
             ISessionSyncService? sessionSyncService = null,
             INandDialogService? nandDialogs = null,
+            ITaskDialogService? taskDialogService = null,
             string? stateDir = null)
         {
             string dir = stateDir ?? StaRunner.NewTempStateDir();
@@ -130,7 +133,7 @@ namespace Workbench.Tests.Desktop
                 taskCoordinator: coordinator ?? M2TestFactories.CreateRealCoordinator(),
                 pathProbe: new FakePathProbeService(),
                 folderLauncher: new FakeShellFolderLauncher(),
-                taskDialogService: new FakeTaskDialogService(),
+                taskDialogService: taskDialogService ?? new FakeTaskDialogService(),
                 dppmEngine: dppmEngine,
                 dppmWorkbookStore: dppmStore,
                 nandPlanParser: new FakeNandPlanParser(),
@@ -2152,6 +2155,222 @@ namespace Workbench.Tests.Desktop
                 WaitTask(syncTask);
                 WaitTask(scanTask);
                 Assert.Empty(nv.Segments);
+            }
+            finally
+            {
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void Settings_UpdateSyncStatusInPlace_RendersReplacedEqualLengthMessages_WithoutDuplicateOnRefresh() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                var sv = CreateSettingsView(coord, new FakeRemoteSourceService(), out _);
+                try
+                {
+                    string syncTs = DateTimeOffset.Now.ToString("o");
+                    coord.State.LastSync = syncTs;
+                    coord.State.SyncMessages = new List<string> { "第一轮错误" };
+
+                    sv.UpdateSyncStatusInPlace();
+                    Assert.Equal(1, sv.Messages.Count(m => m.Contains("第一轮错误", StringComparison.Ordinal)));
+
+                    sv.RefreshPage();
+                    Assert.Equal(1, sv.Messages.Count(m => m.Contains("第一轮错误", StringComparison.Ordinal)));
+
+                    coord.State.SyncMessages = new List<string> { "同步结果保存失败，已回滚本轮修改：disk full" };
+                    sv.UpdateSyncStatusInPlace();
+                    Assert.Equal(1, sv.Messages.Count(m => m.Contains("disk full", StringComparison.Ordinal)));
+                }
+                finally
+                {
+                    sv.Dispose();
+                }
+            }
+            finally
+            {
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void Settings_RunImmediateCheck_WhenSyncWired_DoesNotPreStampLastSync() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                coord.State.LastSync = null;
+                coord.State.LastSyncOk = null;
+                var sv = CreateSettingsView(coord, new FakeRemoteSourceService(), out _);
+                try
+                {
+                    bool? captured = null;
+                    sv.RequestSyncCheck = m => captured = m;
+                    sv.RunImmediateCheck();
+                    Assert.True(captured == true);
+                    Assert.Null(coord.State.LastSync);
+                    Assert.Null(coord.State.LastSyncOk);
+                }
+                finally
+                {
+                    sv.Dispose();
+                }
+            }
+            finally
+            {
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void MainWindow_ApplyRoundOnUi_UpdatesSettingsOnSaveFailedAndZeroTaskChangeError() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            MainWindow? win = null;
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                coord.State.LastSync = null;
+                var sync = new FakeSessionSyncService();
+                WorkbenchServices services = BuildServices(coordinator: coord, sessionSyncService: sync);
+                win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                win.SyncTimer.Stop();
+
+                win.NavigateTo(WorkbenchPageId.Overview);
+                var ovGrid = Find<DataGrid>(win.ActivePageView!, "OverviewGrid");
+                object? ovItemsRef = ovGrid.ItemsSource;
+
+                win.NavigateTo(WorkbenchPageId.Settings);
+                var sv = Assert.IsType<SettingsView>(win.ActivePageView);
+                Assert.Equal("上次检查：尚未检查", Find<TextBlock>(sv, "SettingsLast").Text);
+
+                sync.ApplyHook = (c, round) =>
+                {
+                    c.State.SyncMessages = new List<string> { "同步结果保存失败，已回滚本轮修改：boom" };
+                    return new SyncApplyResult { SaveFailed = true, ErrorMessage = "boom" };
+                };
+                WaitTask(win.TriggerSyncAsync(true));
+                Assert.Contains(sv.Messages, m => m.Contains("boom", StringComparison.Ordinal));
+                Assert.Equal("boom", Find<TextBlock>(win, "StatusText").Text);
+                Assert.True(ReferenceEquals(ovItemsRef, ovGrid.ItemsSource));
+
+                sync.ApplyHook = (c, round) =>
+                {
+                    c.State.LastSync = DateTimeOffset.Now.ToString("o");
+                    c.State.SyncMessages = new List<string> { @"无法访问日志目录：Z:\missing" };
+                    return new SyncApplyResult { TaskStateChanged = false, SourceStatusChanged = false };
+                };
+                WaitTask(win.TriggerSyncAsync(true));
+                Assert.NotEqual("上次检查：尚未检查", Find<TextBlock>(sv, "SettingsLast").Text);
+                Assert.Contains(sv.Messages, m => m.Contains(@"Z:\missing", StringComparison.Ordinal));
+                Assert.True(ReferenceEquals(ovItemsRef, ovGrid.ItemsSource));
+            }
+            finally
+            {
+                if (win != null) CloseAllPopups(win);
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void MainWindow_NandTasksChanged_RefreshesCachedOverviewAndTodo() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            MainWindow? win = null;
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                var te = new FakeNandTimingEngine();
+                NandTimingResult timing = MakeFinalTiming(@"C:\bind\s1.dat", die: "D9", planHash: "phBind9", planPath: @"C:\plans\bind9.json", externalWaitSeconds: 60);
+                te.SyncChainsFunc = items => items.Select(w => ResultFor(w.ChainId, timing)).ToList();
+
+                WorkbenchServices services = BuildServices(coordinator: coord, nandTimingEngine: te);
+                win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                win.SyncTimer.Stop();
+
+                win.NavigateTo(WorkbenchPageId.Overview);
+                var overview = Assert.IsType<OverviewView>(win.ActivePageView);
+                win.NavigateTo(WorkbenchPageId.Todo);
+                var todo = Assert.IsType<TodoView>(win.ActivePageView);
+                int badgeBefore = int.Parse(win.NavTodoBadgeTextControl.Text, CultureInfo.InvariantCulture);
+
+                win.NavigateTo(WorkbenchPageId.Nand);
+                var nand = Assert.IsType<NandView>(win.ActivePageView);
+                nand.AddSessionPaths(new[] { @"C:\bind\s1.dat" }, chainId: "c9");
+                WaitTask(nand.StartRecalcAsync());
+                Click(nand, "NandBind");
+
+                TaskModel boundTask = coord.State.Tasks.Single(t => t.Kind == TaskKind.NandEta && t.Binding != null && NandBindingData.FromModel(t.Binding).Die == "D9");
+                Assert.Contains(overview.PrimaryRows, r => r.Id == boundTask.Id);
+                Assert.Contains(todo.Rows, r => r.Id == boundTask.Id);
+                Assert.Equal(badgeBefore + 1, int.Parse(win.NavTodoBadgeTextControl.Text, CultureInfo.InvariantCulture));
+            }
+            finally
+            {
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void MainWindow_OpenTask_NandEtaWithoutBinding_FallsBackToEditDialog() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            MainWindow? win = null;
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                var dialogs = new FakeTaskDialogService();
+                WorkbenchServices services = BuildServices(coordinator: coord, taskDialogService: dialogs);
+                win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                win.SyncTimer.Stop();
+
+                Assert.Equal(WorkbenchPageId.Overview, win.CurrentPageId);
+                win.OpenTask(new TaskModel { Id = "n1", Title = "NoBind", Kind = TaskKind.NandEta, Binding = null });
+
+                Assert.NotEqual(WorkbenchPageId.Nand, win.CurrentPageId);
+                Assert.Equal(WorkbenchPageId.Overview, win.CurrentPageId);
+                Assert.Equal(1, dialogs.ShowEditCalls);
+            }
+            finally
+            {
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void MainWindow_AutoSyncTimerTick_SkipsWhenLogRootsEmpty() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            MainWindow? win = null;
+            try
+            {
+                var coord = CreateRecordingCoordinator();
+                coord.State.Settings.LogRoot = null;
+                coord.State.Settings.LogRoots = new List<string>();
+                var sync = new FakeSessionSyncService();
+                WorkbenchServices services = BuildServices(coordinator: coord, sessionSyncService: sync);
+                win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                win.SyncTimer.Stop();
+
+                MethodInfo onTick = typeof(MainWindow).GetMethod("OnSyncTimerTick", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("Missing OnSyncTimerTick.");
+
+                onTick.Invoke(win, new object?[] { win.SyncTimer, EventArgs.Empty });
+                Assert.Equal(0, sync.RunSyncRoundCalls);
+
+                coord.State.Settings.LogRoots = new List<string> { @"C:\logs" };
+                onTick.Invoke(win, new object?[] { win.SyncTimer, EventArgs.Empty });
+                PumpUntil(() => sync.RunSyncRoundCalls == 1 && !win.IsSyncRunning);
+                Assert.Equal(1, sync.RunSyncRoundCalls);
             }
             finally
             {
