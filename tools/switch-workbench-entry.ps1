@@ -1,257 +1,149 @@
-﻿# 个人工作台单一入口切换与回退工具（PowerShell <-> C# WPF）
-# 退出码：0=成功，1=参数/产物/备份/状态错误，2=锁文件被占用，3=切换后 data/ 已变更且未传 -ForceDataChanged
+﻿# 个人工作台单一入口切换与回退工具（Windows PowerShell 5.1）
+# 退出码：0=成功，1=路径/产物/备份/状态错误，2=操作或运行锁占用，3=写后回退需要 -ForceDataChanged
 param(
     [ValidateSet('Status', 'Preview', 'SwitchToCSharp', 'RollbackToPs')]
     [string]$Mode = 'Status',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$PublishDir = '',
+    [Alias('ManifestPath')]
+    [string]$PublishManifestPath = '',
     [string]$BackupDir = '',
     [switch]$ForceDataChanged
 )
 
+. (Join-Path $PSScriptRoot 'publish-desktop.ps1')
 $ErrorActionPreference = 'Stop'
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+$strictUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
-$RepoRoot = [IO.Path]::GetFullPath($RepoRoot)
-if ([string]::IsNullOrWhiteSpace($PublishDir)) {
-    $PublishDir = Join-Path $RepoRoot 'dist\workbench-desktop'
-} elseif (-not [IO.Path]::IsPathRooted($PublishDir)) {
-    $PublishDir = Join-Path $RepoRoot $PublishDir
+function Get-EntryTarget([byte[]]$Bytes) {
+    if ($null -eq $Bytes) { return 'Missing' }
+    $body = $strictUtf8.GetString($Bytes).TrimStart([char]0xFEFF)
+    if ($body -match 'Workbench\.Desktop\.(exe|dll)|WB_ENTRY_TARGET=CSharp') { return 'CSharp' }
+    if ($body -match 'app\\WorkbenchWpf\.ps1') { return 'PowerShell' }
+    return 'Unknown'
 }
-$PublishDir = [IO.Path]::GetFullPath($PublishDir)
 
-if ([string]::IsNullOrWhiteSpace($BackupDir)) {
-    $BackupDir = Join-Path $RepoRoot 'tmp\cutover-backup'
-} elseif (-not [IO.Path]::IsPathRooted($BackupDir)) {
-    $BackupDir = Join-Path $RepoRoot $BackupDir
+function Read-CurrentLauncher {
+    Assert-WorkbenchPathType $batPath $false
+    if ([IO.File]::Exists($batPath)) { return ,([IO.File]::ReadAllBytes($batPath)) }
 }
-$BackupDir = [IO.Path]::GetFullPath($BackupDir)
 
-$batPath = Join-Path $RepoRoot '启动个人工作台.bat'
-$dataDir = Join-Path $RepoRoot 'data'
-$workbenchLockPath = Join-Path $dataDir '.workbench.lock'
-$traeSyncLockPath = Join-Path (Join-Path $dataDir 'usage') 'trae-sync.lock'
-
-$backupBatPath = Join-Path $BackupDir '启动个人工作台.bat.bak'
-$backupMetaPath = Join-Path $BackupDir 'backup-meta.json'
-$backupManifestPath = Join-Path $BackupDir 'data-manifest.json'
-
-$requiredPublishFiles = @(
-    'Workbench.Desktop.exe',
-    'Workbench.Desktop.dll',
-    'Assets\Fonts\LICENSE.txt'
-)
-
-function Get-FileSha256Hex([string]$Path) {
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+function Open-CutoverLock([string]$Path) {
+    Assert-WorkbenchPathType $Path $false
     try {
-        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        try {
-            $hash = $sha256.ComputeHash($fs)
-        } finally {
-            $fs.Dispose()
+        if ([IO.File]::Exists($Path)) {
+            return [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
         }
-        return ([BitConverter]::ToString($hash) -replace '-', '').ToUpperInvariant()
-    } finally {
-        $sha256.Dispose()
-    }
-}
-
-function Test-LockFileHeld([string]$Path) {
-    if (-not [IO.File]::Exists($Path)) {
-        return [pscustomobject]@{
-            Path   = $Path
-            Exists = $false
-            Held   = $false
-            Detail = '不存在'
-        }
-    }
-    try {
-        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        $fs.Dispose()
-        return [pscustomobject]@{
-            Path   = $Path
-            Exists = $true
-            Held   = $false
-            Detail = '存在但未占用'
-        }
-    } catch [IO.IOException] {
-        return [pscustomobject]@{
-            Path   = $Path
-            Exists = $true
-            Held   = $true
-            Detail = $_.Exception.Message
-        }
-    } catch [UnauthorizedAccessException] {
-        return [pscustomobject]@{
-            Path   = $Path
-            Exists = $true
-            Held   = $true
-            Detail = $_.Exception.Message
-        }
-    }
-}
-
-function Get-LockStates {
-    return [pscustomobject]@{
-        Workbench = Test-LockFileHeld $workbenchLockPath
-        TraeSync  = Test-LockFileHeld $traeSyncLockPath
-    }
-}
-
-function Assert-LocksReleased {
-    $locks = Get-LockStates
-    $heldList = New-Object System.Collections.Generic.List[string]
-    if ($locks.Workbench.Held) { $heldList.Add("data\.workbench.lock（$($locks.Workbench.Detail)）") }
-    if ($locks.TraeSync.Held) { $heldList.Add("data\usage\trae-sync.lock（$($locks.TraeSync.Detail)）") }
-    if ($heldList.Count -gt 0) {
-        Write-Host ("拒绝执行：检测到锁文件仍被占用 -> {0}" -f ($heldList -join '；'))
-        Write-Host '请先完全退出工作台及相关同步进程，确认锁释放后再重试。'
+        # CreateNew 确保 DeleteOnClose 只清理本进程新建的文件。
+        return [IO.FileStream]::new($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+        Write-Host "拒绝执行：无法独占运行锁 $Path。$($_.Exception.Message)"
         exit 2
     }
 }
 
-function Get-EntryTarget([string]$Path) {
-    if (-not [IO.File]::Exists($Path)) {
-        return 'Missing'
-    }
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    $body = $bytes
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-        $body = $bytes[3..($bytes.Length - 1)]
-    }
-    $text = $strictUtf8.GetString($body)
-    if ($text -match 'Workbench\.Desktop\.(exe|dll)' -or $text -match 'WB_ENTRY_TARGET=CSharp') {
-        return 'CSharp'
-    }
-    if ($text -match 'app\\WorkbenchWpf\.ps1') {
-        return 'PowerShell'
-    }
-    return 'Unknown'
-}
-
-function Test-PublishReadiness([string]$Dir) {
-    $missing = New-Object System.Collections.Generic.List[string]
-    if (-not [IO.Directory]::Exists($Dir)) {
-        foreach ($rel in $requiredPublishFiles) { $missing.Add($rel) }
-    } else {
-        foreach ($rel in $requiredPublishFiles) {
-            if (-not [IO.File]::Exists((Join-Path $Dir $rel))) {
-                $missing.Add($rel)
-            }
-        }
-    }
-    return [pscustomobject]@{
-        Directory = $Dir
-        Ready     = ($missing.Count -eq 0)
-        Missing   = [string[]]$missing.ToArray()
-    }
-}
-
-function Test-BackupExists {
-    return ([IO.File]::Exists($backupBatPath) -and
-            [IO.File]::Exists($backupMetaPath) -and
-            [IO.File]::Exists($backupManifestPath))
-}
-
-function Write-BytesAtomically([string]$TargetPath, [byte[]]$Bytes) {
-    $parent = Split-Path -Parent $TargetPath
-    if (-not [IO.Directory]::Exists($parent)) {
-        [void][IO.Directory]::CreateDirectory($parent)
-    }
-    $tmpPath = Join-Path $parent ('.' + (Split-Path -Leaf $TargetPath) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+function Get-LockStatus([string]$Path) {
+    Assert-WorkbenchPathType $Path $false
+    if (-not [IO.File]::Exists($Path)) { return 'FREE' }
     try {
-        $fs = New-Object System.IO.FileStream($tmpPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try {
-            $fs.Write($Bytes, 0, $Bytes.Length)
-            $fs.Flush($true)
-        } finally {
-            $fs.Dispose()
-        }
-        if ([IO.File]::Exists($TargetPath)) {
-            [IO.File]::Replace($tmpPath, $TargetPath, [NullString]::Value, $true)
-        } else {
-            [IO.File]::Move($tmpPath, $TargetPath)
-        }
-    } finally {
-        if ([IO.File]::Exists($tmpPath)) {
-            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
-        }
+        $probe = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+        $probe.Dispose()
+        return 'FREE'
+    } catch [IO.FileNotFoundException] {
+        return 'FREE'
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+        return 'HELD'
     }
 }
 
-function New-DataManifest([string]$RootDataDir) {
-    $fileList = New-Object System.Collections.Generic.List[object]
-    $skippedList = New-Object System.Collections.Generic.List[object]
-    $totalBytes = [long]0
-    $exists = [IO.Directory]::Exists($RootDataDir)
+function Read-VerifiedPublish {
+    Assert-WorkbenchPathType $PublishManifestPath $false -Required
+    $bytes = [IO.File]::ReadAllBytes($PublishManifestPath)
+    $manifest = Read-WorkbenchJson -Bytes $bytes
+    Assert-WorkbenchPublishManifest $manifest $PublishDir
 
-    if ($exists) {
-        [System.IO.FileInfo[]]$allFiles = @(Get-ChildItem -LiteralPath $RootDataDir -Recurse -File -Force)
-        if ($allFiles.Length -gt 1) {
-            [Array]::Sort($allFiles, [System.Comparison[System.IO.FileInfo]]{
-                param($a, $b)
-                $ra = $a.FullName.Substring($RootDataDir.Length).TrimStart('\')
-                $rb = $b.FullName.Substring($RootDataDir.Length).TrimStart('\')
-                return [StringComparer]::OrdinalIgnoreCase.Compare($ra, $rb)
-            })
+    $diskFiles = [Collections.Generic.Dictionary[string, IO.FileInfo]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in (Get-WorkbenchTree $PublishDir -RejectPublishExclusions)) {
+        $diskFiles.Add($file.FullName.Substring($PublishDir.Length + 1), $file)
+    }
+    foreach ($entry in $manifest.files) {
+        if (-not $diskFiles.ContainsKey($entry.path)) { throw "发布文件缺失：$($entry.path)" }
+        $file = $diskFiles[$entry.path]
+        if ($file.Length -ne $entry.size -or (Get-WorkbenchSha256 $file.FullName) -ine $entry.sha256) {
+            throw "发布文件大小或 SHA-256 不匹配：$($entry.path)"
         }
-        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        [void]$diskFiles.Remove($entry.path)
+    }
+    if ($diskFiles.Count -ne 0) { throw "发布目录含有清单外文件：$($diskFiles.Keys -join ', ')" }
+    $owner = Read-WorkbenchJson ([IO.Path]::Combine($PublishDir, '.workbench-publish-owner.json'))
+    Assert-WorkbenchPublishIdentity $owner 'workbench-desktop-publish-owner-v1' $PublishDir
+    if ($owner.publicationId -cne $manifest.publicationId) { throw '发布所有权标记与清单的 publicationId 不一致。' }
+    return (Get-WorkbenchSha256 -Bytes $bytes)
+}
+
+function Write-BytesAtomically([string]$TargetPath, [byte[]]$Bytes, [string]$ExpectedSha256) {
+    $parent = [IO.Path]::GetDirectoryName($TargetPath)
+    $temp = [IO.Path]::Combine($parent, ('.wb-launcher-' + [Guid]::NewGuid().ToString('N') + '.tmp'))
+    Assert-WorkbenchPathType $parent $true -Required
+    $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+    try {
         try {
-            foreach ($file in $allFiles) {
-                $rel = $file.FullName.Substring($RootDataDir.Length).TrimStart('\')
-                $parts = $rel -split '\\'
-                $name = $file.Name
-
-                # 严禁读取或复制凭证与浏览器配置文件内容
-                if ($name -ieq 'trae-credentials.json' -or
-                    $parts -contains 'trae-browser-profile' -or
-                    $name -ilike '*credential*') {
-                    $skippedList.Add([ordered]@{
-                        path   = $rel
-                        reason = 'sensitive-excluded'
-                    })
-                    continue
-                }
-
-                # 锁文件属于运行期瞬态标记，不计入业务数据变更基线
-                if ($name -ilike '*.lock') {
-                    $skippedList.Add([ordered]@{
-                        path   = $rel
-                        reason = 'lock-file-excluded'
-                    })
-                    continue
-                }
-
-                $fs = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-                try {
-                    $hash = $sha256.ComputeHash($fs)
-                } finally {
-                    $fs.Dispose()
-                }
-                $hashHex = ([BitConverter]::ToString($hash) -replace '-', '').ToUpperInvariant()
-                $totalBytes += [long]$file.Length
-                $fileList.Add([ordered]@{
-                    path   = $rel
-                    size   = [long]$file.Length
-                    sha256 = $hashHex
-                })
-            }
+            $stream.Write($Bytes, 0, $Bytes.Length)
+            $stream.Flush($true)
         } finally {
-            $sha256.Dispose()
+            $stream.Dispose()
+        }
+        if ((Get-WorkbenchSha256 $TargetPath) -cne $ExpectedSha256) { throw "入口脚本在操作期间已变更：$TargetPath" }
+        [IO.File]::Replace($temp, $TargetPath, [NullString]::Value)
+    } finally {
+        Assert-WorkbenchPathType $temp $false
+        [IO.File]::Delete($temp)
+    }
+}
+
+function New-DataManifest([string]$CutoverId, [string]$PublishSha256) {
+    $files = [Collections.Generic.List[object]]::new()
+    $skipped = [Collections.Generic.List[object]]::new()
+    $totalBytes = [long]0
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($stateDir)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        Assert-WorkbenchPathType $dir $true -Required
+        foreach ($entry in [IO.DirectoryInfo]::new($dir).EnumerateFileSystemInfos()) {
+            $rel = $entry.FullName.Substring($stateDir.Length + 1)
+            $attributes = $entry.Attributes
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "状态目录含重解析点 (reparse point)：$rel" }
+            if ($entry.Name -like '*credential*' -or $entry.Name -ieq 'trae-browser-profile') {
+                $skipped.Add([ordered]@{ path = $rel; reason = 'sensitive-excluded' })
+                continue
+            }
+            if ($entry.Name -like '*.lock' -or $entry.Name -like '*.lock.info') {
+                $skipped.Add([ordered]@{ path = $rel; reason = 'lock-file-excluded' })
+                continue
+            }
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $pending.Push($entry.FullName)
+                continue
+            }
+            $sha = Get-WorkbenchSha256 $entry.FullName
+            $size = ([IO.FileInfo]$entry).Length
+            $totalBytes += $size
+            $files.Add([ordered]@{ path = $rel; size = $size; sha256 = $sha })
         }
     }
-
     return [ordered]@{
-        schema        = 'workbench-data-manifest-v1'
-        generatedUtc  = [DateTime]::UtcNow.ToString('o')
-        dataDir       = $RootDataDir
-        dataDirExists = [bool]$exists
-        fileCount     = [int]$fileList.Count
-        totalBytes    = [long]$totalBytes
-        files         = [object[]]$fileList.ToArray()
-        skipped       = [object[]]$skippedList.ToArray()
+        schema                = 'workbench-data-manifest-v2'
+        cutoverId             = $CutoverId
+        repoRoot              = $RepoRoot
+        dataDir               = $stateDir
+        publishManifestSha256 = $PublishSha256
+        fileCount             = $files.Count
+        totalBytes            = $totalBytes
+        files                 = @($files.ToArray() | Sort-Object { $_.path })
+        skipped               = @($skipped.ToArray() | Sort-Object { $_.path })
     }
 }
 
@@ -311,35 +203,38 @@ function Compare-DataManifest($Baseline, $Current) {
     }
 }
 
-function Format-CSharpDirExpr([string]$Root, [string]$PubDir) {
+function Format-LauncherDir([string]$Root, [string]$Dir) {
     $rootNorm = $Root.TrimEnd('\') + '\'
-    $pubNorm = $PubDir.TrimEnd('\') + '\'
+    $pubNorm = $Dir.TrimEnd('\') + '\'
     if ($pubNorm.StartsWith($rootNorm, [StringComparison]::OrdinalIgnoreCase)) {
         $rel = $pubNorm.Substring($rootNorm.Length)
-        return "%WB_APP%$rel"
+        return ('%WB_APP%' + $rel.Replace('%', '%%'))
     }
-    return $pubNorm
+    return $pubNorm.Replace('%', '%%')
 }
 
-function New-CSharpLauncherBatBytes([string]$Root, [string]$PubDir) {
-    $csDirExpr = Format-CSharpDirExpr $Root $PubDir
+function New-CSharpLauncherBatBytes([string]$Root, [string]$PubDir, [string]$State, [string]$CutoverId) {
+    $csDirExpr = Format-LauncherDir $Root $PubDir
+    $stateExpr = (Format-LauncherDir $Root $State).TrimEnd('\')
     $lines = @(
         '@echo off',
-        'setlocal EnableExtensions',
+        'chcp 65001 >nul',
+        'setlocal EnableExtensions DisableDelayedExpansion',
         'rem WB_ENTRY_TARGET=CSharp',
+        "rem WB_CUTOVER_ID=$CutoverId",
         'set "WB_APP=%~dp0"',
         "set `"WB_CS_DIR=$csDirExpr`"",
         'if defined DOTNET_ROOT (set "WB_DOTNET=%DOTNET_ROOT%\dotnet.exe") else (set "WB_DOTNET=F:\dotnet\dotnet.exe")',
         'if "%WB_USE_DOTNET_HOST%"=="1" goto :use_dotnet',
         'if not exist "%WB_CS_DIR%Workbench.Desktop.exe" goto :missing_app',
-        '"%WB_CS_DIR%Workbench.Desktop.exe" --state-dir "%WB_APP%data" %*',
+        "`"%WB_CS_DIR%Workbench.Desktop.exe`" --state-dir `"$stateExpr`" %*",
         'set "WB_RC=%ERRORLEVEL%"',
         'goto :handle_rc',
         '',
         ':use_dotnet',
         'if not exist "%WB_DOTNET%" goto :missing_dotnet',
         'if not exist "%WB_CS_DIR%Workbench.Desktop.dll" goto :missing_app',
-        '"%WB_DOTNET%" "%WB_CS_DIR%Workbench.Desktop.dll" --state-dir "%WB_APP%data" %*',
+        "`"%WB_DOTNET%`" `"%WB_CS_DIR%Workbench.Desktop.dll`" --state-dir `"$stateExpr`" %*",
         'set "WB_RC=%ERRORLEVEL%"',
         'goto :handle_rc',
         '',
@@ -376,170 +271,248 @@ function New-CSharpLauncherBatBytes([string]$Root, [string]$PubDir) {
     return $utf8NoBom.GetBytes($content)
 }
 
-function Write-StatusOutput {
-    $target = Get-EntryTarget $batPath
-    $locks = Get-LockStates
-    $pub = Test-PublishReadiness $PublishDir
-    $backupReady = Test-BackupExists
-    $wbState = if ($locks.Workbench.Held) { 'HELD' } else { 'FREE' }
-    $traeState = if ($locks.TraeSync.Held) { 'HELD' } else { 'FREE' }
-
-    Write-Host "ENTRY_TARGET=$target"
-    Write-Host "BACKUP_EXISTS=$backupReady"
-    Write-Host "LOCK_WORKBENCH=$wbState"
-    Write-Host "LOCK_TRAE_SYNC=$traeState"
-    Write-Host "PUBLISH_READY=$($pub.Ready)"
-    Write-Host "REPO_ROOT=$RepoRoot"
-    Write-Host "BAT_PATH=$batPath"
-    Write-Host "PUBLISH_DIR=$PublishDir"
-    Write-Host "BACKUP_DIR=$BackupDir"
-    if ($locks.Workbench.Held) { Write-Host "提示：data\.workbench.lock 被占用（$($locks.Workbench.Detail)）" }
-    if ($locks.TraeSync.Held) { Write-Host "提示：data\usage\trae-sync.lock 被占用（$($locks.TraeSync.Detail)）" }
-    if (-not $pub.Ready) { Write-Host ("提示：发布产物缺失 -> {0}" -f ($pub.Missing -join ', ')) }
-    if ($env:PERSONAL_WORKBENCH_STATE_DIR) {
-        Write-Host "提示：当前环境变量 PERSONAL_WORKBENCH_STATE_DIR=$($env:PERSONAL_WORKBENCH_STATE_DIR)（本工具锁检查与快照仅针对 $dataDir）"
+function Assert-EmptyBackupDir {
+    Assert-WorkbenchPathType $BackupDir $true
+    if ([IO.Directory]::Exists($BackupDir) -and [IO.Directory]::GetFileSystemEntries($BackupDir).Length -gt 0) {
+        throw "备份目录非空，请为本次切换指定新目录：$BackupDir"
     }
 }
 
-switch ($Mode) {
-    'Status' {
-        Write-StatusOutput
+function Save-CutoverBackup([byte[]]$Original, [byte[]]$Baseline, $Meta) {
+    Assert-EmptyBackupDir
+    $parent = [IO.Path]::GetDirectoryName($BackupDir)
+    [void][IO.Directory]::CreateDirectory($parent)
+    $stage = [IO.Path]::Combine($parent, ('.wb-cutover-' + $Meta.cutoverId + '.stage'))
+    Assert-WorkbenchPathType $stage $true
+    if ([IO.Directory]::Exists($stage)) { throw "备份暂存目录已存在：$stage" }
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+        [IO.File]::WriteAllBytes([IO.Path]::Combine($stage, '启动个人工作台.bat.bak'), $Original)
+        [IO.File]::WriteAllBytes([IO.Path]::Combine($stage, 'data-manifest.json'), $Baseline)
+        $json = (ConvertTo-Json -InputObject $Meta -Depth 4) + "`r`n"
+        [IO.File]::WriteAllText([IO.Path]::Combine($stage, 'backup-meta.json'), $json, $utf8NoBom)
+        Assert-EmptyBackupDir
+        if ([IO.Directory]::Exists($BackupDir)) { [IO.Directory]::Delete($BackupDir, $false) }
+        [IO.Directory]::Move($stage, $BackupDir)
+    } finally {
+        Assert-WorkbenchPathType $stage $true
+        if ([IO.Directory]::Exists($stage)) {
+            $null = @(Get-WorkbenchTree $stage)
+            [IO.Directory]::Delete($stage, $true)
+        }
+    }
+}
+
+function Read-VerifiedBackup {
+    $null = @(Get-WorkbenchTree $BackupDir)
+    $meta = Read-WorkbenchJson $backupMetaPath
+    $id = [Guid]::Empty
+    if ($meta -isnot [pscustomobject] -or
+        $meta.schema -isnot [string] -or $meta.schema -cne 'workbench-entry-backup-v2' -or
+        $meta.cutoverId -isnot [string] -or -not [Guid]::TryParseExact($meta.cutoverId, 'D', [ref]$id) -or $id -eq [Guid]::Empty -or
+        $meta.repoRoot -isnot [string] -or -not [string]::Equals($meta.repoRoot, $RepoRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $meta.dataDir -isnot [string] -or -not [string]::Equals($meta.dataDir, $stateDir, [StringComparison]::OrdinalIgnoreCase)) {
+        throw '备份身份无效：请确认使用本仓库、本状态目录与本次切换的备份。'
+    }
+    foreach ($field in @('originalBatSha256', 'switchedBatSha256', 'dataManifestSha256', 'publishManifestSha256')) {
+        $digest = $meta.$field
+        if ($digest -isnot [string] -or $digest -cnotmatch '\A[0-9A-F]{64}\z') { throw "备份缺少有效的 SHA-256 字段：$field" }
+    }
+
+    Assert-WorkbenchPathType $backupBatPath $false -Required
+    $original = [IO.File]::ReadAllBytes($backupBatPath)
+    if ((Get-WorkbenchSha256 -Bytes $original) -cne $meta.originalBatSha256 -or
+        (Get-EntryTarget $original) -ne 'PowerShell') {
+        throw '原入口备份身份或 SHA-256 不匹配。'
+    }
+    Assert-WorkbenchPathType $backupManifestPath $false -Required
+    $baselineBytes = [IO.File]::ReadAllBytes($backupManifestPath)
+    if ((Get-WorkbenchSha256 -Bytes $baselineBytes) -cne $meta.dataManifestSha256) { throw '状态基线清单 SHA-256 不匹配。' }
+    $baseline = Read-WorkbenchJson -Bytes $baselineBytes
+    if ($baseline -isnot [pscustomobject] -or
+        $baseline.schema -isnot [string] -or $baseline.schema -cne 'workbench-data-manifest-v2' -or
+        $baseline.cutoverId -isnot [string] -or $baseline.cutoverId -cne $meta.cutoverId -or
+        $baseline.repoRoot -isnot [string] -or -not [string]::Equals($baseline.repoRoot, $RepoRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $baseline.dataDir -isnot [string] -or -not [string]::Equals($baseline.dataDir, $stateDir, [StringComparison]::OrdinalIgnoreCase) -or
+        $baseline.publishManifestSha256 -isnot [string] -or $baseline.publishManifestSha256 -cne $meta.publishManifestSha256 -or
+        $baseline.files -isnot [array] -or $baseline.fileCount -ne $baseline.files.Count -or $baseline.skipped -isnot [array]) {
+        throw '状态基线清单身份与备份元数据不一致。'
+    }
+    $current = Read-CurrentLauncher
+    if ((Get-EntryTarget $current) -ne 'CSharp' -or
+        (Get-WorkbenchSha256 -Bytes $current) -cne $meta.switchedBatSha256 -or
+        $strictUtf8.GetString($current) -cnotmatch ('(?m)^rem WB_CUTOVER_ID=' + [regex]::Escape($meta.cutoverId) + '\r?$')) {
+        throw '当前入口脚本身份或 SHA-256 与该切换备份不匹配。'
+    }
+    return [pscustomobject]@{ Meta = $meta; Original = $original; Baseline = $baseline }
+}
+
+$cutoverMutex = $null
+$publishMutex = $null
+$workbenchHandle = $null
+$traeHandle = $null
+$publishVerified = $false
+try {
+    $RepoRoot = Resolve-WorkbenchPath $RepoRoot
+    Assert-WorkbenchPathType $RepoRoot $true -Required
+    $repoData = [IO.Path]::Combine($RepoRoot, 'data')
+    $stateDir = if ($env:PERSONAL_WORKBENCH_STATE_DIR) {
+        Resolve-WorkbenchPath $env:PERSONAL_WORKBENCH_STATE_DIR
+    } else { $repoData }
+    $usageDir = [IO.Path]::Combine($stateDir, 'usage')
+    Assert-WorkbenchPathType $stateDir $true
+    Assert-WorkbenchPathType $usageDir $true
+    if (Test-WorkbenchPathWithin $RepoRoot $stateDir) { throw "状态目录不得为仓库根或其祖先：$stateDir" }
+
+    if (-not $PublishDir) { $PublishDir = Get-DefaultWorkbenchPublishDir $RepoRoot }
+    $PublishDir = Resolve-WorkbenchPath $PublishDir $RepoRoot
+    if (-not $PublishManifestPath) { $PublishManifestPath = $PublishDir + '.manifest.json' }
+    $PublishManifestPath = Resolve-WorkbenchPath $PublishManifestPath $RepoRoot
+    if (-not $BackupDir) { $BackupDir = [IO.Path]::Combine($RepoRoot, 'tmp\cutover-backup') }
+    $BackupDir = Resolve-WorkbenchPath $BackupDir $RepoRoot
+    Assert-WorkbenchPathType $BackupDir $true
+    if ((Test-WorkbenchPathWithin $RepoRoot $BackupDir) -or
+        (Test-WorkbenchPathOverlap $BackupDir $stateDir) -or (Test-WorkbenchPathOverlap $BackupDir $repoData)) {
+        throw "备份目录与仓库根或状态目录重叠：$BackupDir"
+    }
+    $protectedRoots = @($RepoRoot, $repoData, $stateDir, $BackupDir)
+    Assert-WorkbenchPublishPaths $PublishDir $PublishManifestPath $protectedRoots
+
+    $batPath = [IO.Path]::Combine($RepoRoot, '启动个人工作台.bat')
+    $workbenchLockPath = [IO.Path]::Combine($stateDir, '.workbench.lock')
+    $traeSyncLockPath = [IO.Path]::Combine($usageDir, 'trae-sync.lock')
+    $backupBatPath = [IO.Path]::Combine($BackupDir, '启动个人工作台.bat.bak')
+    $backupMetaPath = [IO.Path]::Combine($BackupDir, 'backup-meta.json')
+    $backupManifestPath = [IO.Path]::Combine($BackupDir, 'data-manifest.json')
+
+    if ($Mode -in @('SwitchToCSharp', 'RollbackToPs')) {
+        Write-Host '操作门禁：先退出所有工作台与 TRAE 同步进程。旧版 PowerShell 入口可能不获取 .workbench.lock，切换或回退期间请勿运行旧版。'
+        $cutoverMutex = Enter-WorkbenchMutex 'Cutover' $RepoRoot
+        if (-not $cutoverMutex) {
+            Write-Host "拒绝执行：该仓库已有切换或回退操作：$RepoRoot"
+            exit 2
+        }
+    }
+    if ($Mode -ne 'RollbackToPs') {
+        $publishMutex = Enter-WorkbenchMutex 'Publish' $PublishDir
+        if (-not $publishMutex) { throw "发布目录正在使用：$PublishDir" }
+    }
+
+    if ($Mode -eq 'Status') {
+        $target = Get-EntryTarget (Read-CurrentLauncher)
+        $wbState = Get-LockStatus $workbenchLockPath
+        $traeState = Get-LockStatus $traeSyncLockPath
+        $backupReady = $true
+        foreach ($path in @($backupBatPath, $backupMetaPath, $backupManifestPath)) {
+            Assert-WorkbenchPathType $path $false
+            if (-not [IO.File]::Exists($path)) { $backupReady = $false }
+        }
+        try {
+            $null = Read-VerifiedPublish
+            $publishVerified = $true
+        } catch {
+            Write-Host "发布校验失败：$($_.Exception.Message)"
+        }
+        Write-Host "ENTRY_TARGET=$target"
+        Write-Host "BACKUP_EXISTS=$backupReady"
+        Write-Host "LOCK_WORKBENCH=$wbState"
+        Write-Host "LOCK_TRAE_SYNC=$traeState"
+        Write-Host "PUBLISH_READY=$publishVerified"
+        Write-Host "REPO_ROOT=$RepoRoot"
+        Write-Host "BAT_PATH=$batPath"
+        Write-Host "STATE_DIR=$stateDir"
+        Write-Host "PUBLISH_DIR=$PublishDir"
+        Write-Host "PUBLISH_MANIFEST=$PublishManifestPath"
+        Write-Host "BACKUP_DIR=$BackupDir"
         exit 0
     }
 
-    'Preview' {
-        $pub = Test-PublishReadiness $PublishDir
-        if (-not $pub.Ready) {
-            Write-Host ("预览检查失败：发布产物缺失 -> {0}" -f ($pub.Missing -join ', '))
-            exit 1
-        }
-        $exePath = Join-Path $PublishDir 'Workbench.Desktop.exe'
-        $dllPath = Join-Path $PublishDir 'Workbench.Desktop.dll'
-        $previewBat = Join-Path $PublishDir '启动新版工作台-预览.bat'
+    if ($Mode -eq 'Preview') {
+        $null = Read-VerifiedPublish
+        $publishVerified = $true
+        $previewBat = [IO.Path]::Combine($PublishDir, '启动新版工作台-预览.bat')
+        $exePath = [IO.Path]::Combine($PublishDir, 'Workbench.Desktop.exe')
+        $dllPath = [IO.Path]::Combine($PublishDir, 'Workbench.Desktop.dll')
         Write-Host 'PREVIEW_READY=True'
-        Write-Host "说明：以下预览命令仅使用隔离目录 %TEMP%\wb-cs-preview，不会修改 $batPath 或 $dataDir。"
-        if ([IO.File]::Exists($previewBat)) {
-            Write-Host ("推荐命令：`"{0}`"" -f $previewBat)
-        }
-        Write-Host ("直启命令：`"{0}`" --state-dir `"%TEMP%\wb-cs-preview`"" -f $exePath)
-        Write-Host ("宿主兜底：set `"WB_USE_DOTNET_HOST=1`" && `"%DOTNET_ROOT%\dotnet.exe`" `"{0}`" --state-dir `"%TEMP%\wb-cs-preview`"" -f $dllPath)
+        Write-Host '预览使用隔离目录 %TEMP%\wb-cs-preview。'
+        if ([IO.File]::Exists($previewBat)) { Write-Host ('推荐命令："{0}"' -f $previewBat) }
+        Write-Host ('直启命令："{0}" --state-dir "%TEMP%\wb-cs-preview"' -f $exePath)
+        Write-Host ('宿主兜底：在 CMD 运行 "%DOTNET_ROOT%\dotnet.exe" "{0}" --state-dir "%TEMP%\wb-cs-preview"' -f $dllPath)
         exit 0
     }
 
-    'SwitchToCSharp' {
-        $pub = Test-PublishReadiness $PublishDir
-        if (-not $pub.Ready) {
-            Write-Host ("拒绝切换：发布产物缺失 -> {0}" -f ($pub.Missing -join ', '))
-            exit 1
-        }
+    if ($Mode -eq 'SwitchToCSharp') {
+        # 完成发布预检后才可在状态目录创建文件。发布互斥保持到操作结束。
+        $publishSha = Read-VerifiedPublish
+        $publishVerified = $true
+        Assert-EmptyBackupDir
+        Assert-WorkbenchPathType $stateDir $true
+        [void][IO.Directory]::CreateDirectory($stateDir)
+    }
+    Assert-WorkbenchPathType $stateDir $true -Required
+    $workbenchHandle = Open-CutoverLock $workbenchLockPath
+    if ($Mode -eq 'SwitchToCSharp') {
+        Assert-WorkbenchPathType $usageDir $true
+        [void][IO.Directory]::CreateDirectory($usageDir)
+    }
+    Assert-WorkbenchPathType $usageDir $true -Required
+    $traeHandle = Open-CutoverLock $traeSyncLockPath
 
-        Assert-LocksReleased
+    if ($Mode -eq 'SwitchToCSharp') {
+        $original = Read-CurrentLauncher
+        if ((Get-EntryTarget $original) -ne 'PowerShell') { throw "当前入口不是可切换的 PowerShell 入口：$batPath" }
 
-        $currentTarget = Get-EntryTarget $batPath
-        if ($currentTarget -eq 'Missing') {
-            Write-Host "拒绝切换：未找到入口脚本 $batPath"
-            exit 1
-        }
-        if ($currentTarget -eq 'CSharp') {
-            Write-Host '拒绝切换：当前入口已指向 C# 版本，为避免覆盖原始 PowerShell 备份，请勿重复切换。'
-            exit 1
-        }
-        if ($currentTarget -eq 'Unknown') {
-            Write-Host "拒绝切换：无法识别当前 $batPath 的入口目标，请人工检查后再操作。"
-            exit 1
-        }
-
-        [void][IO.Directory]::CreateDirectory($BackupDir)
-        $origBytes = [IO.File]::ReadAllBytes($batPath)
-        $origSha256 = Get-FileSha256Hex $batPath
-
-        Write-BytesAtomically $backupBatPath $origBytes
-        $dataManifest = New-DataManifest $dataDir
-        $sensitiveSkipped = @($dataManifest.skipped | Where-Object { $_.reason -eq 'sensitive-excluded' })
-        if ($sensitiveSkipped.Count -gt 0) {
-            Write-Host "注意：已跳过 $($sensitiveSkipped.Count) 个敏感文件/目录项（未读取内容，也未复制到备份目录）。"
-        }
-
-        $manifestJson = (ConvertTo-Json -InputObject $dataManifest -Depth 5) + "`r`n"
-        Write-BytesAtomically $backupManifestPath ($utf8NoBom.GetBytes($manifestJson))
-
+        $cutoverId = [Guid]::NewGuid().ToString('D')
+        [byte[]]$newBat = New-CSharpLauncherBatBytes $RepoRoot $PublishDir $stateDir $cutoverId
+        $baseline = New-DataManifest $cutoverId $publishSha
+        $baselineBytes = $utf8NoBom.GetBytes((ConvertTo-Json -InputObject $baseline -Depth 5) + "`r`n")
         $meta = [ordered]@{
-            schema              = 'workbench-entry-backup-v1'
-            createdUtc          = [DateTime]::UtcNow.ToString('o')
-            repoRoot            = $RepoRoot
-            publishDir          = $PublishDir
-            originalBatPath     = $batPath
-            backupBatPath       = $backupBatPath
-            originalBatSha256   = $origSha256
-            originalBatSize     = [long]$origBytes.Length
-            originalEntryTarget = $currentTarget
-            dataManifestPath    = $backupManifestPath
+            schema                = 'workbench-entry-backup-v2'
+            cutoverId             = $cutoverId
+            repoRoot              = $RepoRoot
+            dataDir               = $stateDir
+            originalBatSha256     = Get-WorkbenchSha256 -Bytes $original
+            switchedBatSha256     = Get-WorkbenchSha256 -Bytes $newBat
+            dataManifestSha256    = Get-WorkbenchSha256 -Bytes $baselineBytes
+            publishManifestSha256 = $publishSha
         }
-        $metaJson = (ConvertTo-Json -InputObject $meta -Depth 4) + "`r`n"
-        Write-BytesAtomically $backupMetaPath ($utf8NoBom.GetBytes($metaJson))
+        Save-CutoverBackup $original $baselineBytes $meta
+        Write-BytesAtomically $batPath $newBat $meta.originalBatSha256
 
-        $newBatBytes = New-CSharpLauncherBatBytes $RepoRoot $PublishDir
-        Write-BytesAtomically $batPath $newBatBytes
-
-        Write-Host ("SWITCH_OK Target=CSharp BackupDir={0} OriginalSha256={1} DataFiles={2} SkippedSensitive={3}" -f $BackupDir, $origSha256, $dataManifest.fileCount, $sensitiveSkipped.Count)
+        $sensitive = @($baseline.skipped | Where-Object { $_.reason -eq 'sensitive-excluded' })
+        Write-Host "SWITCH_OK Target=CSharp BackupDir=$BackupDir CutoverId=$cutoverId OriginalSha256=$($meta.originalBatSha256) DataFiles=$($baseline.fileCount) SkippedSensitive=$($sensitive.Count)"
         exit 0
     }
 
-    'RollbackToPs' {
-        Assert-LocksReleased
-
-        if (-not (Test-BackupExists)) {
-            Write-Host "拒绝回退：备份目录缺少必要文件（$backupBatPath、$backupMetaPath 或 $backupManifestPath）。"
-            exit 1
+    $backup = Read-VerifiedBackup
+    $currentManifest = New-DataManifest $backup.Meta.cutoverId $backup.Meta.publishManifestSha256
+    $diff = Compare-DataManifest $backup.Baseline $currentManifest
+    if ($diff.SensitiveDelta.Count -gt 0) {
+        Write-Host ('提示：敏感项路径变化（未读取内容）：{0}' -f (($diff.SensitiveDelta | Select-Object -First 10) -join ', '))
+    }
+    if ($diff.Changed) {
+        Write-Host "切换后状态已变更（新增=$($diff.Added.Count)，修改=$($diff.Modified.Count)，删除=$($diff.Deleted.Count)）。"
+        if (-not $ForceDataChanged) {
+            Write-Host '拒绝回退：请按迁移方案 §6 和切换手册执行写后安全回退流程，保全最新数据并完成隔离兼容演练后再使用 -ForceDataChanged。'
+            exit 3
         }
-
-        $meta = [IO.File]::ReadAllText($backupMetaPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        $baselineManifest = [IO.File]::ReadAllText($backupManifestPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        $backupBytes = [IO.File]::ReadAllBytes($backupBatPath)
-        $actualBackupSha = Get-FileSha256Hex $backupBatPath
-        if ($meta.originalBatSha256 -and ($actualBackupSha -cne [string]$meta.originalBatSha256)) {
-            Write-Host "拒绝回退：备份脚本 SHA-256 校验失败（期望 $($meta.originalBatSha256)，实际 $actualBackupSha）。"
-            exit 1
+        Write-Host '已指定 -ForceDataChanged，仅恢复入口脚本。'
+    }
+    Write-BytesAtomically $batPath $backup.Original $backup.Meta.switchedBatSha256
+    Write-Host "ROLLBACK_OK Target=PowerShell RestoredSha256=$($backup.Meta.originalBatSha256) DataChanged=$($diff.Changed) Forced=$([bool]$ForceDataChanged)"
+    exit 0
+} catch {
+    if ($Mode -in @('Preview', 'SwitchToCSharp') -and -not $publishVerified) { Write-Host 'PREVIEW_READY=False' }
+    Write-Host "操作失败：$($_.Exception.Message)"
+    exit 1
+} finally {
+    try {
+        if ($null -ne $traeHandle) { $traeHandle.Dispose() }
+    } finally {
+        try {
+            if ($null -ne $workbenchHandle) { $workbenchHandle.Dispose() }
+        } finally {
+            try { Exit-WorkbenchMutex $publishMutex } finally { Exit-WorkbenchMutex $cutoverMutex }
         }
-
-        $currentManifest = New-DataManifest $dataDir
-        $diff = Compare-DataManifest $baselineManifest $currentManifest
-        if ($diff.SensitiveDelta.Count -gt 0) {
-            Write-Host ("提示：检测到敏感项路径变化（未读取内容）：{0}" -f (($diff.SensitiveDelta | Select-Object -First 10) -join ', '))
-        }
-
-        if ($diff.Changed) {
-            $sampleList = New-Object System.Collections.Generic.List[string]
-            foreach ($p in ($diff.Added | Select-Object -First 5)) { $sampleList.Add("新增:$p") }
-            foreach ($p in ($diff.Modified | Select-Object -First 5)) { $sampleList.Add("修改:$p") }
-            foreach ($p in ($diff.Deleted | Select-Object -First 5)) { $sampleList.Add("删除:$p") }
-
-            Write-Host ("警告：检测到切换后 data/ 已发生变化（新增=$($diff.Added.Count)，修改=$($diff.Modified.Count)，删除=$($diff.Deleted.Count)）。")
-            if ($sampleList.Count -gt 0) {
-                Write-Host ("变更示例：{0}" -f ($sampleList -join '；'))
-            }
-
-            if (-not $ForceDataChanged) {
-                Write-Host '拒绝盲目回退！请按迁移方案 §6 写后安全回退流程操作：'
-                Write-Host '  1. 确认新版进程已彻底退出，且 data\.workbench.lock 与 data\usage\trae-sync.lock 已释放；'
-                Write-Host '  2. 先完整保全切换后的最新 data/ 快照，严禁用切换前备份直接覆盖新数据；'
-                Write-Host '  3. 在独立副本中验证旧版 PowerShell 工作台与最新数据的双向读写兼容；'
-                Write-Host '  4. 若存在结构损坏或格式差异，按稳定 ID 与三方差异核对增删改、提醒记录与游标，由所有者确认取舍；'
-                Write-Host '  5. 完成上述核对后，如需仅切回入口脚本（不改动 data/），请显式附加 -ForceDataChanged 重试。'
-                exit 3
-            }
-
-            Write-Host '已指定 -ForceDataChanged：仅原子恢复入口脚本，data/ 目录保持原状，请确保已保全最新数据快照并完成兼容验证。'
-        }
-
-        Write-BytesAtomically $batPath $backupBytes
-        $restoredSha = Get-FileSha256Hex $batPath
-        if ($restoredSha -cne $actualBackupSha) {
-            Write-Host "回退校验失败：恢复后脚本 SHA-256 与备份不一致（$restoredSha != $actualBackupSha）。"
-            exit 1
-        }
-
-        Write-Host ("ROLLBACK_OK Target=PowerShell RestoredSha256={0} DataChanged={1} Forced={2}" -f $restoredSha, $diff.Changed, [bool]$ForceDataChanged)
-        exit 0
     }
 }
