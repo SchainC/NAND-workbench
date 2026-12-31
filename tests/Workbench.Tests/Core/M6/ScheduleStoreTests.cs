@@ -53,6 +53,35 @@ namespace Workbench.Tests.Core.M6
         }
 
         [Fact]
+        public void SaveToAndSaveDraft_KeepLongLegacyChineseIdsReadableByBothSerializers()
+        {
+            const int limit = 4 * 1024 * 1024;
+            SchedulePlan legacyPlan = SamplePlan();
+            legacyPlan.Rows[0].Id = new string('测', 750_000);
+            string directory = Directory.CreateDirectory(temp.PathFor("schedules")).FullName;
+            string legacyPath = Path.Combine(directory, "plan-legacy-long.json");
+            WriteLegacy(legacyPlan, legacyPath);
+            Assert.True(new FileInfo(legacyPath).Length < limit);
+
+            SchedulePlan read = store.Read(legacyPath);
+            AssertPlan(read, legacyPlan);
+            Assert.True(store.ContentEquals(legacyPlan, legacyPath));
+            Assert.Equal(legacyPath, store.FindIdentical(legacyPlan, template: false));
+
+            string resavedPath = Path.Combine(directory, "plan-resaved-long.json");
+            store.SaveTo(read, resavedPath);
+            store.SaveDraft(read);
+
+            foreach (string path in new[] { resavedPath, store.Draft })
+            {
+                Assert.True(new FileInfo(path).Length <= limit);
+                AssertPlan(store.Read(path), legacyPlan);
+                using var output = File.OpenRead(path);
+                AssertPlan(Assert.IsType<SchedulePlan>(LegacySerializer().ReadObject(output)), legacyPlan);
+            }
+        }
+
+        [Fact]
         public void ReadsIsoTimestampsWithoutShiftingTheirWrittenCalendarDates()
         {
             string path = temp.PathFor("iso.json");
@@ -140,6 +169,49 @@ namespace Workbench.Tests.Core.M6
             AssertPlan(store.Read(store.Draft), last);
             AssertPlan(store.Read(store.Draft + ".bak"), next);
             Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(store.Draft)!, "*.tmp"));
+        }
+
+        [Fact]
+        public void Save_RejectsFourMiBPlusOneBeforeWritingAndPreservesDraftAndBackup()
+        {
+            const int limit = 4 * 1024 * 1024;
+            SchedulePlan v1 = SamplePlan();
+            SchedulePlan v2 = v1.Clone();
+            v2.Name = "第二版";
+            v2.Rows[0].Id = "row-v2";
+            store.SaveDraft(v1);
+            store.SaveDraft(v2);
+            string backup = store.Draft + ".bak";
+            byte[] v2Bytes = File.ReadAllBytes(store.Draft);
+            byte[] v1Bytes = File.ReadAllBytes(backup);
+
+            SchedulePlan atLimit = v2.Clone();
+            // Replacing an ASCII ID changes the UTF-8 file size by one byte per added character.
+            atLimit.Rows[0].Id = new string('x', limit - v2Bytes.Length + v2.Rows[0].Id.Length);
+            string boundaryPath = temp.PathFor("at-limit.json");
+            store.SaveTo(atLimit, boundaryPath);
+            Assert.Equal(limit, new FileInfo(boundaryPath).Length);
+            AssertPlan(store.Read(boundaryPath), atLimit);
+
+            SchedulePlan oversized = atLimit.Clone();
+            oversized.Rows[0].Id += "x";
+            string newPath = temp.PathFor(Path.Combine("schedules", "plan-oversized.json"));
+            Assert.Contains("过大", Assert.Throws<InvalidDataException>(() => store.SaveDraft(oversized)).Message);
+            Assert.Contains("过大", Assert.Throws<InvalidDataException>(() => store.SaveDraft(oversized)).Message);
+            Assert.Contains("过大", Assert.Throws<InvalidDataException>(() => store.SaveCopy(oversized, false)).Message);
+            Assert.Contains("过大", Assert.Throws<InvalidDataException>(() => store.SaveTo(oversized, newPath)).Message);
+
+            Assert.Equal(v2Bytes, File.ReadAllBytes(store.Draft));
+            Assert.Equal(v1Bytes, File.ReadAllBytes(backup));
+            AssertPlan(store.Read(store.Draft), v2);
+            AssertPlan(store.Read(backup), v1);
+            Assert.False(File.Exists(newPath));
+            Assert.Empty(store.Files(false));
+            Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(store.Draft)!, "*.tmp"));
+
+            var freshStore = new ScheduleStore(temp.PathFor("fresh-state"));
+            Assert.Contains("过大", Assert.Throws<InvalidDataException>(() => freshStore.SaveDraft(oversized)).Message);
+            Assert.False(Directory.Exists(Path.GetDirectoryName(freshStore.Draft)));
         }
 
         [Fact]

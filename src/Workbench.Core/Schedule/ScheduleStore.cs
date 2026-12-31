@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Workbench.Core.Shell;
@@ -15,6 +16,7 @@ namespace Workbench.Core.Schedule
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             AllowDuplicateProperties = false,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
             Converters = { new ScheduleDateConverter() }
         };
 
@@ -103,8 +105,16 @@ namespace Workbench.Core.Schedule
             ReparsePointGuard.ValidatePath(directory);
             string target = Path.GetFullPath(path);
             ReparsePointGuard.ValidatePath(target);
+            byte[] bytes = SerializeWithinLimit(plan);
             Directory.CreateDirectory(directory);
-            ScheduleFileWriter.WriteAtomically(target, stream => JsonSerializer.Serialize(stream, plan, JsonOptions), target + ".bak");
+            ScheduleFileWriter.WriteAtomically(target, stream => stream.Write(bytes, 0, bytes.Length), target + ".bak");
+        }
+
+        private static byte[] SerializeWithinLimit(SchedulePlan plan)
+        {
+            using var output = new ScheduleJsonBuffer();
+            JsonSerializer.Serialize(output, plan, JsonOptions);
+            return output.ToArray();
         }
 
         public void SaveDraft(SchedulePlan plan) => SaveTo(plan, Draft);
@@ -131,6 +141,22 @@ namespace Workbench.Core.Schedule
                 File.Delete(backup);
             if (File.Exists(target))
                 File.Delete(target);
+        }
+
+        private sealed class ScheduleJsonBuffer : MemoryStream
+        {
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                long end = Position + count;
+                if (end > MaxFileBytes)
+                    throw new InvalidDataException("排期文件过大。");
+
+                // Keep MemoryStream's doubling strategy within the file limit.
+                if (end > Capacity && Capacity > MaxFileBytes / 2)
+                    Capacity = MaxFileBytes;
+
+                base.Write(buffer, offset, count);
+            }
         }
 
         private sealed class ScheduleDateConverter : JsonConverter<DateTime>
