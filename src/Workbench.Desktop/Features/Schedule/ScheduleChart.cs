@@ -127,6 +127,7 @@ namespace Workbench.Desktop.Features.Schedule
             {
                 CancelInteraction();
                 hoverLockRow = -1;
+                if (ToolTip != null) ToolTip = null;
                 bool reset = !hasRange || (plan != null && value != null && !String.Equals(plan.Name, value.Name, StringComparison.Ordinal));
                 bool startChanged = value != null && hasRange && value.Start.Date != lastPlanStart;
                 plan = value;
@@ -781,6 +782,7 @@ namespace Workbench.Desktop.Features.Schedule
                 dragging = panning = moved = false;
                 pendingToggle = pendingCollapse = false;
                 hoverLockRow = -1;
+                if (ToolTip != null) ToolTip = null;
                 autoScroll.Stop();
                 previewPlan = null;
                 previewRows = null;

@@ -81,23 +81,22 @@ namespace Workbench.Desktop.Shell
         public static int GetTokenScore(QuickJumpItem item, string token)
         {
             if (item == null) throw new ArgumentNullException(nameof(item));
-            if (string.IsNullOrEmpty(token)) return -1;
 
-            string tok = token.ToLowerInvariant();
+            string tok = (token ?? string.Empty).ToLowerInvariant();
             string title = item.Title.ToLowerInvariant();
             string compactTitle = title.Replace(" ", string.Empty);
             string group = item.Group.ToLowerInvariant();
             string initials = item.Initials.ToLowerInvariant();
             string keywords = item.Keywords.ToLowerInvariant();
 
-            if (string.Equals(title, tok, StringComparison.Ordinal) ||
-                string.Equals(compactTitle, tok, StringComparison.Ordinal))
+            if (string.Equals(title, tok, StringComparison.CurrentCulture) ||
+                string.Equals(compactTitle, tok, StringComparison.CurrentCulture))
             {
                 return 120;
             }
 
-            if (title.StartsWith(tok, StringComparison.Ordinal) ||
-                compactTitle.StartsWith(tok, StringComparison.Ordinal))
+            if (title.StartsWith(tok, StringComparison.CurrentCulture) ||
+                compactTitle.StartsWith(tok, StringComparison.CurrentCulture))
             {
                 return 105;
             }
@@ -105,15 +104,15 @@ namespace Workbench.Desktop.Shell
             string[] initialParts = initials.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string part in initialParts)
             {
-                if (string.Equals(part, tok, StringComparison.Ordinal)) return 102;
-                if (part.StartsWith(tok, StringComparison.Ordinal)) return 96;
+                if (string.Equals(part, tok, StringComparison.CurrentCulture)) return 102;
+                if (part.StartsWith(tok, StringComparison.CurrentCulture)) return 96;
             }
 
             string[] keywordParts = keywords.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string part in keywordParts)
             {
-                if (string.Equals(part, tok, StringComparison.Ordinal)) return 94;
-                if (part.StartsWith(tok, StringComparison.Ordinal)) return 88;
+                if (string.Equals(part, tok, StringComparison.CurrentCulture)) return 94;
+                if (part.StartsWith(tok, StringComparison.CurrentCulture)) return 88;
             }
 
             if (title.Contains(tok, StringComparison.Ordinal) ||

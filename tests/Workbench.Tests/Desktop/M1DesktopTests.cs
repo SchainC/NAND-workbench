@@ -2774,6 +2774,13 @@ namespace Workbench.Tests.Desktop
                 toolsHits.Select(i => i.PageId).ToArray());
 
             Assert.Empty(QuickJumpCatalog.Search("zzzzzz"));
+            IReadOnlyList<QuickJumpItem> softHyphenAll = QuickJumpCatalog.Search("\u00AD");
+            Assert.Equal(
+                QuickJumpCatalog.All.Select(i => i.PageId).ToArray(),
+                softHyphenAll.Select(i => i.PageId).ToArray());
+            IReadOnlyList<QuickJumpItem> softHyphenPq = QuickJumpCatalog.Search("p\u00ADq");
+            Assert.Equal(new[] { WorkbenchPageId.Schedule }, softHyphenPq.Select(i => i.PageId).ToArray());
+            Assert.Equal(105, QuickJumpCatalog.GetTokenScore(QuickJumpCatalog.All[0], string.Empty));
             Assert.Equal(0, QuickJumpCatalog.TestSubsequence("abcd", string.Empty));
             Assert.Equal(-1, QuickJumpCatalog.TestSubsequence("ab", "abc"));
             Assert.Equal(3, QuickJumpCatalog.TestSubsequence("xaxb", "ab"));

@@ -262,8 +262,17 @@ namespace Workbench.Tests.Desktop
 
                 h.Position(lockX, lockY);
                 Assert.Equal(0, h.Field("hoverLockRow"));
+                Assert.NotNull(h.Surface.ToolTip);
                 h.Chart.SetPlan(h.Current, ScheduleEngine.Calculate(h.Current));
                 Assert.Equal(-1, h.Field("hoverLockRow"));
+                Assert.Null(h.Surface.ToolTip);
+
+                h.Position(lockX, lockY);
+                Assert.Equal(0, h.Field("hoverLockRow"));
+                Assert.NotNull(h.Surface.ToolTip);
+                h.Invoke("CancelInteraction");
+                Assert.Equal(-1, h.Field("hoverLockRow"));
+                Assert.Null(h.Surface.ToolTip);
 
                 int before = h.Edits, doubleBefore = h.DoubleEdits, lockBefore = lockToggles;
                 h.Click(lockX, lockY);
@@ -326,6 +335,7 @@ namespace Workbench.Tests.Desktop
 
                     clickRowTwoLock();
                     Assert.True(LineAt(view.ScheduleGridControl, 1).Locked);
+                    Assert.Null(((FrameworkElement)surface).ToolTip);
                     Assert.Contains("已固定该项时间", Find<TextBlock>(view, "ScheduleHint").Text);
                     string lockedJson = File.ReadAllText(draft, Encoding.UTF8).Replace(" ", String.Empty);
                     Assert.Contains("\"Locked\":true", lockedJson);
