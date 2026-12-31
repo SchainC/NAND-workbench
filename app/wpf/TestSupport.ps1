@@ -1106,9 +1106,10 @@ function Invoke-WbUsedBlocksSmokeTest {
     $s = $script:UsedBlocks
     $u = $s.Ui
     $r.DllLoaded = [bool]('Workbench.UsedBlocks.UsedBlockEngine' -as [type])
-    $navParent = $script:Ui.NavLinks.Parent
-    $r.LinksAdjacentSettings = ($navParent.Children.IndexOf($script:Ui.NavSettings) -eq ($navParent.Children.IndexOf($script:Ui.NavLinks) + 1))
-    $r.NavPlacementOk = ($navParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($navParent.Children.IndexOf($script:Ui.NavBake) + 1))
+    $dailyParent = $script:Ui.NavLinks.Parent
+    $toolsParent = $script:Ui.NavUsedBlocks.Parent
+    $r.LinksAdjacentSettings = ($dailyParent -eq $script:Ui.NavTodo.Parent -and $dailyParent -eq $script:Ui.NavUsage.Parent -and $script:Ui.NavSettings.Parent -eq $script:Ui.SidebarFooterPanel)
+    $r.NavPlacementOk = ($toolsParent -eq $script:Ui.NavBake.Parent -and $toolsParent.Children.IndexOf($script:Ui.NavUsedBlocks) -eq ($toolsParent.Children.IndexOf($script:Ui.NavBake) + 1))
     $r.InitialStateOk = ($null -eq $s.Plan -and -not $u.Export.IsEnabled -and -not $u.OpenOutput.IsEnabled -and $script:PagesLoaded['UsedBlocks'])
 
     $dir = Join-Path $script:StateDir 'ubl-smoke'
@@ -1266,10 +1267,9 @@ function Run-Smoke {
         }
         else { Show-Page $parts[0] }
         if ($parts.Count -ge 4 -and $parts[3] -eq 'links' -and $parts[0] -eq 'Links') {
-            $navParent = $script:Ui.NavLinks.Parent
-            $linksIdx = $navParent.Children.IndexOf($script:Ui.NavLinks)
-            $settingsIdx = $navParent.Children.IndexOf($script:Ui.NavSettings)
-            $navAboveSettings = ($linksIdx -ge 0 -and $settingsIdx -eq ($linksIdx + 1))
+            $dailyParent = $script:Ui.NavLinks.Parent
+            $linksIdx = $dailyParent.Children.IndexOf($script:Ui.NavLinks)
+            $navAboveSettings = ($linksIdx -ge 0 -and $dailyParent -eq $script:Ui.NavTodo.Parent -and $dailyParent -eq $script:Ui.NavUsage.Parent -and $script:Ui.NavSettings.Parent -eq $script:Ui.SidebarFooterPanel)
             $initialEmpty = ($script:Links.Items.Count -eq 0 -and
                 $script:Ui.LinksEmptyCard.Visibility -eq 'Visible' -and
                 $script:Ui.LinksColumnsHost.Visibility -eq 'Collapsed' -and

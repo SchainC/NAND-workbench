@@ -109,27 +109,15 @@
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SidebarSectionLabel" Grid.Column="0" Text="工作区" Style="{StaticResource Text.Caption}" FontWeight="Medium" VerticalAlignment="Center"/>
+                <TextBlock x:Name="SidebarSectionLabel" Grid.Column="0" Text="日常工作区" Style="{StaticResource Text.Caption}" FontWeight="Medium" VerticalAlignment="Center"/>
               </Grid>
-              <StackPanel>
+              <StackPanel x:Name="SidebarDailyGroup">
                 <RadioButton x:Name="NavOverview" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Overview"
                              ToolTip="总览 (Ctrl+1)" AutomationProperties.Name="总览">
                   <TextBlock x:Name="NavTextOverview" Text="总览" FontSize="12.5"/>
                 </RadioButton>
-                <RadioButton x:Name="NavNand" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Nand"
-                             ToolTip="NAND 计时 (Ctrl+2)" AutomationProperties.Name="NAND 计时">
-                  <TextBlock x:Name="NavTextNand" Text="NAND 计时" FontSize="12.5"/>
-                </RadioButton>
-                <RadioButton x:Name="NavBake" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Bake"
-                             ToolTip="Bake 取样 (Ctrl+3)" AutomationProperties.Name="Bake 取样">
-                  <TextBlock x:Name="NavTextBake" Text="Bake 取样" FontSize="12.5"/>
-                </RadioButton>
-                <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="UsedBlocks"
-                             ToolTip="Block 清单 (Ctrl+4)" AutomationProperties.Name="Block 清单">
-                  <TextBlock x:Name="NavTextUsedBlocks" Text="Block 清单" FontSize="12.5"/>
-                </RadioButton>
                 <RadioButton x:Name="NavTodo" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Todo"
-                             ToolTip="待办 (Ctrl+5)" AutomationProperties.Name="待办">
+                             ToolTip="待办 (Ctrl+2)" AutomationProperties.Name="待办">
                   <Grid>
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*"/>
@@ -142,29 +130,47 @@
                     </Border>
                   </Grid>
                 </RadioButton>
+                <RadioButton x:Name="NavLinks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Links"
+                             ToolTip="常用网址 (Ctrl+3)" AutomationProperties.Name="常用网址">
+                  <TextBlock x:Name="NavTextLinks" Text="常用网址" FontSize="12.5"/>
+                </RadioButton>
+                <RadioButton x:Name="NavUsage" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Usage"
+                             ToolTip="AI 用量 (Ctrl+4)" AutomationProperties.Name="AI 用量">
+                  <TextBlock x:Name="NavTextUsage" Text="AI 用量" FontSize="12.5"/>
+                </RadioButton>
+              </StackPanel>
+              <Grid x:Name="SidebarToolsHeader" Margin="8,12,0,6">
+                <TextBlock x:Name="SidebarToolsLabel" Text="工程工具" Style="{StaticResource Text.Caption}" FontWeight="Medium" VerticalAlignment="Center"/>
+              </Grid>
+              <StackPanel x:Name="SidebarToolsGroup">
+                <RadioButton x:Name="NavNand" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Nand"
+                             ToolTip="NAND 计时 (Ctrl+5)" AutomationProperties.Name="NAND 计时">
+                  <TextBlock x:Name="NavTextNand" Text="NAND 计时" FontSize="12.5"/>
+                </RadioButton>
+                <RadioButton x:Name="NavBake" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Bake"
+                             ToolTip="Bake 取样 (Ctrl+6)" AutomationProperties.Name="Bake 取样">
+                  <TextBlock x:Name="NavTextBake" Text="Bake 取样" FontSize="12.5"/>
+                </RadioButton>
+                <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="UsedBlocks"
+                             ToolTip="Block 清单 (Ctrl+7)" AutomationProperties.Name="Block 清单">
+                  <TextBlock x:Name="NavTextUsedBlocks" Text="Block 清单" FontSize="12.5"/>
+                </RadioButton>
                 <RadioButton x:Name="NavSchedule" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Schedule"
-                             ToolTip="项目排期 (Ctrl+6)" AutomationProperties.Name="项目排期">
+                             ToolTip="项目排期 (Ctrl+8)" AutomationProperties.Name="项目排期">
                   <TextBlock x:Name="NavTextSchedule" Text="项目排期" FontSize="12.5"/>
                 </RadioButton>
                 <RadioButton x:Name="NavDppm" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Dppm"
-                             ToolTip="DPPM 计算 (Ctrl+7)" AutomationProperties.Name="DPPM 计算">
+                             ToolTip="DPPM 计算 (Ctrl+9)" AutomationProperties.Name="DPPM 计算">
                   <TextBlock x:Name="NavTextDppm" Text="DPPM 计算" FontSize="12.5"/>
-                </RadioButton>
-                <RadioButton x:Name="NavUsage" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Usage"
-                             ToolTip="AI 用量 (Ctrl+8)" AutomationProperties.Name="AI 用量">
-                  <TextBlock x:Name="NavTextUsage" Text="AI 用量" FontSize="12.5"/>
-                </RadioButton>
-                <RadioButton x:Name="NavLinks" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Links"
-                             ToolTip="常用网址 (Ctrl+9)" AutomationProperties.Name="常用网址">
-                  <TextBlock x:Name="NavTextLinks" Text="常用网址" FontSize="12.5"/>
-                </RadioButton>
-                <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings"
-                             ToolTip="设置 (Ctrl+0)" AutomationProperties.Name="设置">
-                  <TextBlock x:Name="NavTextSettings" Text="设置" FontSize="12.5"/>
                 </RadioButton>
               </StackPanel>
             </StackPanel>
             <StackPanel x:Name="SidebarFooterPanel" Grid.Row="2" Margin="10,0,10,12">
+              <Border Height="1" Background="{DynamicResource Brush.Line}" Margin="4,0,4,8"/>
+              <RadioButton x:Name="NavSettings" GroupName="Nav" Style="{StaticResource Button.Nav}" Tag="Settings"
+                           Margin="0,0,0,6" ToolTip="设置 (Ctrl+,)" AutomationProperties.Name="设置">
+                <TextBlock x:Name="NavTextSettings" Text="设置" FontSize="12.5"/>
+              </RadioButton>
               <Button x:Name="ThemeToggle" Content="深色主题" Style="{StaticResource Button.Subtle}"
                       Height="32" Padding="10,0" BorderBrush="{DynamicResource Brush.Border}"
                       ToolTip="切换浅色 / 深色主题" AutomationProperties.Name="切换主题">
@@ -398,6 +404,113 @@
           <TextBlock x:Name="StatusRight" Grid.Column="1" Text="" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="10,0,0,0"/>
         </Grid>
       </Border>
+
+      <!-- ==================== 快速跳转浮层 (Ctrl+K) ==================== -->
+      <Grid x:Name="QuickJumpOverlay" Grid.Row="1" Grid.RowSpan="3" Panel.ZIndex="90"
+            Visibility="Collapsed" Background="#48000000">
+        <Border x:Name="QuickJumpCard" Width="440" MaxHeight="492" Margin="0,44,0,0"
+                VerticalAlignment="Top" HorizontalAlignment="Center"
+                Background="{DynamicResource Brush.Surface}" BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1" CornerRadius="10" SnapsToDevicePixels="True">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.22" Color="#000000"/>
+          </Border.Effect>
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="1"/>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="1"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="12,10,12,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                         Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="2,0,8,0"/>
+              <Grid Grid.Column="1">
+                <TextBox x:Name="QuickJumpInput" BorderThickness="0" Background="Transparent"
+                         Foreground="{DynamicResource Brush.Text}" CaretBrush="{DynamicResource Brush.Accent}"
+                         FontSize="13.5" Padding="0,2" VerticalContentAlignment="Center"
+                         AutomationProperties.Name="快速跳转搜索"/>
+                <TextBlock x:Name="QuickJumpPlaceholder" Text="搜索页面（支持中文 / 英文 / 拼音首字母）..."
+                           Foreground="{DynamicResource Brush.TextMuted}" FontSize="13"
+                           VerticalAlignment="Center" IsHitTestVisible="False"/>
+              </Grid>
+              <Border Grid.Column="2" Background="{DynamicResource Brush.SurfaceSubtle}"
+                      BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1"
+                      CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="Esc" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
+              </Border>
+            </Grid>
+            <Border Grid.Row="1" Background="{DynamicResource Brush.Line}"/>
+            <Grid Grid.Row="2" MinHeight="48">
+              <ListBox x:Name="QuickJumpList" BorderThickness="0" Background="Transparent"
+                       Padding="6" MaxHeight="392" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                       AutomationProperties.Name="快速跳转结果">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="Padding" Value="10,6"/>
+                    <Setter Property="Margin" Value="0,1"/>
+                    <Setter Property="Cursor" Value="Hand"/>
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                          <Border x:Name="ItemBd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                              <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                                 Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                      <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" FontWeight="Medium"
+                                 Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="2" Text="{Binding Group}" FontSize="11"
+                                 Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="8,0,10,0"/>
+                      <Border Grid.Column="3" Background="{DynamicResource Brush.SurfaceSubtle}"
+                              BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1"
+                              CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Shortcut}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
+                      </Border>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock x:Name="QuickJumpEmpty" Text="未找到匹配页面" Style="{StaticResource Text.Caption}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </Grid>
+            <Border Grid.Row="3" Background="{DynamicResource Brush.Line}"/>
+            <DockPanel Grid.Row="4" Margin="12,6,12,7">
+              <TextBlock Text="↑↓ 选择  ·  Enter 跳转  ·  Esc 关闭" Style="{StaticResource Text.Caption}" FontSize="11"/>
+            </DockPanel>
+          </Grid>
+        </Border>
+      </Grid>
     </Grid>
   </Border>
 </Window>

@@ -704,6 +704,7 @@ function Get-SelectedTodo {
 
 function Show-Page([string]$Name) {
     if ($Name -notin @('Overview', 'Nand', 'Bake', 'Todo', 'Settings', 'Dppm', 'Usage', 'Links', 'UsedBlocks', 'Schedule')) { return }
+    if ($script:Ui.QuickJumpOverlay -and $script:Ui.QuickJumpOverlay.Visibility -eq 'Visible') { Close-QuickJump }
     if ($script:CurrentPage -eq 'Usage' -and $Name -ne 'Usage') { Set-WbUsagePageVisible $false }
     if ($script:CurrentPage -eq 'Links' -and $Name -ne 'Links' -and (Get-Command Flush-WbLinksSearch -ErrorAction SilentlyContinue)) {
         Flush-WbLinksSearch
@@ -5131,7 +5132,8 @@ function Hide-Strip { $script:Ui.StripPanel.Visibility = 'Collapsed' }
 # ------------------------------ 主窗口接线 ------------------------------
 $script:UiNamesShell = @(
     'RootLayout', 'TitleBar', 'TitleBarHint', 'WinMinimize', 'WinMaximize', 'WinClose',
-    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
+    'SidebarColumn', 'SidebarNavPanel', 'SidebarHeaderRow', 'SidebarSectionLabel', 'SidebarDailyGroup', 'SidebarToolsHeader', 'SidebarToolsLabel', 'SidebarToolsGroup',
+    'SidebarToggle', 'SidebarToggleDivider', 'SidebarToggleChevron', 'SidebarToggleChevronCollapsed',
     'SidebarFooterPanel', 'SidebarFooterCaption',
     'NavOverview', 'NavNand', 'NavBake', 'NavUsedBlocks', 'NavSchedule', 'NavTodo', 'NavSettings', 'NavDppm', 'NavUsage', 'NavLinks',
     'NavTextOverview', 'NavTextNand', 'NavTextBake', 'NavTextUsedBlocks', 'NavTextSchedule', 'NavTextTodo', 'NavTextSettings', 'NavTextDppm', 'NavTextUsage', 'NavTextLinks',
@@ -5143,7 +5145,8 @@ $script:UiNamesShell = @(
     'OvPersonalRow', 'OvSplitterRow', 'OvTestRow', 'OvTestTitle', 'OvTestCard', 'OvPersonalTitle', 'OvPersonalCard',
     'OverviewGrid', 'OverviewTestGrid', 'OverviewEmpty', 'OverviewTestEmpty',
     'PageNand', 'PageBake', 'PageUsedBlocks', 'PageSchedule', 'PageTodo', 'PageSettings', 'PageDppm', 'PageUsage', 'PageLinks',
-    'StatusText', 'StatusRight'
+    'StatusText', 'StatusRight',
+    'QuickJumpOverlay', 'QuickJumpCard', 'QuickJumpInput', 'QuickJumpPlaceholder', 'QuickJumpList', 'QuickJumpEmpty'
 )
 $script:UiNamesByPage = @{
     Nand = @(
@@ -5433,6 +5436,151 @@ function Ensure-PageLoaded([string]$PageName, [switch]$MountOnly, [switch]$Prepa
     }
 }
 
+$script:QuickJumpPrevFocus = $null
+$script:QuickJumpCatalog = $null
+
+function Get-QuickJumpCatalog {
+    if ($script:QuickJumpCatalog) { return $script:QuickJumpCatalog }
+    $script:QuickJumpCatalog = @(
+        [pscustomobject]@{ Page = 'Overview';   Title = '总览';       Group = '日常工作区'; Shortcut = 'Ctrl+1'; Icon = [string][char]0xE80F; Initials = 'zl rcgzq sy';        Keywords = 'overview zonglan home shouye dashboard 首页 主页 日常 工作区' }
+        [pscustomobject]@{ Page = 'Todo';       Title = '待办';       Group = '日常工作区'; Shortcut = 'Ctrl+2'; Icon = [string][char]0xE73A; Initials = 'db rw rcgzq';        Keywords = 'todo daiban task renwu shixiang 任务 事项 提醒 日常 工作区' }
+        [pscustomobject]@{ Page = 'Links';      Title = '常用网址';   Group = '日常工作区'; Shortcut = 'Ctrl+3'; Icon = [string][char]0xE71B; Initials = 'cywz wz sq rcgzq';   Keywords = 'links url changyongwangzhi wangzhi bookmark shuqian lianjie 书签 链接 日常 工作区' }
+        [pscustomobject]@{ Page = 'Usage';      Title = 'AI 用量';    Group = '日常工作区'; Shortcut = 'Ctrl+4'; Icon = [string][char]0xE9D2; Initials = 'aiyl yl rcgzq';      Keywords = 'usage ai aiyongliang yongliang claude trae token cost edu feiyong 额度 费用 日常 工作区' }
+        [pscustomobject]@{ Page = 'Nand';       Title = 'NAND 计时';  Group = '工程工具';   Shortcut = 'Ctrl+5'; Icon = [string][char]0xE916; Initials = 'nandjs ndjs js gcgj'; Keywords = 'nand jishi timing session eta rz rizhi shijian 日志 时间 工程 工具' }
+        [pscustomobject]@{ Page = 'Bake';       Title = 'Bake 取样';  Group = '工程工具';   Shortcut = 'Ctrl+6'; Icon = [string][char]0xE9CA; Initials = 'bakeqy bkqy qy hk gcgj'; Keywords = 'bake quyang sample hongkao gaowen 烘烤 高温 工程 工具' }
+        [pscustomobject]@{ Page = 'UsedBlocks'; Title = 'Block 清单'; Group = '工程工具';   Shortcut = 'Ctrl+7'; Icon = [string][char]0xE8A5; Initials = 'blockqd bqd qd blk ub gcgj'; Keywords = 'usedblocks block qingdan die ce csv huaikuai yiyong 坏块 已用 工程 工具' }
+        [pscustomobject]@{ Page = 'Schedule';   Title = '项目排期';   Group = '工程工具';   Shortcut = 'Ctrl+8'; Icon = [string][char]0xE787; Initials = 'xmpq pq gt gcgj';    Keywords = 'schedule xiangmupaiqi paiqi gantt gante jihua richeng 甘特图 计划 日程 工程 工具' }
+        [pscustomobject]@{ Page = 'Dppm';       Title = 'DPPM 计算';  Group = '工程工具';   Shortcut = 'Ctrl+9'; Icon = [string][char]0xE8EF; Initials = 'dppmjs dpjs js cy gcgj'; Keywords = 'dppm jisuan ppm chouyang zhixin lianglv 抽样 置信 良率 工程 工具' }
+        [pscustomobject]@{ Page = 'Settings';   Title = '设置';       Group = '系统';       Shortcut = 'Ctrl+,'; Icon = [string][char]0xE713; Initials = 'sz pz xt';           Keywords = 'settings shezhi config cfg peizhi pianhao mulu tongbu 配置 偏好 目录 同步 系统' }
+    )
+    return $script:QuickJumpCatalog
+}
+
+function Test-QuickJumpSubsequence([string]$Text, [string]$Needle) {
+    if ([string]::IsNullOrEmpty($Needle)) { return 0 }
+    if ([string]::IsNullOrEmpty($Text) -or $Needle.Length -gt $Text.Length) { return -1 }
+    $ti = 0
+    $first = -1
+    $gaps = 0
+    for ($ni = 0; $ni -lt $Needle.Length; $ni++) {
+        $ch = $Needle[$ni]
+        $idx = $Text.IndexOf($ch, $ti)
+        if ($idx -lt 0) { return -1 }
+        if ($first -lt 0) { $first = $idx } else { $gaps += ($idx - $ti) }
+        $ti = $idx + 1
+    }
+    return ($first * 2 + $gaps)
+}
+
+function Get-QuickJumpTokenScore($Item, [string]$Token) {
+    $title = $Item.Title.ToLowerInvariant()
+    $compactTitle = $title.Replace(' ', '')
+    $group = $Item.Group.ToLowerInvariant()
+    $initials = $Item.Initials.ToLowerInvariant()
+    $keywords = $Item.Keywords.ToLowerInvariant()
+
+    if ($title -eq $Token -or $compactTitle -eq $Token) { return 120 }
+    if ($title.StartsWith($Token) -or $compactTitle.StartsWith($Token)) { return 105 }
+    foreach ($part in $initials.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq $Token) { return 102 }
+        if ($part.StartsWith($Token)) { return 96 }
+    }
+    foreach ($part in $keywords.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq $Token) { return 94 }
+        if ($part.StartsWith($Token)) { return 88 }
+    }
+    if ($title.Contains($Token) -or $compactTitle.Contains($Token)) { return 82 }
+    if ($group.Contains($Token)) { return 72 }
+    if ($keywords.Contains($Token)) { return 68 }
+    $subTitle = Test-QuickJumpSubsequence $compactTitle $Token
+    if ($subTitle -ge 0) { return [Math]::Max(40, 62 - $subTitle) }
+    foreach ($part in $initials.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+        $subInit = Test-QuickJumpSubsequence $part $Token
+        if ($subInit -ge 0) { return [Math]::Max(36, 58 - $subInit) }
+    }
+    foreach ($part in $keywords.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+        $subKw = Test-QuickJumpSubsequence $part $Token
+        if ($subKw -ge 0) { return [Math]::Max(30, 52 - $subKw) }
+    }
+    return -1
+}
+
+function Search-QuickJumpItems([string]$Query) {
+    $catalog = Get-QuickJumpCatalog
+    $trimmed = if ($null -eq $Query) { '' } else { $Query.Trim().ToLowerInvariant() }
+    if ([string]::IsNullOrEmpty($trimmed)) { return @($catalog) }
+    $tokens = @($trimmed.Split(@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries))
+    $scored = New-Object System.Collections.Generic.List[object]
+    for ($idx = 0; $idx -lt $catalog.Count; $idx++) {
+        $item = $catalog[$idx]
+        $total = 0
+        $ok = $true
+        foreach ($tok in $tokens) {
+            $s = Get-QuickJumpTokenScore $item $tok
+            if ($s -lt 0) { $ok = $false; break }
+            $total += $s
+        }
+        if ($ok) {
+            [void]$scored.Add([pscustomobject]@{ Item = $item; Score = $total; Order = $idx })
+        }
+    }
+    return @($scored | Sort-Object -Property @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'Order'; Descending = $false } | ForEach-Object { $_.Item })
+}
+
+function Update-QuickJumpResults([string]$Query) {
+    $u = $script:Ui
+    if (-not $u.QuickJumpList) { return }
+    $hits = @(Search-QuickJumpItems $Query)
+    $u.QuickJumpList.ItemsSource = $hits
+    if ($u.QuickJumpPlaceholder) {
+        $u.QuickJumpPlaceholder.Visibility = $(if ([string]::IsNullOrEmpty($Query)) { 'Visible' } else { 'Collapsed' })
+    }
+    if ($u.QuickJumpEmpty) {
+        $u.QuickJumpEmpty.Visibility = $(if ($hits.Count -eq 0) { 'Visible' } else { 'Collapsed' })
+    }
+    if ($hits.Count -gt 0) {
+        $u.QuickJumpList.SelectedIndex = 0
+        $u.QuickJumpList.ScrollIntoView($hits[0])
+    }
+}
+
+function Open-QuickJump {
+    $u = $script:Ui
+    if (-not $u.QuickJumpOverlay) { return }
+    $script:QuickJumpPrevFocus = [System.Windows.Input.Keyboard]::FocusedElement
+    $u.QuickJumpOverlay.Visibility = 'Visible'
+    $u.QuickJumpInput.Text = ''
+    Update-QuickJumpResults ''
+    [void]$u.QuickJumpInput.Focus()
+    $script:Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, [Action] {
+            if ($script:Ui.QuickJumpOverlay -and $script:Ui.QuickJumpOverlay.Visibility -eq 'Visible') {
+                [void]$script:Ui.QuickJumpInput.Focus()
+                $script:Ui.QuickJumpInput.SelectAll()
+            }
+        }) | Out-Null
+}
+
+function Close-QuickJump([bool]$RestoreFocus = $false) {
+    $u = $script:Ui
+    if (-not $u.QuickJumpOverlay) { return }
+    $u.QuickJumpOverlay.Visibility = 'Collapsed'
+    if ($RestoreFocus -and $script:QuickJumpPrevFocus) {
+        try { [void]$script:QuickJumpPrevFocus.Focus() } catch { }
+    }
+    $script:QuickJumpPrevFocus = $null
+}
+
+function Invoke-QuickJumpSelection {
+    $u = $script:Ui
+    if (-not $u.QuickJumpList) { return }
+    $sel = $u.QuickJumpList.SelectedItem
+    if (-not $sel -and $u.QuickJumpList.Items.Count -gt 0) { $sel = $u.QuickJumpList.Items[0] }
+    if ($sel -and $sel.Page) {
+        Close-QuickJump -RestoreFocus $false
+        Show-Page ([string]$sel.Page)
+    }
+}
+
 function Initialize-ShellAndOverview {
     $u = $script:Ui
     foreach ($pair in @(@('NavOverview', 'Overview'), @('NavNand', 'Nand'), @('NavBake', 'Bake'), @('NavUsedBlocks', 'UsedBlocks'), @('NavSchedule', 'Schedule'), @('NavTodo', 'Todo'), @('NavSettings', 'Settings'), @('NavDppm', 'Dppm'), @('NavUsage', 'Usage'), @('NavLinks', 'Links'))) {
@@ -5479,17 +5627,86 @@ function Initialize-ShellAndOverview {
         Add-GridContextMenu $g
     }
 
+    if ($u.QuickJumpOverlay) {
+        $u.QuickJumpOverlay.Add_MouseLeftButtonDown({
+                param($s, $e)
+                if ($e.OriginalSource -eq $script:Ui.QuickJumpOverlay) {
+                    Close-QuickJump -RestoreFocus $true
+                    $e.Handled = $true
+                }
+            })
+    }
+    if ($u.QuickJumpInput) {
+        $u.QuickJumpInput.Add_TextChanged({ Update-QuickJumpResults ([string]$script:Ui.QuickJumpInput.Text) })
+    }
+    if ($u.QuickJumpList) {
+        $u.QuickJumpList.Add_PreviewMouseLeftButtonUp({
+                param($s, $e)
+                $cur = $e.OriginalSource
+                while ($cur -and -not ($cur -is [System.Windows.Controls.ListBoxItem])) {
+                    if ($cur -is [System.Windows.Media.Visual] -or $cur -is [System.Windows.Media.Media3D.Visual3D]) {
+                        $cur = [System.Windows.Media.VisualTreeHelper]::GetParent($cur)
+                    }
+                    else {
+                        $cur = [System.Windows.LogicalTreeHelper]::GetParent($cur)
+                    }
+                }
+                if ($cur -is [System.Windows.Controls.ListBoxItem]) {
+                    $script:Ui.QuickJumpList.SelectedItem = $cur.DataContext
+                    Invoke-QuickJumpSelection
+                    $e.Handled = $true
+                }
+            })
+    }
+
     $script:Window.Add_PreviewKeyDown({
             param($s, $e)
-            if ([System.Windows.Input.Keyboard]::Modifiers -ne [System.Windows.Input.ModifierKeys]::Control) { return }
-            if ($e.Key -eq [System.Windows.Input.Key]::D0) {
+            $mods = [System.Windows.Input.Keyboard]::Modifiers
+            $actualKey = $(if ($e.Key -eq [System.Windows.Input.Key]::ImeProcessed) { $e.ImeProcessedKey } else { $e.Key })
+            if ($mods -eq [System.Windows.Input.ModifierKeys]::Control -and $actualKey -eq [System.Windows.Input.Key]::K) {
+                if ($script:Ui.QuickJumpOverlay -and $script:Ui.QuickJumpOverlay.Visibility -eq 'Visible') {
+                    Close-QuickJump -RestoreFocus $true
+                }
+                else {
+                    Open-QuickJump
+                }
+                $e.Handled = $true
+                return
+            }
+            if ($script:Ui.QuickJumpOverlay -and $script:Ui.QuickJumpOverlay.Visibility -eq 'Visible' -and $mods -eq [System.Windows.Input.ModifierKeys]::None) {
+                if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+                    Close-QuickJump -RestoreFocus $true
+                    $e.Handled = $true
+                    return
+                }
+                if ($e.Key -eq [System.Windows.Input.Key]::Down -or $e.Key -eq [System.Windows.Input.Key]::Up) {
+                    $cnt = $script:Ui.QuickJumpList.Items.Count
+                    if ($cnt -gt 0) {
+                        $curIdx = $script:Ui.QuickJumpList.SelectedIndex
+                        if ($curIdx -lt 0) { $nextIdx = 0 }
+                        elseif ($e.Key -eq [System.Windows.Input.Key]::Down) { $nextIdx = ($curIdx + 1) % $cnt }
+                        else { $nextIdx = ($curIdx - 1 + $cnt) % $cnt }
+                        $script:Ui.QuickJumpList.SelectedIndex = $nextIdx
+                        $script:Ui.QuickJumpList.ScrollIntoView($script:Ui.QuickJumpList.Items[$nextIdx])
+                    }
+                    $e.Handled = $true
+                    return
+                }
+                if ($e.Key -eq [System.Windows.Input.Key]::Return) {
+                    Invoke-QuickJumpSelection
+                    $e.Handled = $true
+                    return
+                }
+            }
+            if ($mods -ne [System.Windows.Input.ModifierKeys]::Control) { return }
+            if ($actualKey -eq [System.Windows.Input.Key]::OemComma) {
                 Show-Page 'Settings'
                 $e.Handled = $true
                 return
             }
-            if ($e.Key -ge [System.Windows.Input.Key]::D1 -and $e.Key -le [System.Windows.Input.Key]::D9) {
-                $pages = @('Overview', 'Nand', 'Bake', 'UsedBlocks', 'Todo', 'Schedule', 'Dppm', 'Usage', 'Links')
-                Show-Page $pages[([int]$e.Key - [int][System.Windows.Input.Key]::D1)]
+            if ($actualKey -ge [System.Windows.Input.Key]::D1 -and $actualKey -le [System.Windows.Input.Key]::D9) {
+                $pages = @('Overview', 'Todo', 'Links', 'Usage', 'Nand', 'Bake', 'UsedBlocks', 'Schedule', 'Dppm')
+                Show-Page $pages[([int]$actualKey - [int][System.Windows.Input.Key]::D1)]
                 $e.Handled = $true
             }
         })

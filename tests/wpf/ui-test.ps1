@@ -262,17 +262,17 @@ try {
     $statusRight = (Wait-ById $win 'StatusRight').Current.Name
     Add-Result '重启读取主题偏好' ($statusRight -eq '深岩主题') $statusRight
 
-    # 7. 键盘快捷键 Ctrl+2 切到 NAND
-    try { $win.SetFocus(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('^2'); Start-Sleep -Milliseconds 500 } catch { }
+    # 7. 键盘快捷键 Ctrl+5 切到 NAND
+    try { $win.SetFocus(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('^5'); Start-Sleep -Milliseconds 500 } catch { }
     $nandJson = Wait-ById $win 'NandJson'
-    Add-Result 'Ctrl+2 切换到 NAND' ($nandJson -and -not $nandJson.Current.IsOffscreen) ''
+    Add-Result 'Ctrl+5 切换到 NAND' ($nandJson -and -not $nandJson.Current.IsOffscreen) ''
 
     # 7b. DPPM 使用实际键盘和导航触发，只有首次进入才注入页面。
     Add-Result 'DPPM 未进入前不加载控件' (-not (Wait-ById $win 'DppmTarget' 300))
     $win.SetFocus()
-    [System.Windows.Forms.SendKeys]::SendWait('^7')
+    [System.Windows.Forms.SendKeys]::SendWait('^9')
     $target = Wait-ById $win 'DppmTarget'
-    Add-Result 'Ctrl+7 切换到 DPPM' ($target -and -not $target.Current.IsOffscreen)
+    Add-Result 'Ctrl+9 切换到 DPPM' ($target -and -not $target.Current.IsOffscreen)
     if ($target) {
         Invoke-ById $win 'DppmExample'
         Set-Text $win 'DppmDefective' '48.5'
@@ -289,13 +289,13 @@ try {
         }
     }
     if ($target) { $target.SetFocus() } else { $win.SetFocus() }
-    [System.Windows.Forms.SendKeys]::SendWait('^8')
+    [System.Windows.Forms.SendKeys]::SendWait('^4')
     $usage = Wait-ById $win 'UsageRange'
-    Add-Result 'Ctrl+8 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
+    Add-Result 'Ctrl+4 切换到 AI 用量' ($usage -and -not $usage.Current.IsOffscreen)
     if ($usage) { $usage.SetFocus() }
-    [System.Windows.Forms.SendKeys]::SendWait('^9')
+    [System.Windows.Forms.SendKeys]::SendWait('^3')
     $linksSearch = Wait-ById $win 'LinksSearch'
-    Add-Result 'Ctrl+9 切换到常用网址' ($linksSearch -and -not $linksSearch.Current.IsOffscreen)
+    Add-Result 'Ctrl+3 切换到常用网址' ($linksSearch -and -not $linksSearch.Current.IsOffscreen)
     Invoke-ById $win 'LinksAdd'
     $dialog = Wait-Window '新增网址'
     Set-Text $dialog 'LinkNameInput' '分组验证'
@@ -357,9 +357,9 @@ try {
     }
     $links = [IO.File]::ReadAllText($linksPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     Add-Result '分组卡片可打开改名弹窗，取消时不写入' ($links.items[0].group -ceq '研发项目')
-    [System.Windows.Forms.SendKeys]::SendWait('^0')
+    [System.Windows.Forms.SendKeys]::SendWait('^,')
     $settings = Wait-ById $win 'SettingsRootGrid'
-    Add-Result 'Ctrl+0 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
+    Add-Result 'Ctrl+, 切换到设置' ($settings -and -not $settings.Current.IsOffscreen)
     Stop-App $win
 
     # 8. NAND 单日志计算与一键转待办
