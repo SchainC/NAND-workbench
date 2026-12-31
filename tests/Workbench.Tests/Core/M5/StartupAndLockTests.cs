@@ -164,7 +164,10 @@ namespace Workbench.Tests.Core.M5
                 "wpf-theme.json",
                 "sync-cache.json",
                 "usage/trae-usage-latest.json",
-                "usage/settings.json"
+                "usage/settings.json",
+                "schedules/current.json",
+                "schedules/plan-one.json",
+                "schedules/template-one.json"
             };
 
             foreach (string rel in expectedAllowed)
@@ -193,6 +196,18 @@ namespace Workbench.Tests.Core.M5
             WriteFile(src, "usage/export.tmp", "partial");
             WriteFile(src, "notes.txt", "unrelated");
             WriteFile(src, "extra-dir/data.json", "unrelated-dir");
+            string[] scheduleBackups = { "schedules/current.json.bak", "schedules/plan-one.json.bak", "schedules/template-one.json.bak" };
+            string[] excludedSchedules =
+            {
+                "schedules/unsaved.json", "schedules/plan-one.json.tmp", "schedules/settings.backup.json",
+                "schedules/plan-credential.json", "schedules/trae-credentials.json.bak",
+                "schedules/usage.db", "schedules/usage.db-wal", "schedules/usage.db-shm", "schedules/usage.db-journal"
+            };
+            foreach (string rel in scheduleBackups.Concat(excludedSchedules))
+            {
+                WriteFile(src, rel, "content:" + rel);
+            }
+            WriteFile(src, "schedules/nested/plan-other.json", "unexpected child");
 
             SafeStateCopyResult defaultResult = SafeStateCopier.Copy(src, dest, includeBackups: false);
 
@@ -217,6 +232,12 @@ namespace Workbench.Tests.Core.M5
             Assert.False(File.Exists(Path.Combine(dest, "usage", "export.tmp")));
             Assert.False(File.Exists(Path.Combine(dest, "notes.txt")));
             Assert.False(Directory.Exists(Path.Combine(dest, "extra-dir")));
+            foreach (string rel in scheduleBackups.Concat(excludedSchedules))
+            {
+                Assert.Contains(rel, defaultResult.SkippedEntries);
+                Assert.False(File.Exists(Path.Combine(dest, rel)));
+            }
+            Assert.Contains("schedules/nested", defaultResult.SkippedEntries);
 
             string destWithBackups = Path.Combine(_runDir, "copy-dest-backups");
             SafeStateCopyResult backupResult = SafeStateCopier.Copy(src, destWithBackups, includeBackups: true);
@@ -226,6 +247,40 @@ namespace Workbench.Tests.Core.M5
             Assert.True(File.Exists(Path.Combine(destWithBackups, "usage", "settings.backup.json")));
             Assert.False(File.Exists(Path.Combine(destWithBackups, "trae-credentials.backup.json")));
             Assert.False(File.Exists(Path.Combine(destWithBackups, "usage", "my-credential.backup.json")));
+            foreach (string rel in scheduleBackups)
+            {
+                Assert.Contains(rel, backupResult.CopiedFiles);
+                Assert.Equal("content:" + rel, File.ReadAllText(Path.Combine(destWithBackups, rel), Utf8NoBom));
+            }
+            foreach (string rel in excludedSchedules)
+            {
+                Assert.Contains(rel, backupResult.SkippedEntries);
+                Assert.False(File.Exists(Path.Combine(destWithBackups, rel)));
+            }
+            Assert.False(Directory.Exists(Path.Combine(destWithBackups, "schedules", "nested")));
+        }
+
+        [Theory]
+        [InlineData("schedules")]
+        [InlineData("schedules/current.json")]
+        [InlineData("schedules/plan-one.json")]
+        [InlineData("schedules/template-one.json.bak")]
+        public void SafeStateCopier_SkipsScheduleJunctions(string relativePath)
+        {
+            string source = CreateSubDir("schedule-junction-source");
+            string destination = Path.Combine(_runDir, "schedule-junction-destination");
+            string external = CreateSubDir("schedule-junction-target");
+            WriteFile(external, "current.json", "external schedule");
+            string junction = Path.GetFullPath(Path.Combine(source, relativePath));
+            Directory.CreateDirectory(Path.GetDirectoryName(junction)!);
+            Assert.True(TryCreateJunction(junction, external));
+
+            SafeStateCopyResult result = SafeStateCopier.Copy(source, destination, includeBackups: true);
+
+            Assert.True(result.VerifiedClean);
+            Assert.Empty(result.CopiedFiles);
+            Assert.Contains(relativePath, result.SkippedEntries);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
         }
 
         [Fact]
