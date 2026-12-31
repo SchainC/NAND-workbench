@@ -3,10 +3,10 @@ using System.IO;
 
 namespace Workbench.Core.Shell
 {
-    internal static class ReparsePointGuard
+    public static class ReparsePointGuard
     {
         // Walk from the volume root so that probing a child never follows a known link.
-        internal static void ValidatePath(string fullPath)
+        public static void ValidatePath(string fullPath)
         {
             var components = new Stack<string>();
             for (string? current = Path.GetFullPath(fullPath); current != null; current = Path.GetDirectoryName(current))

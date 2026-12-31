@@ -638,7 +638,7 @@ public sealed class M4UsageTests
                 win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
                 win.SyncTimer.Stop();
 
-                Assert.True(win.TryHandleShortcut(Key.D6, ModifierKeys.Control));
+                Assert.True(win.TryHandleShortcut(Key.D8, ModifierKeys.Control));
                 var usageView = Assert.IsType<UsageView>(win.ActivePageView);
                 var usageHeatmapDays = Assert.IsType<Grid>(usageView.FindName("UsageHeatmapDays"));
                 Assert.Empty(usageHeatmapDays.Children);
@@ -648,7 +648,7 @@ public sealed class M4UsageTests
                 PumpUntil(() => usageView.HasLoadedOnce && !usageView.IsQueryLoading);
                 Assert.Empty(usageHeatmapDays.Children);
 
-                Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
+                Assert.True(win.TryHandleShortcut(Key.D4, ModifierKeys.Control));
                 var ubView = Assert.IsType<UsedBlocksView>(win.ActivePageView);
                 var ubDataGrid = Assert.IsType<DataGrid>(ubView.FindName("UsedBlocksDataGrid"));
                 object? ubItemsBefore = ubDataGrid.ItemsSource;

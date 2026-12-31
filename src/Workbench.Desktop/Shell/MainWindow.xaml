@@ -112,8 +112,12 @@
                            ToolTip="Bake 取样 (Ctrl+3)">
                 <TextBlock x:Name="NavTextBake" Text="Bake 取样" VerticalAlignment="Center"/>
               </RadioButton>
+              <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Tag="UsedBlocks" Style="{StaticResource Button.Nav}"
+                           ToolTip="Block 清单 (Ctrl+4)">
+                <TextBlock x:Name="NavTextUsedBlocks" Text="Block 清单" VerticalAlignment="Center"/>
+              </RadioButton>
               <RadioButton x:Name="NavTodo" GroupName="Nav" Tag="Todo" Style="{StaticResource Button.Nav}"
-                           ToolTip="待办 (Ctrl+4)">
+                           ToolTip="待办 (Ctrl+5)">
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -128,25 +132,25 @@
                   </Border>
                 </Grid>
               </RadioButton>
+              <RadioButton x:Name="NavSchedule" GroupName="Nav" Tag="Schedule" Style="{StaticResource Button.Nav}"
+                           ToolTip="项目排期 (Ctrl+6)">
+                <TextBlock x:Name="NavTextSchedule" Text="项目排期" VerticalAlignment="Center"/>
+              </RadioButton>
               <RadioButton x:Name="NavDppm" GroupName="Nav" Tag="Dppm" Style="{StaticResource Button.Nav}"
-                           ToolTip="DPPM 计算 (Ctrl+5)">
+                           ToolTip="DPPM 计算 (Ctrl+7)">
                 <TextBlock x:Name="NavTextDppm" Text="DPPM 计算" VerticalAlignment="Center"/>
               </RadioButton>
               <RadioButton x:Name="NavUsage" GroupName="Nav" Tag="Usage" Style="{StaticResource Button.Nav}"
-                           ToolTip="AI 用量 (Ctrl+6)">
+                           ToolTip="AI 用量 (Ctrl+8)">
                 <TextBlock x:Name="NavTextUsage" Text="AI 用量" VerticalAlignment="Center"/>
               </RadioButton>
               <RadioButton x:Name="NavLinks" GroupName="Nav" Tag="Links" Style="{StaticResource Button.Nav}"
-                           ToolTip="常用网址 (Ctrl+7)">
+                           ToolTip="常用网址 (Ctrl+9)">
                 <TextBlock x:Name="NavTextLinks" Text="常用网址" VerticalAlignment="Center"/>
               </RadioButton>
               <RadioButton x:Name="NavSettings" GroupName="Nav" Tag="Settings" Style="{StaticResource Button.Nav}"
-                           ToolTip="设置 (Ctrl+8)">
+                           ToolTip="设置 (Ctrl+0)">
                 <TextBlock x:Name="NavTextSettings" Text="设置" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Tag="UsedBlocks" Style="{StaticResource Button.Nav}"
-                           ToolTip="已用块清单 (Ctrl+9)">
-                <TextBlock x:Name="NavTextUsedBlocks" Text="已用块清单" VerticalAlignment="Center"/>
               </RadioButton>
             </StackPanel>
 
@@ -187,7 +191,7 @@
                   BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="12,0">
             <Grid>
               <TextBlock x:Name="StatusText" Text="就绪" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
-              <TextBlock x:Name="StatusRightText" Text="Ctrl+1..9 切换页面 · Ctrl+B 导航栏 · F5 刷新"
+              <TextBlock x:Name="StatusRightText" Text="Ctrl+1..9/0 切换页面 · Ctrl+B 导航栏 · F5 刷新"
                          Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
             </Grid>
           </Border>
