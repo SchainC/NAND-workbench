@@ -288,6 +288,7 @@ namespace Workbench.Tests.Desktop
     internal sealed class PendingFolderScan
     {
         public string FolderPath { get; init; } = string.Empty;
+        public List<string> FolderPaths { get; init; } = new List<string>();
         public CancellationToken Token { get; init; }
         public TaskCompletionSource<NandFolderScanResult> Tcs { get; } =
             new TaskCompletionSource<NandFolderScanResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -298,9 +299,11 @@ namespace Workbench.Tests.Desktop
         public bool GatedMode { get; set; }
         public List<PendingFolderScan> Pending { get; } = new List<PendingFolderScan>();
         public List<string> ScannedFolders { get; } = new List<string>();
+        public List<List<string>> ScannedFolderBatches { get; } = new List<List<string>>();
         public List<CancellationToken> Tokens { get; } = new List<CancellationToken>();
         public NandFolderScanResult? NextResult { get; set; }
         public Func<string, CancellationToken, Task<NandFolderScanResult>>? ScanFolderFunc { get; set; }
+        public Func<IReadOnlyList<string>, CancellationToken, Task<NandFolderScanResult>>? ScanFoldersFunc { get; set; }
 
         public int ScanCalls => ScannedFolders.Count;
 
@@ -316,7 +319,47 @@ namespace Workbench.Tests.Desktop
             if (ScanFolderFunc != null) return ScanFolderFunc(folderPath, cancellationToken);
             if (GatedMode)
             {
-                var p = new PendingFolderScan { FolderPath = folderPath, Token = cancellationToken };
+                var p = new PendingFolderScan
+                {
+                    FolderPath = folderPath,
+                    FolderPaths = new List<string> { folderPath },
+                    Token = cancellationToken
+                };
+                Pending.Add(p);
+                return p.Tcs.Task;
+            }
+            return Task.FromResult(NextResult ?? new NandFolderScanResult());
+        }
+
+        public Task<NandFolderScanResult> ScanFoldersAsync(
+            IReadOnlyList<string> folderPaths,
+            IEnumerable<string>? existingPaths,
+            string? selectedJsonPath,
+            string? planRoot,
+            CancellationToken cancellationToken = default)
+        {
+            List<string> batch = (folderPaths ?? Array.Empty<string>()).ToList();
+            ScannedFolderBatches.Add(batch);
+            if (ScanFoldersFunc != null)
+            {
+                ScannedFolders.AddRange(batch);
+                Tokens.Add(cancellationToken);
+                return ScanFoldersFunc(batch, cancellationToken);
+            }
+            if (batch.Count == 1)
+            {
+                return ScanFolderAsync(batch[0], existingPaths, selectedJsonPath, planRoot, cancellationToken);
+            }
+            ScannedFolders.AddRange(batch);
+            Tokens.Add(cancellationToken);
+            if (GatedMode)
+            {
+                var p = new PendingFolderScan
+                {
+                    FolderPath = string.Join(";", batch),
+                    FolderPaths = batch,
+                    Token = cancellationToken
+                };
                 Pending.Add(p);
                 return p.Tcs.Task;
             }
@@ -329,11 +372,14 @@ namespace Workbench.Tests.Desktop
         public string[]? NextSessionFiles { get; set; }
         public string? NextSessionFile { get; set; }
         public string? NextFolder { get; set; }
+        public string[]? NextSessionFolders { get; set; }
         public string? NextJsonFile { get; set; }
         public NandResumeDialogResult? NextResumeResult { get; set; }
         public NandEtaDialogResult? NextEtaResult { get; set; }
         public bool ConfirmResult { get; set; } = true;
 
+        public int PickSessionFoldersCalls { get; private set; }
+        public string? LastPickSessionFoldersInitialDir { get; private set; }
         public int ShowResumeCalls { get; private set; }
         public int ShowEtaCalls { get; private set; }
         public string? LastEtaDefaultTitle { get; private set; }
@@ -344,6 +390,12 @@ namespace Workbench.Tests.Desktop
         public string[]? PickSessionFiles(string? initialDirectory = null) => NextSessionFiles;
         public string? PickSessionFile(string? initialDirectory = null) => NextSessionFile;
         public string? PickFolder(string? initialDirectory = null) => NextFolder;
+        public string[]? PickSessionFolders(Window? owner = null, string? initialDir = null)
+        {
+            PickSessionFoldersCalls++;
+            LastPickSessionFoldersInitialDir = initialDir;
+            return NextSessionFolders;
+        }
         public string? PickJsonFile(string? initialDirectory = null) => NextJsonFile;
 
         public NandResumeDialogResult? ShowResume(Window? owner = null, string? selectedPlanPath = null, string? planRoot = null)

@@ -62,6 +62,16 @@ namespace Workbench.Core.Nand
             public string Key { get; init; } = string.Empty;
         }
 
+        private sealed class PagerdMeasuredRate
+        {
+            public double UnitRate { get; init; }
+            public double WorkAmount { get; init; }
+            public string Key { get; init; } = string.Empty;
+            public bool FromDuration { get; init; }
+            public long Dup { get; init; }
+            public long Pages { get; init; }
+        }
+
         private sealed class StageRecordInfo
         {
             public NandSegmentInput Segment { get; init; } = null!;
@@ -89,12 +99,14 @@ namespace Workbench.Core.Nand
             public string Kind { get; init; } = "Once";
             public string Prefix { get; init; } = string.Empty;
             public string WorkKey { get; init; } = string.Empty;
+            public string PagerdKey { get; init; } = string.Empty;
             public long WorkTotal { get; init; }
             public double WorkDone { get; set; }
             public string WorkUnit { get; init; } = string.Empty;
             public bool TrackPages { get; init; }
             public long SampleUnits { get; set; }
             public double? UnitRate { get; set; }
+            public double? MeasuredUnitRate { get; set; }
             public long Factor { get; init; } = 1L;
             public long PageCount { get; init; }
             public long BlockCount { get; init; }
@@ -127,12 +139,14 @@ namespace Workbench.Core.Nand
                 Kind = Kind,
                 Prefix = Prefix,
                 WorkKey = WorkKey,
+                PagerdKey = PagerdKey,
                 WorkTotal = WorkTotal,
                 WorkDone = WorkDone,
                 WorkUnit = WorkUnit,
                 TrackPages = TrackPages,
                 SampleUnits = SampleUnits,
                 UnitRate = UnitRate,
+                MeasuredUnitRate = MeasuredUnitRate,
                 Factor = Factor,
                 PageCount = PageCount,
                 BlockCount = BlockCount,
@@ -504,6 +518,10 @@ namespace Workbench.Core.Nand
                     ? step.WorkKey + "|" + GetStepMode(step.Folder)
                     : string.Empty;
 
+                string pagerdKey = !string.IsNullOrEmpty(step.PagerdKey)
+                    ? step.PagerdKey + "|" + GetStepMode(step.Folder)
+                    : string.Empty;
+
                 string progressUnit = string.Equals(step.WorkUnit, "页（按组）", StringComparison.Ordinal)
                     ? "组"
                     : (string.Equals(step.WorkUnit, "页", StringComparison.Ordinal) && !step.TrackPages ? "块" : step.WorkUnit);
@@ -516,6 +534,7 @@ namespace Workbench.Core.Nand
                     Kind = step.Kind,
                     Prefix = step.Prefix,
                     WorkKey = workKey,
+                    PagerdKey = pagerdKey,
                     WorkTotal = step.WorkTotal,
                     WorkDone = 0.0,
                     WorkUnit = step.WorkUnit,
@@ -535,11 +554,13 @@ namespace Workbench.Core.Nand
 
             // Pass 2: determine stage status and remaining time using only measured same-Die rates.
             var rates = new Dictionary<string, MeasuredRate>(StringComparer.OrdinalIgnoreCase);
+            var pagerdRates = new Dictionary<string, PagerdMeasuredRate>(StringComparer.OrdinalIgnoreCase);
             foreach (NandStageTiming source in history)
             {
                 if (string.Equals(source.Status, "Done", StringComparison.Ordinal))
                 {
                     AddMeasuredRate(rates, source.WorkKey, source.UnitRate, source.SampleUnits, source.Key, source.TrackPages, source.Status);
+                    AddPagerdRate(pagerdRates, source.Prefix, source.PagerdKey, source.Status, source.MeasuredUnitRate, source.ObservedSeconds, source.Duplication, source.PageCount, source.Key);
                 }
             }
 
@@ -549,6 +570,7 @@ namespace Workbench.Core.Nand
                 {
                     MutableStage prev = stageList[i - 1];
                     AddMeasuredRate(rates, prev.WorkKey, prev.UnitRate, prev.SampleUnits, prev.Key, prev.TrackPages, prev.Status);
+                    AddPagerdRate(pagerdRates, prev.Prefix, prev.PagerdKey, prev.Status, prev.MeasuredUnitRate, prev.ObservedSeconds, prev.Duplication, prev.PageCount, prev.Key);
                 }
 
                 MutableStage st = stageList[i];
@@ -598,7 +620,7 @@ namespace Workbench.Core.Nand
 
                     if (string.Equals(st.Kind, "Once", StringComparison.Ordinal))
                     {
-                        ApplyOnceEstimate(st, rates, estimates);
+                        ApplyOnceEstimate(st, rates, estimates, pagerdRates);
                     }
                     else
                     {
@@ -797,6 +819,7 @@ namespace Workbench.Core.Nand
                             if (inf.ProgressRate > 0.0)
                             {
                                 st.UnitRate = inf.ProgressRate;
+                                st.MeasuredUnitRate = inf.ProgressRate;
                                 st.RateSource = $"根据本轮 pagerd 的 {inf.ProgressCheckpoints} 个进度检查点拟合";
                             }
                         }
@@ -808,7 +831,7 @@ namespace Workbench.Core.Nand
                         }
                         else
                         {
-                            ApplyOnceEstimate(st, rates, estimates);
+                            ApplyOnceEstimate(st, rates, estimates, pagerdRates);
                         }
                     }
                     else if (st.WorkTotal > 0)
@@ -831,7 +854,7 @@ namespace Workbench.Core.Nand
                         }
                         else
                         {
-                            ApplyOnceEstimate(st, rates, estimates);
+                            ApplyOnceEstimate(st, rates, estimates, pagerdRates);
                         }
                     }
                     else if (st.DoneOnRecord || laterStarted)
@@ -847,7 +870,7 @@ namespace Workbench.Core.Nand
                     }
                     else if (OnceEstimablePrefixes.Contains(st.Prefix))
                     {
-                        ApplyOnceEstimate(st, rates, estimates);
+                        ApplyOnceEstimate(st, rates, estimates, pagerdRates);
                     }
                     else
                     {
@@ -1298,10 +1321,64 @@ namespace Workbench.Core.Nand
             }
         }
 
+        // pagerd 折算的工作量单位：读次数 × 选页数（未指定选页数时只按读次数）。PagerdKey 已约束两侧选页有无一致。
+        private static double GetPagerdWorkAmount(double duplication, long pageCount)
+        {
+            double dup = duplication > 0.0 ? duplication : 1.0;
+            double pagesFactor = pageCount > 0 ? pageCount : 1.0;
+            return dup * pagesFactor;
+        }
+
+        // 仅把实测得到（非借用、非手填）的 pagerd 速率写入折算表，禁止估算值继续接力放大误差。
+        private static void AddPagerdRate(
+            Dictionary<string, PagerdMeasuredRate> table,
+            string prefix,
+            string pagerdKey,
+            string status,
+            double? measuredUnitRate,
+            double observedSeconds,
+            double duplication,
+            long pageCount,
+            string key)
+        {
+            if (!string.Equals(prefix, "pagerd", StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(pagerdKey) ||
+                (!string.Equals(status, "Done", StringComparison.Ordinal) &&
+                 !string.Equals(status, "Estimated", StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            double? rate = measuredUnitRate;
+            bool fromDuration = false;
+            if ((!rate.HasValue || rate.Value <= 0.0) &&
+                string.Equals(status, "Done", StringComparison.Ordinal) &&
+                observedSeconds > 0.0)
+            {
+                // 百分比检查点不足（例如只打了一个进度点）但整轮已结束时，用实测耗时推算平均每百分点耗时。
+                rate = observedSeconds / 100.0;
+                fromDuration = true;
+            }
+
+            if (rate.HasValue && rate.Value > 0.0)
+            {
+                table[pagerdKey] = new PagerdMeasuredRate
+                {
+                    UnitRate = rate.Value,
+                    WorkAmount = GetPagerdWorkAmount(duplication, pageCount),
+                    Key = key,
+                    FromDuration = fromDuration,
+                    Dup = (long)Math.Round(duplication),
+                    Pages = pageCount > 0 ? pageCount : 0
+                };
+            }
+        }
+
         private static void ApplyOnceEstimate(
             MutableStage stage,
             Dictionary<string, MeasuredRate> rates,
-            IReadOnlyDictionary<string, double>? estimates)
+            IReadOnlyDictionary<string, double>? estimates,
+            Dictionary<string, PagerdMeasuredRate>? pagerdRates = null)
         {
             double left = stage.WorkTotal - stage.WorkDone;
             double? rate = stage.UnitRate;
@@ -1327,13 +1404,43 @@ namespace Workbench.Core.Nand
                     : $"同 Die {source.Key} 实测，按本阶段工作量折算";
             }
 
+            if ((!rate.HasValue || rate.Value <= 0.0) &&
+                string.Equals(stage.Prefix, "pagerd", StringComparison.Ordinal) &&
+                !string.IsNullOrEmpty(stage.PagerdKey) &&
+                pagerdRates != null &&
+                pagerdRates.TryGetValue(stage.PagerdKey, out PagerdMeasuredRate? pagerdSource))
+            {
+                double srcWork = pagerdSource.WorkAmount;
+                double tgtWork = GetPagerdWorkAmount(stage.Duplication, stage.PageCount);
+                if (srcWork > 0.0 && tgtWork > 0.0)
+                {
+                    double scale = tgtWork / srcWork;
+                    rate = pagerdSource.UnitRate * scale;
+                    string basis = pagerdSource.FromDuration
+                        ? $"同 Die pagerd {pagerdSource.Key} 实测整轮耗时"
+                        : $"同 Die pagerd {pagerdSource.Key} 实测百分比速率";
+                    if (Math.Abs(scale - 1.0) > 0.0000001)
+                    {
+                        long targetDup = (long)Math.Round(stage.Duplication);
+                        string ratioText = (pagerdSource.Pages > 0 && stage.PageCount > 0 && pagerdSource.Pages != stage.PageCount)
+                            ? $"读次数 {pagerdSource.Dup.ToString(CultureInfo.InvariantCulture)} → {targetDup.ToString(CultureInfo.InvariantCulture)}、选页 {pagerdSource.Pages.ToString(CultureInfo.InvariantCulture)} → {stage.PageCount.ToString(CultureInfo.InvariantCulture)} 页"
+                            : $"读次数 {pagerdSource.Dup.ToString(CultureInfo.InvariantCulture)} → {targetDup.ToString(CultureInfo.InvariantCulture)}";
+                        stage.RateSource = $"{basis} 按总读取量折算（{ratioText}）";
+                    }
+                    else
+                    {
+                        stage.RateSource = $"{basis}（同分组同页数配置）";
+                    }
+                }
+            }
+
             if (rate.HasValue && rate.Value > 0.0 && left > 0.0)
             {
                 stage.RateSeconds = rate.Value;
                 stage.RemainingSeconds = left * rate.Value;
                 stage.Status = "Estimated";
                 stage.Note = string.Equals(stage.Prefix, "pagerd", StringComparison.Ordinal)
-                    ? $"剩余 {left} 个百分点 × {Math.Round(rate.Value, 2)} 秒/百分点，整轮估时 {FormatDurationStatic(100.0 * rate.Value)}"
+                    ? $"剩余 {left} 个百分点 × {Math.Round(rate.Value, 4)} 秒/百分点，本轮整轮估时 {FormatDurationStatic(100.0 * rate.Value)}"
                     : $"剩余 {left} {stage.WorkUnit} × {Math.Round(rate.Value, 6)} 秒/{stage.WorkUnit}";
             }
             else

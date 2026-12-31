@@ -263,6 +263,7 @@ namespace Workbench.Core.Contracts
         public long WorkTotal { get; init; }
         public long Factor { get; init; } = 1L;
         public string WorkKey { get; init; } = string.Empty;
+        public string PagerdKey { get; init; } = string.Empty;
         public string Cell { get; init; } = string.Empty;
 
         public NandPlanStep WithBlockRanges(NandAddressRanges blockRanges)
@@ -295,6 +296,7 @@ namespace Workbench.Core.Contracts
                 WorkTotal = WorkTotal,
                 Factor = Factor,
                 WorkKey = WorkKey,
+                PagerdKey = PagerdKey,
                 Cell = Cell
             };
         }
@@ -431,12 +433,14 @@ namespace Workbench.Core.Contracts
         public string Kind { get; init; } = "Once";
         public string Prefix { get; init; } = string.Empty;
         public string WorkKey { get; init; } = string.Empty;
+        public string PagerdKey { get; init; } = string.Empty;
         public long WorkTotal { get; init; }
         public double WorkDone { get; init; }
         public string WorkUnit { get; init; } = string.Empty;
         public bool TrackPages { get; init; }
         public long SampleUnits { get; init; }
         public double? UnitRate { get; init; }
+        public double? MeasuredUnitRate { get; init; }
         public long Factor { get; init; } = 1L;
         public long PageCount { get; init; }
         public long BlockCount { get; init; }
@@ -593,6 +597,13 @@ namespace Workbench.Core.Contracts
     {
         Task<NandFolderScanResult> ScanFolderAsync(
             string folderPath,
+            IEnumerable<string>? existingPaths,
+            string? selectedJsonPath,
+            string? planRoot,
+            CancellationToken cancellationToken = default);
+
+        Task<NandFolderScanResult> ScanFoldersAsync(
+            IReadOnlyList<string> folderPaths,
             IEnumerable<string>? existingPaths,
             string? selectedJsonPath,
             string? planRoot,
