@@ -1,4 +1,4 @@
-# Real WPF rendering and isolated interaction logic. Run with PowerShell 5.1 -STA.
+﻿# Real WPF rendering and isolated interaction logic. Run with PowerShell 5.1 -STA.
 param(
     [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$TempRoot = (Join-Path $env:TEMP 'wb-schedule-chart')
@@ -36,7 +36,7 @@ public static class ScheduleChartHarness
     private const uint LeftDown = 2, LeftUp = 4, RightDown = 8, RightUp = 16, MiddleDown = 32, MiddleUp = 64;
     private const byte Control = 0x11, Shift = 0x10, Escape = 0x1B, Right = 0x27;
     private static int checks, edits, selections, contexts, doubleEdits, adds;
-    private static int contextRow, editRow;
+    private static int contextRow, editRow, lockToggles, lockRow;
     private static DateTime addDate;
     private static string status;
     private static int[] selected = new int[0];
@@ -187,6 +187,7 @@ public static class ScheduleChartHarness
             chart.ContextRequested += delegate(int value) { contexts++; contextRow = value; };
             chart.EditRequested += delegate(int value) { doubleEdits++; editRow = value; };
             chart.AddRequested += delegate(DateTime value) { adds++; addDate = value; };
+            chart.LockToggleRequested += delegate(int value) { lockToggles++; lockRow = value; };
             window = new Window { Width = 850, Height = 500, Left = -10000, Top = -10000, ShowActivated = false, ShowInTaskbar = false, Opacity = 0, Content = chart };
             window.Show(); Pump(100);
             Reset();
@@ -268,6 +269,22 @@ public static class ScheduleChartHarness
             Check(Field("previewError") != null && edits == before, "engine validation failure must appear in the preview without committing");
             Mouse(LeftUp);
             Check(edits == before && !String.IsNullOrEmpty(status), "engine validation failure must be reported on release");
+
+            Reset(); before = edits; int doubleBefore = doubleEdits; int lockBefore = lockToggles;
+            int lockX = 170, lockY = 68 + 19;
+            Position(lockX, lockY);
+            Check(surface.ToolTip != null && surface.Cursor == Cursors.Hand, "hovering lock icon must show hand cursor and tooltip");
+            Click(lockX, lockY);
+            Check(lockToggles == lockBefore + 1 && lockRow == 0 && selected.Length == 1 && selected[0] == 0, "clicking Gantt lock icon must request lock toggle for that row");
+            Check(edits == before && doubleEdits == doubleBefore && !(bool)Field("dragging"), "lock icon click must not drag bars or open row editor");
+            Position(lockX, lockY); Invoke("PointerDown", position, MouseButton.Left, 2, modifiers);
+            Check(lockToggles == lockBefore + 1 && doubleEdits == doubleBefore, "double-click on lock icon must neither re-toggle nor open editor");
+
+            current.Rows[0].Locked = false; chart.SetPlan(current, ScheduleEngine.Calculate(current)); Pump(30);
+            byte[] unlockedIcon = Pixels();
+            current.Rows[0].Locked = true; chart.SetPlan(current, ScheduleEngine.Calculate(current)); Pump(30);
+            byte[] lockedIcon = Pixels();
+            Check(Difference(unlockedIcon, lockedIcon, 160, 180, 76, 98) > 15, "locked and unlocked padlock icons must render distinct graphics");
 
             Reset(); x = DateX(current.Start) + 64; Click(x, y); before = edits;
             KeyDown(Right); KeyUp(Right);

@@ -160,7 +160,7 @@ namespace Workbench.Schedule
         private void ToggleLock(int index)
         {
             bool locked = !Plan.Rows[index].Locked;
-            Run(() => Modify(plan => plan.Rows[index].Locked = locked, locked ? "已锁定该项目日期。" : "已解除日期锁定。"));
+            Run(() => Modify(plan => plan.Rows[index].Locked = locked, locked ? "已固定该项时间（锁定日期），不随联动移动。" : "已解除固定（取消锁定），该项时间可随排期调整。"));
         }
 
         private ContextMenu Menu(FrameworkElement target, bool atPointer)

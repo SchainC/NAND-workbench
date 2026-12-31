@@ -127,6 +127,21 @@ try {
     Invoke-ScheduleButton 'Redo'
     Assert-Schedule $grid.Items[1].Locked '重做锁定'
     Invoke-ScheduleButton 'Undo'
+    [void]$scroll.ScrollToVerticalOffset(0)
+    Update-ScheduleLayout
+    $vOff = [double]$surface.GetType().GetField('vOffset', $bf).GetValue($surface)
+    $lockX = 170.0
+    $lockY1 = 68.0 + 38.0 + 19.5 - $vOff
+    [void]$pMove.Invoke($surface, @([Windows.Point]::new($lockX, $lockY1), $noneMod))
+    [void]$pDown.Invoke($surface, @([Windows.Point]::new($lockX, $lockY1), $leftBtn, 1, $noneMod))
+    [void]$pUp.Invoke($surface, @([Windows.Point]::new($lockX, $lockY1), $leftBtn, $noneMod))
+    Update-ScheduleLayout
+    $draftLockJson = [IO.File]::ReadAllText($draft, [Text.Encoding]::UTF8)
+    Assert-Schedule ($grid.Items[1].Locked -and $page.FindName('ScheduleHint').Text -match '已固定该项时间' -and $draftLockJson -match '"Locked":\s*true') '甘特图点击锁图标锁定该项并自动保存'
+    [void]$pDown.Invoke($surface, @([Windows.Point]::new($lockX, $lockY1), $leftBtn, 1, $noneMod))
+    [void]$pUp.Invoke($surface, @([Windows.Point]::new($lockX, $lockY1), $leftBtn, $noneMod))
+    Update-ScheduleLayout
+    Assert-Schedule (!$grid.Items[1].Locked -and $page.FindName('ScheduleHint').Text -match '已解除固定') '甘特图再次点击锁图标解除固定'
     $grid.SelectedIndex = 1
     Invoke-ScheduleButton 'Duplicate'
     Assert-Schedule ($grid.Items.Count -eq 9 -and $grid.SelectedIndex -eq 2) '复制'
