@@ -23,6 +23,7 @@ namespace Workbench.Desktop.Features.Schedule
         public event Action<int>? EditRequested;
         public event Action<DateTime>? AddRequested;
         public event Action<int>? ContextRequested;
+        public event Action<int>? LockToggleRequested;
 
         public ScheduleChart()
         {
@@ -57,6 +58,7 @@ namespace Workbench.Desktop.Features.Schedule
         private void RaiseEdit(int value) => EditRequested?.Invoke(value);
         private void RaiseAdd(DateTime value) => AddRequested?.Invoke(value.Date);
         private void RaiseContext(int value) => ContextRequested?.Invoke(value);
+        private void RaiseLockToggle(int value) => LockToggleRequested?.Invoke(value);
 
         private sealed class ChartSurface : FrameworkElement, IScrollInfo
         {
@@ -86,6 +88,7 @@ namespace Workbench.Desktop.Features.Schedule
             private bool dark;
             private double extentWidth, extentHeight, viewportWidth, viewportHeight, hOffset, vOffset;
             private bool dragging, panning, moved, pendingToggle, pendingCollapse;
+            private int hoverLockRow = -1;
             private int dragRow = -1;
             private int[] dragIndices = Array.Empty<int>();
             private EditKind dragKind;
@@ -123,6 +126,7 @@ namespace Workbench.Desktop.Features.Schedule
             public void SetPlan(SchedulePlan value, ScheduledRow[] calculated)
             {
                 CancelInteraction();
+                hoverLockRow = -1;
                 bool reset = !hasRange || (plan != null && value != null && !String.Equals(plan.Name, value.Name, StringComparison.Ordinal));
                 bool startChanged = value != null && hasRange && value.Start.Date != lastPlanStart;
                 plan = value;
@@ -287,6 +291,29 @@ namespace Workbench.Desktop.Features.Schedule
                 return pen;
             }
 
+            // 紧凑矢量挂锁：锁定时锁梁闭合、锁体用强调色；未锁定时锁梁右侧抬起开口、用弱化色。图标整体约 10×13 DIP。
+            private static void DrawLockIcon(DrawingContext dc, double cx, double cy, bool locked, Brush brush, Brush keyholeBrush)
+            {
+                const double r = 2.8;
+                double arcY = cy - 3.8;
+                double legBottom = cy - 0.2;
+                var pen = new Pen(brush, 1.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                pen.Freeze();
+                var shackle = new StreamGeometry();
+                using (var ctx = shackle.Open())
+                {
+                    ctx.BeginFigure(new Point(cx - r, legBottom), false, false);
+                    ctx.LineTo(new Point(cx - r, arcY), true, false);
+                    ctx.ArcTo(new Point(cx + r, arcY), new Size(r, r), 0, true, SweepDirection.Clockwise, true, true);
+                    ctx.LineTo(new Point(cx + r, locked ? legBottom : cy - 4.6), true, false);
+                }
+                shackle.Freeze();
+                dc.DrawGeometry(null, pen, shackle);
+
+                dc.DrawRoundedRectangle(brush, null, new Rect(cx - 5, cy - 0.8, 10, 7), 1.5, 1.5);
+                dc.DrawRoundedRectangle(keyholeBrush, null, new Rect(cx - 0.55, cy + 1.6, 1.1, 2.6), 0.55, 0.55);
+            }
+
             private void Text(DrawingContext dc, string? value, Rect bounds, Brush brush, double size, bool bold, TextAlignment alignment)
             {
                 if (String.IsNullOrEmpty(value) || bounds.Width <= 1 || bounds.Height <= 1) return;
@@ -364,8 +391,10 @@ namespace Workbench.Desktop.Features.Schedule
                     var row = rows[i];
                     if (row == null || row.Row == null) continue;
                     Text(dc, (i + 1).ToString(CultureInfo.InvariantCulture), new Rect(8, y, 28, RowHeight), muted, 11, false, TextAlignment.Center);
-                    Text(dc, row.Row.Name, new Rect(42, y, NameWidth - 76, RowHeight), foreground, 12, selection.Contains(i), TextAlignment.Left);
-                    if (row.Row.Locked) Text(dc, "锁", new Rect(NameWidth - 30, y, 22, RowHeight), muted, 10, true, TextAlignment.Center);
+                    Text(dc, row.Row.Name, new Rect(42, y, NameWidth - 84, RowHeight), foreground, 12, selection.Contains(i), TextAlignment.Left);
+                    if (hoverLockRow == i && !dragging)
+                        dc.DrawRoundedRectangle(selected, null, new Rect(NameWidth - 32, y + 7, 24, RowHeight - 14), 4, 4);
+                    DrawLockIcon(dc, NameWidth - 20, y + RowHeight / 2, row.Row.Locked, row.Row.Locked ? accent : muted, background);
                 }
                 dc.Pop();
 
@@ -394,7 +423,8 @@ namespace Workbench.Desktop.Features.Schedule
                 dc.DrawLine(gridPen, new Point(NameWidth, MonthHeight + WeekHeight), new Point(width, MonthHeight + WeekHeight));
                 dc.Pop();
                 dc.DrawRectangle(header, null, new Rect(0, 0, Math.Min(NameWidth, width), Math.Min(HeaderHeight, height)));
-                Text(dc, "项目名称", new Rect(14, 0, NameWidth - 28, HeaderHeight), foreground, 12, true, TextAlignment.Left);
+                Text(dc, "项目名称", new Rect(14, 0, NameWidth - 52, HeaderHeight), foreground, 12, true, TextAlignment.Left);
+                DrawLockIcon(dc, NameWidth - 20, HeaderHeight / 2, true, muted, header);
                 dc.DrawLine(gridPen, new Point(NameWidth, 0), new Point(NameWidth, height));
                 dc.DrawLine(gridPen, new Point(0, HeaderHeight), new Point(width, HeaderHeight));
 
@@ -464,6 +494,21 @@ namespace Workbench.Desktop.Features.Schedule
                 if (point.Y < HeaderHeight) return -1;
                 int row = (int)Math.Floor((point.Y - HeaderHeight + vOffset) / RowHeight);
                 return row >= 0 && row < rows.Length ? row : -1;
+            }
+
+            private int LockRowAt(Point point)
+            {
+                if (point.X < NameWidth - 38 || point.X >= NameWidth) return -1;
+                int row = RowAt(point);
+                if (row < 0 || rows[row] == null || rows[row].Row == null) return -1;
+                return row;
+            }
+
+            protected override void OnMouseLeave(MouseEventArgs e)
+            {
+                base.OnMouseLeave(e);
+                if (hoverLockRow >= 0) { hoverLockRow = -1; InvalidateVisual(); }
+                if (ToolTip != null) ToolTip = null;
             }
 
             private DateTime DateAt(Point point)
@@ -542,6 +587,23 @@ namespace Workbench.Desktop.Features.Schedule
                     return true;
                 }
                 if (button != MouseButton.Left || point.Y < HeaderHeight) return false;
+                int lockRow = LockRowAt(point);
+                if (lockRow >= 0)
+                {
+                    CancelInteraction();
+                    pendingToggle = pendingCollapse = false;
+                    if (!selection.Contains(lockRow) || selection.Count != 1)
+                    {
+                        selection.Clear();
+                        selection.Add(lockRow);
+                        SelectionChanged();
+                    }
+                    hoverLockRow = lockRow;
+                    Cursor = Cursors.Hand;
+                    // 连击第二次不重复翻转，避免双击后回到原状态；也不进入行编辑。
+                    if (clicks <= 1) owner.RaiseLockToggle(lockRow);
+                    return true;
+                }
                 int row = RowAt(point);
                 bool bar = InBar(row, point);
                 if (clicks >= 2)
@@ -614,8 +676,17 @@ namespace Workbench.Desktop.Features.Schedule
                     if (moved) UpdatePreview(false);
                     return true;
                 }
+                int lockHover = LockRowAt(point);
+                if (lockHover != hoverLockRow) { hoverLockRow = lockHover; InvalidateVisual(); }
+                if (lockHover >= 0)
+                {
+                    Cursor = Cursors.Hand;
+                    ToolTip = rows[lockHover].Row.Locked ? "已固定该项时间（锁定中），点击解锁" : "未固定该项时间（未锁定），点击锁定";
+                    return false;
+                }
+                if (ToolTip != null) ToolTip = null;
                 int row = RowAt(point);
-                if (InBar(row, point) && rows[row].Row != null && !rows[row].Row.Locked)
+                if (row >= 0 && InBar(row, point) && rows[row] != null && rows[row].Row != null && !rows[row].Row.Locked)
                     Cursor = HitKind(row, point) == EditKind.Move ? Cursors.SizeAll : Cursors.SizeWE;
                 else Cursor = Cursors.Arrow;
                 return false;
@@ -709,6 +780,7 @@ namespace Workbench.Desktop.Features.Schedule
                 bool captured = dragging || panning;
                 dragging = panning = moved = false;
                 pendingToggle = pendingCollapse = false;
+                hoverLockRow = -1;
                 autoScroll.Stop();
                 previewPlan = null;
                 previewRows = null;
