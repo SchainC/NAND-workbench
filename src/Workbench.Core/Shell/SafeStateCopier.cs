@@ -15,6 +15,7 @@ namespace Workbench.Core.Shell
     public static class SafeStateCopier
     {
         private const string UsageDirectoryName = "usage";
+        private const string SchedulesDirectoryName = "schedules";
         private const string BackupSuffix = ".backup.json";
 
         private static readonly HashSet<string> AllowedRelativeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -134,6 +135,13 @@ namespace Workbench.Core.Shell
                         continue;
                     }
 
+                    if (string.IsNullOrEmpty(prefix) &&
+                        string.Equals(entry.Name, SchedulesDirectoryName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        CopyDirectoryFiltered(subDir, SchedulesDirectoryName, fullDestination, includeBackups, copied, skipped);
+                        continue;
+                    }
+
                     skipped.Add(relativePath);
                     continue;
                 }
@@ -189,6 +197,18 @@ namespace Workbench.Core.Shell
             if (AllowedRelativeFiles.Contains(relativePath))
             {
                 return true;
+            }
+
+            const string schedulePrefix = SchedulesDirectoryName + "/";
+            if (relativePath.StartsWith(schedulePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string name = relativePath.Substring(schedulePrefix.Length);
+                return !name.Contains('/') &&
+                    (string.Equals(name, "current.json", StringComparison.OrdinalIgnoreCase) ||
+                     (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
+                      (name.StartsWith("plan-", StringComparison.OrdinalIgnoreCase) ||
+                       name.StartsWith("template-", StringComparison.OrdinalIgnoreCase))) ||
+                     (includeBackups && name.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase)));
             }
 
             if (includeBackups && relativePath.EndsWith(BackupSuffix, StringComparison.OrdinalIgnoreCase))

@@ -13,7 +13,7 @@ namespace Workbench.Core.Contracts
     }
 
     /// <summary>
-    /// 全部 9 个工作台页面标识（UsedBlocks 为第 9 页，预留给 M3 迁入）。
+    /// 工作台页面标识。现有数值保持稳定。
     /// </summary>
     public enum WorkbenchPageId
     {
@@ -25,7 +25,8 @@ namespace Workbench.Core.Contracts
         Usage = 6,
         Links = 7,
         Settings = 8,
-        UsedBlocks = 9
+        UsedBlocks = 9,
+        Schedule = 10
     }
 
     public enum NoticeTone
