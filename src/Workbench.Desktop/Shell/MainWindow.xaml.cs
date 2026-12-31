@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -43,6 +44,8 @@ namespace Workbench.Desktop.Shell
         private readonly Dictionary<WorkbenchPageId, FrameworkElement> _pageCache = new Dictionary<WorkbenchPageId, FrameworkElement>();
         private readonly Dictionary<WorkbenchPageId, RadioButton> _navButtons;
         private readonly List<ReminderPopupWindow> _openPopups = new List<ReminderPopupWindow>();
+        private readonly ObservableCollection<QuickJumpItem> _quickJumpItems = new ObservableCollection<QuickJumpItem>();
+        private IInputElement? _quickJumpPrevFocus;
 
         private Forms.ToolStripMenuItem? _trayThemeItem;
         private Forms.ToolStripMenuItem? _trayMuteItem;
@@ -127,6 +130,11 @@ namespace Workbench.Desktop.Shell
             WinMaximize.Click += (_, _) => ToggleMaximize();
             WinClose.Click += (_, _) => Close();
             TitleBar.MouseLeftButtonDown += OnTitleBarMouseLeftButtonDown;
+
+            QuickJumpList.ItemsSource = _quickJumpItems;
+            QuickJumpOverlay.MouseLeftButtonDown += OnQuickJumpOverlayMouseLeftButtonDown;
+            QuickJumpInput.TextChanged += (_, _) => UpdateQuickJumpResults(QuickJumpInput.Text);
+            QuickJumpList.PreviewMouseLeftButtonUp += OnQuickJumpListPreviewMouseLeftButtonUp;
 
             NoTray = app?.Options.NoTray ?? false;
             WakeMessageId = app?.WakeMessageId ?? 0u;
@@ -215,7 +223,18 @@ namespace Workbench.Desktop.Shell
         public double SidebarWidth => SidebarColumn.Width.Value;
         public Button SidebarToggleButton => SidebarToggle;
         public StackPanel SidebarNavPanelControl => SidebarNavPanel;
+        public StackPanel SidebarDailyGroupControl => SidebarDailyGroup;
+        public StackPanel SidebarToolsGroupControl => SidebarToolsGroup;
+        public TextBlock SidebarSectionLabelControl => SidebarSectionLabel;
+        public TextBlock SidebarToolsLabelControl => SidebarToolsLabel;
         public StackPanel SidebarFooterPanelControl => SidebarFooterPanel;
+        public bool IsQuickJumpOpen => QuickJumpOverlay.Visibility == Visibility.Visible;
+        public Grid QuickJumpOverlayControl => QuickJumpOverlay;
+        public Border QuickJumpCardControl => QuickJumpCard;
+        public TextBox QuickJumpInputControl => QuickJumpInput;
+        public TextBlock QuickJumpPlaceholderControl => QuickJumpPlaceholder;
+        public ListBox QuickJumpListControl => QuickJumpList;
+        public TextBlock QuickJumpEmptyControl => QuickJumpEmpty;
         public Border NavTodoBadgeControl => NavTodoBadge;
         public TextBlock NavTodoBadgeTextControl => NavTodoBadgeText;
         public Button ThemeToggleButton => ThemeToggle;
@@ -237,6 +256,11 @@ namespace Workbench.Desktop.Shell
             if (!Enum.IsDefined(typeof(WorkbenchPageId), pageId))
             {
                 throw new ArgumentOutOfRangeException(nameof(pageId));
+            }
+
+            if (IsQuickJumpOpen)
+            {
+                CloseQuickJump(restoreFocus: false);
             }
 
             if (CurrentPageId == WorkbenchPageId.Schedule && pageId != WorkbenchPageId.Schedule &&
@@ -290,6 +314,8 @@ namespace Workbench.Desktop.Shell
             SidebarNavPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
             SidebarFooterPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
             SidebarHeaderRow.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            SidebarToolsHeader.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            SidebarToolsGroup.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
             SidebarContainer.BorderThickness = collapsed ? new Thickness(0) : new Thickness(0, 0, 1, 0);
             SidebarToggle.ToolTip = collapsed ? "展开导航栏 (Ctrl+B)" : "收起导航栏 (Ctrl+B)";
             AutomationProperties.SetName(SidebarToggle, collapsed ? "展开导航栏" : "收起导航栏");
@@ -407,24 +433,188 @@ namespace Workbench.Desktop.Shell
 
         public void RefreshCurrentPage() => RefreshActivePage();
 
+        public void OpenQuickJump()
+        {
+            _quickJumpPrevFocus = Keyboard.FocusedElement;
+            QuickJumpOverlay.Visibility = Visibility.Visible;
+            QuickJumpInput.Text = string.Empty;
+            UpdateQuickJumpResults(string.Empty);
+            QuickJumpInput.Focus();
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (IsQuickJumpOpen)
+                {
+                    QuickJumpInput.Focus();
+                    QuickJumpInput.SelectAll();
+                }
+            }));
+        }
+
+        public void CloseQuickJump(bool restoreFocus = false)
+        {
+            QuickJumpOverlay.Visibility = Visibility.Collapsed;
+            IInputElement? prev = _quickJumpPrevFocus;
+            _quickJumpPrevFocus = null;
+            if (restoreFocus && prev != null)
+            {
+                try { prev.Focus(); } catch { }
+            }
+        }
+
+        public void InvokeQuickJumpSelection()
+        {
+            QuickJumpItem? sel = QuickJumpList.SelectedItem as QuickJumpItem;
+            if (sel == null && _quickJumpItems.Count > 0)
+            {
+                sel = _quickJumpItems[0];
+            }
+
+            if (sel != null)
+            {
+                CloseQuickJump(restoreFocus: false);
+                NavigateTo(sel.PageId);
+            }
+        }
+
+        private void UpdateQuickJumpResults(string? query)
+        {
+            IReadOnlyList<QuickJumpItem> hits = QuickJumpCatalog.Search(query);
+            bool unchanged = _quickJumpItems.Count == hits.Count;
+            if (unchanged)
+            {
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    if (!ReferenceEquals(_quickJumpItems[i], hits[i]))
+                    {
+                        unchanged = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!unchanged)
+            {
+                int common = Math.Min(_quickJumpItems.Count, hits.Count);
+                for (int i = 0; i < common; i++)
+                {
+                    if (!ReferenceEquals(_quickJumpItems[i], hits[i]))
+                    {
+                        _quickJumpItems[i] = hits[i];
+                    }
+                }
+
+                while (_quickJumpItems.Count > hits.Count)
+                {
+                    _quickJumpItems.RemoveAt(_quickJumpItems.Count - 1);
+                }
+
+                for (int i = common; i < hits.Count; i++)
+                {
+                    _quickJumpItems.Add(hits[i]);
+                }
+            }
+
+            QuickJumpPlaceholder.Visibility = string.IsNullOrEmpty(query) ? Visibility.Visible : Visibility.Collapsed;
+            QuickJumpEmpty.Visibility = hits.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (hits.Count > 0)
+            {
+                QuickJumpList.SelectedIndex = 0;
+                QuickJumpList.ScrollIntoView(hits[0]);
+            }
+            else
+            {
+                QuickJumpList.SelectedIndex = -1;
+            }
+        }
+
+        private void OnQuickJumpOverlayMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (ReferenceEquals(e.OriginalSource, QuickJumpOverlay))
+            {
+                CloseQuickJump(restoreFocus: true);
+                e.Handled = true;
+            }
+        }
+
+        private void OnQuickJumpListPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            DependencyObject? cur = e.OriginalSource as DependencyObject;
+            while (cur != null && cur is not ListBoxItem)
+            {
+                if (cur is Visual || cur is System.Windows.Media.Media3D.Visual3D)
+                {
+                    cur = VisualTreeHelper.GetParent(cur);
+                }
+                else
+                {
+                    cur = LogicalTreeHelper.GetParent(cur);
+                }
+            }
+
+            if (cur is ListBoxItem item)
+            {
+                QuickJumpList.SelectedItem = item.DataContext;
+                InvokeQuickJumpSelection();
+                e.Handled = true;
+            }
+        }
+
         public bool TryHandleShortcut(Key key, ModifierKeys modifiers)
         {
             ModifierKeys mods = modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift);
+
+            if (mods == ModifierKeys.Control && key == Key.K)
+            {
+                if (IsQuickJumpOpen) CloseQuickJump(restoreFocus: true);
+                else OpenQuickJump();
+                return true;
+            }
+
+            if (IsQuickJumpOpen && mods == ModifierKeys.None)
+            {
+                if (key == Key.Escape)
+                {
+                    CloseQuickJump(restoreFocus: true);
+                    return true;
+                }
+
+                if (key == Key.Down || key == Key.Up)
+                {
+                    int cnt = _quickJumpItems.Count;
+                    if (cnt > 0)
+                    {
+                        int curIdx = QuickJumpList.SelectedIndex;
+                        int nextIdx;
+                        if (curIdx < 0) nextIdx = 0;
+                        else if (key == Key.Down) nextIdx = (curIdx + 1) % cnt;
+                        else nextIdx = (curIdx - 1 + cnt) % cnt;
+                        QuickJumpList.SelectedIndex = nextIdx;
+                        QuickJumpList.ScrollIntoView(_quickJumpItems[nextIdx]);
+                    }
+                    return true;
+                }
+
+                if (key == Key.Return)
+                {
+                    InvokeQuickJumpSelection();
+                    return true;
+                }
+            }
 
             if (mods == ModifierKeys.Control)
             {
                 WorkbenchPageId? targetPage = key switch
                 {
                     Key.D1 or Key.NumPad1 => WorkbenchPageId.Overview,
-                    Key.D2 or Key.NumPad2 => WorkbenchPageId.Nand,
-                    Key.D3 or Key.NumPad3 => WorkbenchPageId.Bake,
-                    Key.D4 or Key.NumPad4 => WorkbenchPageId.UsedBlocks,
-                    Key.D5 or Key.NumPad5 => WorkbenchPageId.Todo,
-                    Key.D6 or Key.NumPad6 => WorkbenchPageId.Schedule,
-                    Key.D7 or Key.NumPad7 => WorkbenchPageId.Dppm,
-                    Key.D8 or Key.NumPad8 => WorkbenchPageId.Usage,
-                    Key.D9 or Key.NumPad9 => WorkbenchPageId.Links,
-                    Key.D0 or Key.NumPad0 => WorkbenchPageId.Settings,
+                    Key.D2 or Key.NumPad2 => WorkbenchPageId.Todo,
+                    Key.D3 or Key.NumPad3 => WorkbenchPageId.Links,
+                    Key.D4 or Key.NumPad4 => WorkbenchPageId.Usage,
+                    Key.D5 or Key.NumPad5 => WorkbenchPageId.Nand,
+                    Key.D6 or Key.NumPad6 => WorkbenchPageId.Bake,
+                    Key.D7 or Key.NumPad7 => WorkbenchPageId.UsedBlocks,
+                    Key.D8 or Key.NumPad8 => WorkbenchPageId.Schedule,
+                    Key.D9 or Key.NumPad9 => WorkbenchPageId.Dppm,
+                    Key.OemComma => WorkbenchPageId.Settings,
                     _ => null
                 };
 
@@ -441,7 +631,7 @@ namespace Workbench.Desktop.Shell
                 }
             }
 
-            if (mods == ModifierKeys.None && key == Key.F5)
+            if (mods == ModifierKeys.None && key == Key.F5 && !IsQuickJumpOpen)
             {
                 RefreshActivePage();
                 return true;
@@ -576,7 +766,8 @@ namespace Workbench.Desktop.Shell
         protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
             base.OnPreviewKeyDown(e);
-            if (!e.Handled && TryHandleShortcut(e.Key, Keyboard.Modifiers))
+            Key actualKey = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+            if (!e.Handled && TryHandleShortcut(actualKey, Keyboard.Modifiers))
             {
                 e.Handled = true;
             }
@@ -676,6 +867,7 @@ namespace Workbench.Desktop.Shell
         protected override void OnClosed(EventArgs e)
         {
             _windowClosed = true;
+            _quickJumpPrevFocus = null;
             _syncTimer.Stop();
             _syncTimer.Tick -= OnSyncTimerTick;
             _syncGeneration++;
