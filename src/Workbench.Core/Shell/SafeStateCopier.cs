@@ -202,13 +202,14 @@ namespace Workbench.Core.Shell
             const string schedulePrefix = SchedulesDirectoryName + "/";
             if (relativePath.StartsWith(schedulePrefix, StringComparison.OrdinalIgnoreCase))
             {
+                const string scheduleBackupSuffix = ".bak";
                 string name = relativePath.Substring(schedulePrefix.Length);
-                return !name.Contains('/') &&
-                    (string.Equals(name, "current.json", StringComparison.OrdinalIgnoreCase) ||
-                     (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
-                      (name.StartsWith("plan-", StringComparison.OrdinalIgnoreCase) ||
-                       name.StartsWith("template-", StringComparison.OrdinalIgnoreCase))) ||
-                     (includeBackups && name.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase)));
+                if (name.Contains('/'))
+                    return false;
+                if (IsAllowListedScheduleFileName(name))
+                    return true;
+                return includeBackups && name.EndsWith(scheduleBackupSuffix, StringComparison.OrdinalIgnoreCase) &&
+                    IsAllowListedScheduleFileName(name.Substring(0, name.Length - scheduleBackupSuffix.Length));
             }
 
             if (includeBackups && relativePath.EndsWith(BackupSuffix, StringComparison.OrdinalIgnoreCase))
@@ -225,6 +226,15 @@ namespace Workbench.Core.Shell
             }
 
             return false;
+        }
+
+        private static bool IsAllowListedScheduleFileName(string name)
+        {
+            return name.Length > 0 && !name.Contains('/') &&
+                (string.Equals(name, "current.json", StringComparison.OrdinalIgnoreCase) ||
+                 (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
+                  (name.StartsWith("plan-", StringComparison.OrdinalIgnoreCase) ||
+                   name.StartsWith("template-", StringComparison.OrdinalIgnoreCase))));
         }
 
         private static bool IsForbiddenRelativePath(string relativePath)

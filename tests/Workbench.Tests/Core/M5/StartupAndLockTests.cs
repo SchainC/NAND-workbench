@@ -201,6 +201,7 @@ namespace Workbench.Tests.Core.M5
             {
                 "schedules/unsaved.json", "schedules/plan-one.json.tmp", "schedules/settings.backup.json",
                 "schedules/plan-credential.json", "schedules/trae-credentials.json.bak",
+                "schedules/unrelated.json.bak", "schedules/current.json.bak.bak", "schedules/notes.bak",
                 "schedules/usage.db", "schedules/usage.db-wal", "schedules/usage.db-shm", "schedules/usage.db-journal"
             };
             foreach (string rel in scheduleBackups.Concat(excludedSchedules))
