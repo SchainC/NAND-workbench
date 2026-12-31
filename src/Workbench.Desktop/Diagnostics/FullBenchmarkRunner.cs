@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -13,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -22,9 +24,13 @@ using Workbench.Core.Schedule;
 using Workbench.Core.Usage.Presentation;
 using Workbench.Core.Usage.Storage;
 using Workbench.Desktop.Dialogs;
+using Workbench.Desktop.Features.Bake;
+using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Links;
+using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Overview;
 using Workbench.Desktop.Features.Schedule;
+using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Features.Usage;
 using Workbench.Desktop.Features.UsedBlocks;
@@ -270,9 +276,11 @@ namespace Workbench.Desktop.Diagnostics
                 string claudeDir = Path.Combine(tempRoot, "claude-projects");
                 string ubDir = Path.Combine(tempRoot, "used-blocks-data");
                 string usageDir = Path.Combine(tempRoot, "usage");
+                string nandDir = Path.Combine(tempRoot, "nand-bench");
                 Directory.CreateDirectory(claudeDir);
                 Directory.CreateDirectory(ubDir);
                 Directory.CreateDirectory(usageDir);
+                Directory.CreateDirectory(nandDir);
 
                 var usagePipeline = new BenchmarkUsagePipeline();
                 var scanner = new BenchmarkClaudeScanner();
@@ -295,6 +303,23 @@ namespace Workbench.Desktop.Diagnostics
                 services.TaskCoordinator.Load();
                 scheduleStore.SaveDraft(ScheduleDocument.Example(DateTime.Today));
 
+                // Seed synthetic Settings roots and a disabled remote source (never probing SMB/network paths)
+                services.TaskCoordinator.State.Settings.LogRoots = new List<string> { nandDir, ubDir };
+                services.TaskCoordinator.State.Settings.LogRoot = nandDir;
+                services.TaskCoordinator.State.Settings.PlanRoot = nandDir;
+                RemoteSessionSource.WriteToSettings(services.TaskCoordinator.State.Settings, new[]
+                {
+                    new RemoteSessionSource
+                    {
+                        Id = "bench-remote-01",
+                        Name = "合成远端来源（禁用）",
+                        UncRoot = @"\\bench-disabled.invalid\logs",
+                        Enabled = false,
+                        SameDirJson = false
+                    }
+                });
+                services.TaskCoordinator.Save();
+
                 // Seed synthetic bookmarks (5 groups x 10 items = 50)
                 seededLinkCount = SeedLinks(services.LinkStore, groupCount: 5, itemsPerGroup: 10);
 
@@ -313,6 +338,9 @@ namespace Workbench.Desktop.Diagnostics
 
                 // Seed synthetic UsedBlocks files for Scenario 4 population and Scenario 5 drop/cancel checks
                 (string ubSampleDir, string ubSampleScript, string ubFakeExcel) = SeedUsedBlocksFixtures(ubDir);
+
+                // Seed synthetic NAND plan JSON + matching session file for NandView warmup
+                (string nandPlanPath, string nandDatPath) = SeedNandFixtures(nandDir);
 
                 window = new MainWindow(services)
                 {
@@ -343,11 +371,66 @@ namespace Workbench.Desktop.Diagnostics
                 loadedPageCount = window.PageCache.Count;
 
                 OverviewView overview = AssertPage<OverviewView>(window, WorkbenchPageId.Overview);
+                NandView nand = AssertPage<NandView>(window, WorkbenchPageId.Nand);
+                BakeView bake = AssertPage<BakeView>(window, WorkbenchPageId.Bake);
+                UsedBlocksView usedBlocks = AssertPage<UsedBlocksView>(window, WorkbenchPageId.UsedBlocks);
                 TodoView todo = AssertPage<TodoView>(window, WorkbenchPageId.Todo);
                 ScheduleView schedule = AssertPage<ScheduleView>(window, WorkbenchPageId.Schedule);
-                LinksView links = AssertPage<LinksView>(window, WorkbenchPageId.Links);
+                DppmView dppm = AssertPage<DppmView>(window, WorkbenchPageId.Dppm);
                 UsageView usage = AssertPage<UsageView>(window, WorkbenchPageId.Usage);
-                UsedBlocksView usedBlocks = AssertPage<UsedBlocksView>(window, WorkbenchPageId.UsedBlocks);
+                LinksView links = AssertPage<LinksView>(window, WorkbenchPageId.Links);
+                SettingsView settings = AssertPage<SettingsView>(window, WorkbenchPageId.Settings);
+
+                // Wait for Settings local directory probe to finish so no PollTimer lingers
+                WaitFor(dispatcher, () => !settings.PollTimer.IsEnabled, "Settings local probe");
+                if (settings.Rows.Count < 2 || settings.SourceRows.Count < 1)
+                {
+                    throw new InvalidOperationException(
+                        $"Settings warmup failed: Rows={settings.Rows.Count}, SourceRows={settings.SourceRows.Count}.");
+                }
+
+                // Populate NAND with isolated synthetic plan + session and finish recalc before timing loops
+                nand.AddSessionPaths(new[] { nandDatPath }, json: nandPlanPath);
+                Task recalcTask = nand.StartRecalcAsync();
+                WaitFor(
+                    dispatcher,
+                    () => recalcTask.IsCompleted && !nand.IsRecalculating && nand.SessionRows.Count > 0 && nand.StageRows.Count > 0,
+                    "Nand warmup");
+                recalcTask.GetAwaiter().GetResult();
+                if (nand.SessionRows.Count <= 0 || nand.StageRows.Count <= 0 || nand.Timing == null)
+                {
+                    throw new InvalidOperationException(
+                        $"Nand warmup failed: Sessions={nand.SessionRows.Count}, Stages={nand.StageRows.Count}, Timing={(nand.Timing != null ? "ok" : "null")}.");
+                }
+
+                // Populate Bake synchronously with synthetic lot sample
+                bake.BakeSample.Text = "BENCH-LOT-01";
+                if (!IsBakeReady(bake))
+                {
+                    throw new InvalidOperationException(
+                        $"Bake warmup failed: CurrentBake={(bake.CurrentBake != null)}, CurrentDue={bake.CurrentDue.HasValue}, " +
+                        $"CanSave={bake.CanSaveReminder}, Preview='{bake.LastPreviewText}', Error='{bake.LastValidationError}'.");
+                }
+
+                // Populate DPPM with 3 synthetic batches
+                foreach ((string total, string defective, string target, string confidence) in new[]
+                {
+                    ("301566", "48", "500", "60"),
+                    ("250000", "12", "500", "95"),
+                    ("180000", "5", "500", "95")
+                })
+                {
+                    dppm.DppmTotal.Text = total;
+                    dppm.DppmDefective.Text = defective;
+                    dppm.DppmTarget.Text = target;
+                    dppm.DppmConfidence.Text = confidence;
+                    dppm.AddToBatch();
+                }
+                if (dppm.Rows.Count < 3 || dppm.Summary == null || !string.IsNullOrEmpty(dppm.Summary.Error))
+                {
+                    throw new InvalidOperationException(
+                        $"Dppm warmup failed: Rows={dppm.Rows.Count}, SummaryError='{dppm.Summary?.Error}'.");
+                }
 
                 // Populate UsedBlocks grids lightly with isolated synthetic temp paths
                 usedBlocks.ViewModel.SetExcelPath(ubFakeExcel);
@@ -362,7 +445,8 @@ namespace Workbench.Desktop.Diagnostics
 
                 // Scenario 2: Loaded 10-Page Switching
                 scenarios.Add(RunScenario2LoadedPageSwitching(
-                    window, overview, todo, schedule, usage, usedBlocks, initialPages, dispatcher, renderFrames, opts));
+                    window, overview, nand, usedBlocks, todo, schedule, dppm, usage, links, settings,
+                    initialPages, dispatcher, renderFrames, opts));
 
                 // Scenario 3: 500 Todo Items Filtering + Virtualization
                 ScenarioBenchmarkResult s3 = RunScenario3TodoFiltering(
@@ -371,7 +455,8 @@ namespace Workbench.Desktop.Diagnostics
 
                 // Scenario 4: Loaded 10-Page Theme Switch (Light <-> Dark)
                 scenarios.Add(RunScenario4ThemeSwitch(
-                    window, overview, todo, schedule, links, usage, usedBlocks, dispatcher, renderFrames, opts, seededUsageEvents));
+                    window, overview, nand, bake, usedBlocks, todo, schedule, dppm, usage, links, settings,
+                    dispatcher, renderFrames, opts, seededUsageEvents));
 
                 // Scenario 5: Background Scan / Import UI Responsiveness + Cancellation + Teardown
                 ScenarioBenchmarkResult s5 = RunScenario5BackgroundResponsiveness(
@@ -517,10 +602,14 @@ namespace Workbench.Desktop.Diagnostics
         private static ScenarioBenchmarkResult RunScenario2LoadedPageSwitching(
             MainWindow window,
             OverviewView overview,
+            NandView nand,
+            UsedBlocksView usedBlocks,
             TodoView todo,
             ScheduleView schedule,
+            DppmView dppm,
             UsageView usage,
-            UsedBlocksView usedBlocks,
+            LinksView links,
+            SettingsView settings,
             Dictionary<WorkbenchPageId, FrameworkElement> initialPages,
             Dispatcher dispatcher,
             RenderFrameWaiter renderFrames,
@@ -528,26 +617,43 @@ namespace Workbench.Desktop.Diagnostics
         {
             object? ovPrimarySrc = overview.PrimaryGrid.ItemsSource;
             object? ovSecondarySrc = overview.SecondaryGrid.ItemsSource;
-            object? todoSrc = todo.PrimaryGrid.ItemsSource;
-            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
-            object? usageSrc = usage.UsageGrid.ItemsSource;
+            object? nandSessionSrc = nand.NandSessionGrid.ItemsSource;
+            object? nandStageSrc = nand.NandStageGrid.ItemsSource;
             object? ubDataSrc = usedBlocks.UsedBlocksDataGrid.ItemsSource;
             object? ubScriptsSrc = usedBlocks.UsedBlocksScriptsGrid.ItemsSource;
             object? ubChangesSrc = usedBlocks.UsedBlocksChangesGrid.ItemsSource;
             object? ubCasesSrc = usedBlocks.UsedBlocksCasesGrid.ItemsSource;
             object? ubLegendSrc = usedBlocks.UsedBlocksLegendGrid.ItemsSource;
+            object? todoSrc = todo.PrimaryGrid.ItemsSource;
+            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
+            object? dppmSrc = dppm.DppmGrid.ItemsSource;
+            object? usageSrc = usage.UsageGrid.ItemsSource;
+            object? linksSrc = links.ColumnsHost.ItemsSource;
+            object? settingsRootSrc = settings.SettingsRootGrid.ItemsSource;
+            object? settingsSourceSrc = settings.SettingsSourceGrid.ItemsSource;
 
             var ovTodoUbWatchers = AttachResetWatchers(
-                overview.PrimaryGrid.ItemsSource,
-                overview.SecondaryGrid.ItemsSource,
-                todo.PrimaryGrid.ItemsSource,
-                usedBlocks.UsedBlocksDataGrid.ItemsSource,
-                usedBlocks.UsedBlocksScriptsGrid.ItemsSource,
-                usedBlocks.UsedBlocksChangesGrid.ItemsSource,
-                usedBlocks.UsedBlocksCasesGrid.ItemsSource,
-                usedBlocks.UsedBlocksLegendGrid.ItemsSource);
-            var scheduleWatchers = AttachResetWatchers(schedule.ScheduleGridControl.ItemsSource);
-            var usageWatchers = AttachResetWatchers(usage.UsageGrid.ItemsSource);
+                ovPrimarySrc,
+                ovSecondarySrc,
+                todoSrc,
+                ubDataSrc,
+                ubScriptsSrc,
+                ubChangesSrc,
+                ubCasesSrc,
+                ubLegendSrc);
+            var scheduleWatchers = AttachResetWatchers(scheduleSrc);
+            var usageWatchers = AttachResetWatchers(usageSrc);
+            ICollectionView? linksDefaultView = linksSrc != null ? CollectionViewSource.GetDefaultView(linksSrc) : null;
+            var linksWatchers = AttachResetWatchers(links.ColumnsHost.Items, linksDefaultView, linksSrc);
+            var nandDppmLinksSettingsWatchers = AttachResetWatchers(
+                nandSessionSrc,
+                nandStageSrc,
+                dppmSrc,
+                links.ColumnsHost.Items,
+                linksDefaultView,
+                linksSrc,
+                settingsRootSrc,
+                settingsSourceSrc);
 
             int warmupCycles = Math.Max(0, opts.NavWarmupCycles);
             int cycles = Math.Max(1, opts.NavCycles);
@@ -556,6 +662,8 @@ namespace Workbench.Desktop.Diagnostics
             var perPageMs = AllPageIds.ToDictionary(id => id, _ => new List<double>(cycles));
             bool zeroNewPages = true;
             bool zeroSourceSwaps = true;
+            int linksWatchedCount = linksWatchers.AttachedCount;
+            int nandDppmLinksSettingsWatchedCount = nandDppmLinksSettingsWatchers.AttachedCount;
 
             try
             {
@@ -583,14 +691,20 @@ namespace Workbench.Desktop.Diagnostics
 
                         if (!ReferenceEquals(ovPrimarySrc, overview.PrimaryGrid.ItemsSource) ||
                             !ReferenceEquals(ovSecondarySrc, overview.SecondaryGrid.ItemsSource) ||
-                            !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
-                            !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
-                            !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
+                            !ReferenceEquals(nandSessionSrc, nand.NandSessionGrid.ItemsSource) ||
+                            !ReferenceEquals(nandStageSrc, nand.NandStageGrid.ItemsSource) ||
                             !ReferenceEquals(ubDataSrc, usedBlocks.UsedBlocksDataGrid.ItemsSource) ||
                             !ReferenceEquals(ubScriptsSrc, usedBlocks.UsedBlocksScriptsGrid.ItemsSource) ||
                             !ReferenceEquals(ubChangesSrc, usedBlocks.UsedBlocksChangesGrid.ItemsSource) ||
                             !ReferenceEquals(ubCasesSrc, usedBlocks.UsedBlocksCasesGrid.ItemsSource) ||
-                            !ReferenceEquals(ubLegendSrc, usedBlocks.UsedBlocksLegendGrid.ItemsSource))
+                            !ReferenceEquals(ubLegendSrc, usedBlocks.UsedBlocksLegendGrid.ItemsSource) ||
+                            !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
+                            !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
+                            !ReferenceEquals(dppmSrc, dppm.DppmGrid.ItemsSource) ||
+                            !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
+                            !ReferenceEquals(linksSrc, links.ColumnsHost.ItemsSource) ||
+                            !ReferenceEquals(settingsRootSrc, settings.SettingsRootGrid.ItemsSource) ||
+                            !ReferenceEquals(settingsSourceSrc, settings.SettingsSourceGrid.ItemsSource))
                         {
                             zeroSourceSwaps = false;
                         }
@@ -610,6 +724,8 @@ namespace Workbench.Desktop.Diagnostics
                 ovTodoUbWatchers.Dispose();
                 scheduleWatchers.Dispose();
                 usageWatchers.Dispose();
+                linksWatchers.Dispose();
+                nandDppmLinksSettingsWatchers.Dispose();
             }
 
             (double p50, double p95, double max) = Summarize(samples);
@@ -628,6 +744,11 @@ namespace Workbench.Desktop.Diagnostics
                     AllPageIds.All(id => window.PageCache.TryGetValue(id, out FrameworkElement? el) && ReferenceEquals(el, initialPages[id])),
                 ["ZeroItemsSourceSwaps"] = zeroSourceSwaps,
                 ["ZeroResets_OverviewTodoUsedBlocks"] = ovTodoUbWatchers.ResetCount == 0,
+                ["ZeroResets_NandDppmLinksSettings"] =
+                    nandDppmLinksSettingsWatchedCount >= 6 &&
+                    linksWatchedCount > 0 &&
+                    nandDppmLinksSettingsWatchers.ResetCount == 0 &&
+                    linksWatchers.ResetCount == 0,
                 ["ZeroScheduleResets"] = scheduleWatchers.ResetCount == 0,
                 ["ZeroUsageResets"] = usageWatchers.ResetCount == 0
             };
@@ -635,8 +756,10 @@ namespace Workbench.Desktop.Diagnostics
             var notes = new List<string>
             {
                 string.Format(CultureInfo.InvariantCulture,
-                    "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets(Ov/Todo/UB)={3}, ScheduleResets={4}, UsageResets={5}",
-                    fp50, fp95, fmax, ovTodoUbWatchers.ResetCount, scheduleWatchers.ResetCount, usageWatchers.ResetCount),
+                    "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets(Ov/Todo/UB)={3}, Resets(Nand/Dppm/Links/Set)={4}(watched={5}), ScheduleResets={6}, UsageResets={7}",
+                    fp50, fp95, fmax, ovTodoUbWatchers.ResetCount,
+                    nandDppmLinksSettingsWatchers.ResetCount, nandDppmLinksSettingsWatchedCount,
+                    scheduleWatchers.ResetCount, usageWatchers.ResetCount),
                 $"PerPage(P50/Max): {perPageSummary}"
             };
             if (usageWatchers.ResetCount > 0)
@@ -762,11 +885,15 @@ namespace Workbench.Desktop.Diagnostics
         private static ScenarioBenchmarkResult RunScenario4ThemeSwitch(
             MainWindow window,
             OverviewView overview,
+            NandView nand,
+            BakeView bake,
+            UsedBlocksView usedBlocks,
             TodoView todo,
             ScheduleView schedule,
-            LinksView links,
+            DppmView dppm,
             UsageView usage,
-            UsedBlocksView usedBlocks,
+            LinksView links,
+            SettingsView settings,
             Dispatcher dispatcher,
             RenderFrameWaiter renderFrames,
             FullBenchmarkOptions opts,
@@ -783,31 +910,51 @@ namespace Workbench.Desktop.Diagnostics
 
             object? ovPrimarySrc = overview.PrimaryGrid.ItemsSource;
             object? ovSecondarySrc = overview.SecondaryGrid.ItemsSource;
-            object? todoSrc = todo.PrimaryGrid.ItemsSource;
-            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
-            object? linksSrc = links.ColumnsHost.ItemsSource;
-            object? usageSrc = usage.UsageGrid.ItemsSource;
+            object? nandSessionSrc = nand.NandSessionGrid.ItemsSource;
+            object? nandStageSrc = nand.NandStageGrid.ItemsSource;
             object? ubDataSrc = usedBlocks.UsedBlocksDataGrid.ItemsSource;
             object? ubScriptsSrc = usedBlocks.UsedBlocksScriptsGrid.ItemsSource;
             object? ubChangesSrc = usedBlocks.UsedBlocksChangesGrid.ItemsSource;
             object? ubCasesSrc = usedBlocks.UsedBlocksCasesGrid.ItemsSource;
             object? ubLegendSrc = usedBlocks.UsedBlocksLegendGrid.ItemsSource;
+            object? todoSrc = todo.PrimaryGrid.ItemsSource;
+            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
+            object? dppmSrc = dppm.DppmGrid.ItemsSource;
+            object? usageSrc = usage.UsageGrid.ItemsSource;
+            object? linksSrc = links.ColumnsHost.ItemsSource;
+            object? settingsRootSrc = settings.SettingsRootGrid.ItemsSource;
+            object? settingsSourceSrc = settings.SettingsSourceGrid.ItemsSource;
 
             long linksGenBefore = links.ViewModel.LayoutGeneration;
+            DependencyObject? linksCol0Before = links.ColumnsHost.ItemContainerGenerator.ContainerFromIndex(0);
             int ovRefreshBefore = overview.RefreshCount;
             int todoRefreshBefore = todo.RefreshCount;
+            DateTimeOffset? bakeDueBefore = bake.CurrentDue;
+            string bakePreviewBefore = bake.LastPreviewText;
 
+            ICollectionView? linksDefaultView = linksSrc != null ? CollectionViewSource.GetDefaultView(linksSrc) : null;
+            var linksResetWatchers = AttachResetWatchers(links.ColumnsHost.Items, linksDefaultView, linksSrc);
             var resetWatchers = AttachResetWatchers(
-                overview.PrimaryGrid.ItemsSource,
-                overview.SecondaryGrid.ItemsSource,
-                todo.PrimaryGrid.ItemsSource,
-                schedule.ScheduleGridControl.ItemsSource,
-                usage.UsageGrid.ItemsSource,
-                usedBlocks.UsedBlocksDataGrid.ItemsSource,
-                usedBlocks.UsedBlocksScriptsGrid.ItemsSource,
-                usedBlocks.UsedBlocksChangesGrid.ItemsSource,
-                usedBlocks.UsedBlocksCasesGrid.ItemsSource,
-                usedBlocks.UsedBlocksLegendGrid.ItemsSource);
+                ovPrimarySrc,
+                ovSecondarySrc,
+                nandSessionSrc,
+                nandStageSrc,
+                bake.BakeFixedTemp.Items,
+                bake.BakeFixedCondition.Items,
+                ubDataSrc,
+                ubScriptsSrc,
+                ubChangesSrc,
+                ubCasesSrc,
+                ubLegendSrc,
+                todoSrc,
+                scheduleSrc,
+                dppmSrc,
+                usageSrc,
+                links.ColumnsHost.Items,
+                linksDefaultView,
+                linksSrc,
+                settingsRootSrc,
+                settingsSourceSrc);
 
             int warmup = Math.Max(0, opts.ThemeWarmup);
             int sampleCount = Math.Max(2, opts.ThemeSamples);
@@ -815,6 +962,9 @@ namespace Workbench.Desktop.Diagnostics
             var frameSamples = new List<double>(sampleCount);
             bool zeroSourceSwaps = true;
             bool darkCanvasChanged = false;
+            bool linksCol0Stable = linksCol0Before != null;
+            int linksWatchedCount = linksResetWatchers.AttachedCount;
+            int watchedCollectionCount = resetWatchers.AttachedCount;
 
             try
             {
@@ -840,17 +990,28 @@ namespace Workbench.Desktop.Diagnostics
 
                     if (!ReferenceEquals(ovPrimarySrc, overview.PrimaryGrid.ItemsSource) ||
                         !ReferenceEquals(ovSecondarySrc, overview.SecondaryGrid.ItemsSource) ||
-                        !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
-                        !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
-                        !ReferenceEquals(linksSrc, links.ColumnsHost.ItemsSource) ||
-                        !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
+                        !ReferenceEquals(nandSessionSrc, nand.NandSessionGrid.ItemsSource) ||
+                        !ReferenceEquals(nandStageSrc, nand.NandStageGrid.ItemsSource) ||
                         !ReferenceEquals(ubDataSrc, usedBlocks.UsedBlocksDataGrid.ItemsSource) ||
                         !ReferenceEquals(ubScriptsSrc, usedBlocks.UsedBlocksScriptsGrid.ItemsSource) ||
                         !ReferenceEquals(ubChangesSrc, usedBlocks.UsedBlocksChangesGrid.ItemsSource) ||
                         !ReferenceEquals(ubCasesSrc, usedBlocks.UsedBlocksCasesGrid.ItemsSource) ||
-                        !ReferenceEquals(ubLegendSrc, usedBlocks.UsedBlocksLegendGrid.ItemsSource))
+                        !ReferenceEquals(ubLegendSrc, usedBlocks.UsedBlocksLegendGrid.ItemsSource) ||
+                        !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
+                        !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
+                        !ReferenceEquals(dppmSrc, dppm.DppmGrid.ItemsSource) ||
+                        !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
+                        !ReferenceEquals(linksSrc, links.ColumnsHost.ItemsSource) ||
+                        !ReferenceEquals(settingsRootSrc, settings.SettingsRootGrid.ItemsSource) ||
+                        !ReferenceEquals(settingsSourceSrc, settings.SettingsSourceGrid.ItemsSource))
                     {
                         zeroSourceSwaps = false;
+                    }
+
+                    DependencyObject? linksCol0Now = links.ColumnsHost.ItemContainerGenerator.ContainerFromIndex(0);
+                    if (linksCol0Before == null || !ReferenceEquals(linksCol0Before, linksCol0Now))
+                    {
+                        linksCol0Stable = false;
                     }
 
                     if (i >= warmup)
@@ -862,6 +1023,7 @@ namespace Workbench.Desktop.Diagnostics
             }
             finally
             {
+                linksResetWatchers.Dispose();
                 resetWatchers.Dispose();
                 window.ApplyTheme(WorkbenchTheme.Light, persist: false);
                 PumpToPriority(dispatcher, DispatcherPriority.Render);
@@ -870,25 +1032,50 @@ namespace Workbench.Desktop.Diagnostics
             (double p50, double p95, double max) = Summarize(samples);
             (double fp50, double fp95, double fmax) = Summarize(frameSamples);
 
+            bool bakeReady = IsBakeReady(bake);
             bool allPopulated =
                 (overview.PrimaryRows.Count + overview.SecondaryRows.Count) > 0 &&
+                nand.SessionRows.Count > 0 &&
+                nand.StageRows.Count > 0 &&
+                nand.Timing != null &&
+                bakeReady &&
+                usedBlocks.ViewModel.DataItems.Count > 0 &&
+                usedBlocks.ViewModel.Jobs.Count > 0 &&
                 todo.PrimaryRows.Count == 500 &&
                 schedule.Lines.Count > 0 &&
-                links.ViewModel.Items.Count == 50 &&
+                dppm.Rows.Count >= 3 &&
+                dppm.Summary != null &&
+                string.IsNullOrEmpty(dppm.Summary.Error) &&
                 usage.ViewModel.DetailRows.Count > 0 &&
-                usedBlocks.ViewModel.DataItems.Count > 0 &&
-                usedBlocks.ViewModel.Jobs.Count > 0;
+                links.ViewModel.Items.Count == 50 &&
+                links.ColumnsHost.Items.Count > 0 &&
+                settings.Rows.Count >= 2 &&
+                settings.SourceRows.Count >= 1;
+
+            bool linksColumnsStable =
+                linksWatchedCount > 0 &&
+                linksResetWatchers.ResetCount == 0 &&
+                ReferenceEquals(linksSrc, links.ColumnsHost.ItemsSource) &&
+                linksCol0Stable &&
+                links.ViewModel.LayoutGeneration == linksGenBefore;
+
+            bool bakeStable =
+                bakeReady &&
+                bake.CurrentDue == bakeDueBefore &&
+                string.Equals(bake.LastPreviewText, bakePreviewBefore, StringComparison.Ordinal);
 
             var checks = new Dictionary<string, bool>(StringComparer.Ordinal)
             {
                 ["All10PagesLoadedAndPopulated"] = window.PageCache.Count == 10 && allPopulated,
                 ["ThemeColorActuallyChanged"] = darkCanvasChanged,
                 ["ZeroItemsSourceSwaps"] = zeroSourceSwaps,
-                ["ZeroCollectionResets"] = resetWatchers.ResetCount == 0,
+                ["ZeroCollectionResets"] = watchedCollectionCount >= 16 && resetWatchers.ResetCount == 0,
+                ["LinksColumnsWatchedAndStable"] = linksColumnsStable,
                 ["ZeroBusinessRebuilds"] =
                     links.ViewModel.LayoutGeneration == linksGenBefore &&
                     overview.RefreshCount == ovRefreshBefore &&
-                    todo.RefreshCount == todoRefreshBefore
+                    todo.RefreshCount == todoRefreshBefore &&
+                    bakeStable
             };
 
             var notes = new List<string>
@@ -896,10 +1083,18 @@ namespace Workbench.Desktop.Diagnostics
                 string.Format(CultureInfo.InvariantCulture,
                     "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets={3}", fp50, fp95, fmax, resetWatchers.ResetCount),
                 string.Format(CultureInfo.InvariantCulture,
-                    "Populated: Overview={0}+{1}, Todo={2}, Schedule={3}, Links={4}, UsageRows={5} (seeded={6}), UB={7}data/{8}jobs",
-                    overview.PrimaryRows.Count, overview.SecondaryRows.Count, todo.PrimaryRows.Count,
-                    schedule.Lines.Count, links.ViewModel.Items.Count, usage.ViewModel.DetailRows.Count, seededUsageEvents,
-                    usedBlocks.ViewModel.DataItems.Count, usedBlocks.ViewModel.Jobs.Count)
+                    "Populated(10/10): Overview={0}+{1}, Nand={2}s/{3}st, Bake=ready({4}), UsedBlocks={5}data/{6}jobs, Todo={7}, Schedule={8}, Dppm={9}, Usage={10}(seeded={11}), Links={12}({13}cols), Settings={14}roots/{15}sources | WatchedCollections={16}",
+                    overview.PrimaryRows.Count, overview.SecondaryRows.Count,
+                    nand.SessionRows.Count, nand.StageRows.Count,
+                    bake.CurrentBake?.Sample ?? string.Empty,
+                    usedBlocks.ViewModel.DataItems.Count, usedBlocks.ViewModel.Jobs.Count,
+                    todo.PrimaryRows.Count,
+                    schedule.Lines.Count,
+                    dppm.Rows.Count,
+                    usage.ViewModel.DetailRows.Count, seededUsageEvents,
+                    links.ViewModel.Items.Count, links.ColumnsHost.Items.Count,
+                    settings.Rows.Count, settings.SourceRows.Count,
+                    watchedCollectionCount)
             };
 
             return new ScenarioBenchmarkResult
@@ -1472,6 +1667,7 @@ namespace Workbench.Desktop.Diagnostics
             private readonly List<(INotifyCollectionChanged Source, NotifyCollectionChangedEventHandler Handler)> _subscriptions =
                 new List<(INotifyCollectionChanged, NotifyCollectionChangedEventHandler)>();
 
+            public int AttachedCount => _subscriptions.Count;
             public int ResetCount { get; private set; }
 
             public void Attach(object? source)
@@ -1674,6 +1870,38 @@ namespace Workbench.Desktop.Diagnostics
 
             return (sampleDir, sampleScript, fakeExcel);
         }
+
+        private static (string PlanPath, string SessionPath) SeedNandFixtures(string nandDir)
+        {
+            string planPath = Path.Combine(nandDir, "bench-plan.json");
+            const string planJson = @"{""program_01"":{""folder"":""A"",""specifiedblock"":[0,1,2,3]},""program_02"":{""folder"":""B"",""specifiedblock"":[4,5]}}";
+            File.WriteAllText(planPath, planJson, Utf8NoBom);
+
+            DateTime start = DateTime.Now.AddMinutes(-5);
+            string sessionPath = Path.Combine(nandDir, "session_01.dat");
+            var lines = new List<string>
+            {
+                "<Script> " + planPath,
+                "<Die> 25"
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                lines.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[{0:yyyyMMdd-HHmmss}]program_01 <block>{1}",
+                    start.AddSeconds(i * 10),
+                    i));
+            }
+            File.WriteAllText(sessionPath, string.Join("\n", lines) + "\n", Utf8NoBom);
+            return (planPath, sessionPath);
+        }
+
+        private static bool IsBakeReady(BakeView bake) =>
+            bake.CurrentBake != null &&
+            bake.CurrentDue.HasValue &&
+            bake.CanSaveReminder &&
+            !string.IsNullOrWhiteSpace(bake.LastPreviewText) &&
+            string.IsNullOrEmpty(bake.LastValidationError);
 
         private static T AssertPage<T>(MainWindow window, WorkbenchPageId id) where T : FrameworkElement
         {

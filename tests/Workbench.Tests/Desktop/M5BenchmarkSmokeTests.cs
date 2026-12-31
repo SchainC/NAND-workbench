@@ -78,6 +78,8 @@ namespace Workbench.Tests.Desktop
             ScenarioBenchmarkResult s2 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S2:", StringComparison.Ordinal));
             Assert.Equal("S2: Loaded 10-Page Switching", s2.ScenarioName);
             Assert.True(s2.Checks["PageCacheCountIs10"]);
+            Assert.True(s2.Checks["ZeroItemsSourceSwaps"]);
+            Assert.True(s2.Checks["ZeroResets_NandDppmLinksSettings"]);
             Assert.True(s2.Checks["ZeroScheduleResets"]);
             Assert.True(s2.Checks["ZeroUsageResets"]);
             ScenarioBenchmarkResult s4 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S4:", StringComparison.Ordinal));
@@ -85,6 +87,17 @@ namespace Workbench.Tests.Desktop
             Assert.True(s4.Checks["All10PagesLoadedAndPopulated"]);
             Assert.True(s4.Checks["ZeroItemsSourceSwaps"]);
             Assert.True(s4.Checks["ZeroCollectionResets"]);
+            Assert.True(s4.Checks["LinksColumnsWatchedAndStable"]);
+            Assert.True(s4.Checks["ZeroBusinessRebuilds"]);
+            string populatedNote = Assert.Single(s4.Notes, n => n.StartsWith("Populated(10/10):", StringComparison.Ordinal));
+            foreach (string token in new[]
+            {
+                "Overview=", "Nand=", "Bake=", "UsedBlocks=", "Todo=", "Schedule=",
+                "Dppm=", "Usage=", "Links=", "Settings=", "WatchedCollections="
+            })
+            {
+                Assert.Contains(token, populatedNote, StringComparison.Ordinal);
+            }
             ScenarioBenchmarkResult s5 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S5:", StringComparison.Ordinal));
             foreach (string check in new[]
             {
