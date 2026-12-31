@@ -232,6 +232,129 @@ namespace Workbench.Tests.Desktop
         }
 
         [Fact]
+        public void Chart_LockIconHoverClickDoubleClickAndDistinctPixels()
+        {
+            StaRunner.Run(() =>
+            {
+                using var h = new ChartHarness();
+                h.ShowAndReset();
+
+                int lockToggles = 0, lockRow = -1;
+                h.Chart.LockToggleRequested += value => { lockToggles++; lockRow = value; };
+
+                int lockX = 170, lockY = 68 + 19;
+                h.Position(lockX, lockY);
+                Assert.NotNull(h.Surface.ToolTip);
+                Assert.Equal(Cursors.Hand, h.Surface.Cursor);
+                Assert.Equal(0, h.Field("hoverLockRow"));
+
+                h.Position(60, lockY);
+                Assert.Null(h.Surface.ToolTip);
+                Assert.Equal(-1, h.Field("hoverLockRow"));
+
+                h.Position(lockX, lockY);
+                Assert.NotNull(h.Surface.ToolTip);
+                Assert.Equal(0, h.Field("hoverLockRow"));
+                var leave = new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent };
+                h.Surface.RaiseEvent(leave);
+                Assert.Null(h.Surface.ToolTip);
+                Assert.Equal(-1, h.Field("hoverLockRow"));
+
+                h.Position(lockX, lockY);
+                Assert.Equal(0, h.Field("hoverLockRow"));
+                h.Chart.SetPlan(h.Current, ScheduleEngine.Calculate(h.Current));
+                Assert.Equal(-1, h.Field("hoverLockRow"));
+
+                int before = h.Edits, doubleBefore = h.DoubleEdits, lockBefore = lockToggles;
+                h.Click(lockX, lockY);
+                Assert.Equal(lockBefore + 1, lockToggles);
+                Assert.Equal(0, lockRow);
+                Assert.Equal(new[] { 0 }, h.Selected);
+                Assert.Equal(before, h.Edits);
+                Assert.Equal(doubleBefore, h.DoubleEdits);
+                Assert.False((bool)h.Field("dragging")!);
+
+                h.Invoke("PointerDown", new Point(lockX, lockY), MouseButton.Left, 2, ModifierKeys.None);
+                Assert.Equal(lockBefore + 1, lockToggles);
+                Assert.Equal(doubleBefore, h.DoubleEdits);
+                Assert.False((bool)h.Field("dragging")!);
+
+                h.Current.Rows[0].Locked = false;
+                h.Chart.SetPlan(h.Current, ScheduleEngine.Calculate(h.Current));
+                StaRunner.Pump(30);
+                byte[] unlockedIcon = h.Pixels();
+                h.Current.Rows[0].Locked = true;
+                h.Chart.SetPlan(h.Current, ScheduleEngine.Calculate(h.Current));
+                StaRunner.Pump(30);
+                byte[] lockedIcon = h.Pixels();
+                Assert.True(h.Difference(unlockedIcon, lockedIcon, 160, 180, 76, 98) > 15, "locked and unlocked padlock icons must render distinct graphics");
+            });
+        }
+
+        [Fact]
+        public void Ui_GanttLockIconClickTogglesLockSavesDraftAndSupportsUndoRedo()
+        {
+            using var temp = new ScheduleTestDirectory();
+            string stateDir = Directory.CreateDirectory(temp.PathFor("state")).FullName;
+            string draft = Path.Combine(stateDir, "schedules", "current.json");
+
+            StaRunner.Run(() =>
+            {
+                var window = NewOffscreenWindow();
+                window.Show();
+                ScheduleView? view = null;
+                try
+                {
+                    view = new ScheduleView(stateDir);
+                    window.Content = view;
+                    PumpWindow(window);
+                    ClickButton(view, "ScheduleExample");
+                    Assert.False(LineAt(view.ScheduleGridControl, 1).Locked);
+
+                    object surface = ChartSurfaceOf(view.Chart);
+                    Action clickRowTwoLock = () =>
+                    {
+                        ((IScrollInfo)surface).SetVerticalOffset(0);
+                        PumpWindow(window);
+                        double vOff = (double)GetPrivateField(surface, "vOffset")!;
+                        var point = new Point(170.0, 68.0 + 38.0 + 19.5 - vOff);
+                        InvokeSurface(surface, "PointerMove", point, ModifierKeys.None);
+                        InvokeSurface(surface, "PointerDown", point, MouseButton.Left, 1, ModifierKeys.None);
+                        InvokeSurface(surface, "PointerUp", point, MouseButton.Left, ModifierKeys.None);
+                        PumpWindow(window);
+                    };
+
+                    clickRowTwoLock();
+                    Assert.True(LineAt(view.ScheduleGridControl, 1).Locked);
+                    Assert.Contains("已固定该项时间", Find<TextBlock>(view, "ScheduleHint").Text);
+                    string lockedJson = File.ReadAllText(draft, Encoding.UTF8).Replace(" ", String.Empty);
+                    Assert.Contains("\"Locked\":true", lockedJson);
+
+                    ClickButton(view, "ScheduleUndo");
+                    Assert.False(LineAt(view.ScheduleGridControl, 1).Locked);
+                    ClickButton(view, "ScheduleRedo");
+                    Assert.True(LineAt(view.ScheduleGridControl, 1).Locked);
+
+                    clickRowTwoLock();
+                    Assert.False(LineAt(view.ScheduleGridControl, 1).Locked);
+                    Assert.Contains("已解除固定", Find<TextBlock>(view, "ScheduleHint").Text);
+
+                    ClickButton(view, "ScheduleUndo");
+                    Assert.True(LineAt(view.ScheduleGridControl, 1).Locked);
+                    ClickButton(view, "ScheduleRedo");
+                    Assert.False(LineAt(view.ScheduleGridControl, 1).Locked);
+
+                    view.Dispose();
+                }
+                finally
+                {
+                    view?.Dispose();
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
         public void Ui_FullReferenceEditorFlow_Passes()
         {
             using var temp = new ScheduleTestDirectory();

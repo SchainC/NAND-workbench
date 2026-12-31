@@ -326,6 +326,7 @@ namespace Workbench.Desktop.Features.Schedule
             chart.AddRequested += date => Run(() => Add(date));
             chart.EditRequested += FocusName;
             chart.ContextRequested += RowMenu;
+            chart.LockToggleRequested += index => ToggleLock(index);
             chart.PlanEdited += next => Run(() => {
                 int detached = next.Rows.Where((r, i) => r.StartMode == StartMode.Fixed && Plan.Rows[i].StartMode != StartMode.Fixed).Count();
                 bool daysChanged = next.Rows.Where((r, i) => r.Days != Plan.Rows[i].Days).Any();
