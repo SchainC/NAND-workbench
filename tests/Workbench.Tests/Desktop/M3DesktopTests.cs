@@ -803,6 +803,112 @@ namespace Workbench.Tests.Desktop
         });
 
         [Fact]
+        public void Nand_MultiFolderPicker_ClickToCancel_LastSessionDir_And_DragDrop() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            string tempRoot = Path.Combine(Path.GetTempPath(), "wb-nand-ui-" + Guid.NewGuid().ToString("N"));
+            string dirA = Path.Combine(tempRoot, "run_a");
+            string dirB = Path.Combine(tempRoot, "run_b");
+            string datFile = Path.Combine(tempRoot, "session_drop.dat");
+            string txtFile = Path.Combine(tempRoot, "notes.txt");
+            try
+            {
+                Directory.CreateDirectory(dirA);
+                Directory.CreateDirectory(dirB);
+                File.WriteAllText(datFile, "<Script> s.json\n<Die> 1\n", System.Text.Encoding.UTF8);
+                File.WriteAllText(txtFile, "not a dat file", System.Text.Encoding.UTF8);
+
+                var coord = CreateRecordingCoordinator();
+                var scanner = new FakeNandFolderScanner { GatedMode = true };
+                var dialogs = new FakeNandDialogService();
+                var nv = new NandView(coord, new FakeNandSessionParser(), new FakeNandTimingEngine(), scanner, new FakeRemoteSourceService(), dialogs);
+
+                var addBtn = Find<Button>(nv, "NandAdd");
+                var grid = Find<DataGrid>(nv, "NandSessionGrid");
+                var emptyText = Find<TextBlock>(nv, "NandSessionEmpty");
+                var detail = Find<TextBox>(nv, "NandDetail");
+
+                Assert.Equal("选择文件夹（可多选）", addBtn.Content.ToString());
+                Assert.Equal(152.0, addBtn.MinWidth);
+                Assert.Null(addBtn.ContextMenu);
+                Assert.True(grid.AllowDrop);
+                Assert.Equal("尚未导入 session，可点右上「选择文件夹（可多选）」或直接拖入文件夹", emptyText.Text);
+
+                // Click while idle -> multi-folder picker, persists parent as LastSessionDir, starts one scan job.
+                dialogs.NextSessionFolders = new[] { dirA + "\\", dirB };
+                int savesBefore = coord.SaveCalls;
+                Click(nv, "NandAdd");
+
+                Assert.Equal(1, dialogs.PickSessionFoldersCalls);
+                Assert.Equal(tempRoot, coord.State.Settings.LastSessionDir);
+                Assert.Equal(savesBefore + 1, coord.SaveCalls);
+                Assert.True(nv.IsScanning);
+                Assert.Equal("取消扫描", addBtn.Content.ToString());
+                Assert.Single(scanner.Pending);
+                Assert.Equal(new[] { dirA, dirB }, scanner.Pending[0].FolderPaths);
+
+                // Click while scanning -> cancels active scan without opening dialog again.
+                Click(nv, "NandAdd");
+                Assert.Equal(1, dialogs.PickSessionFoldersCalls);
+                Assert.False(nv.IsScanning);
+                Assert.True(scanner.Pending[0].Token.IsCancellationRequested);
+                Assert.Equal("选择文件夹（可多选）", addBtn.Content.ToString());
+                Assert.Equal("已取消扫描，已导入的 session 保持原样。", detail.Text);
+
+                scanner.Pending[0].Tcs.SetResult(new NandFolderScanResult
+                {
+                    Items = { new NandImportedSegmentItem { SessionPath = Path.Combine(dirA, "late.dat") } }
+                });
+                PumpUntil(() => true);
+                StaRunner.Pump(40);
+                Assert.Empty(nv.Segments);
+
+                // Coordinator Save failure when updating LastSessionDir rolls back and still proceeds to scan.
+                string prevLast = coord.State.Settings.LastSessionDir!;
+                coord.ThrowOnSave = true;
+                dialogs.NextSessionFolders = new[] { Path.Combine(dirA, "sub_does_not_exist") };
+                Click(nv, "NandAdd");
+                Assert.Equal(prevLast, coord.State.Settings.LastSessionDir);
+                coord.ThrowOnSave = false;
+
+                // Drag-drop invalid item -> warning message.
+                WaitTask(nv.HandleSessionDropAsync(new DataObject(DataFormats.FileDrop, new[] { txtFile })));
+                Assert.Equal("请拖入包含 session*.dat 的文件夹。", detail.Text);
+                Assert.Empty(nv.Segments);
+
+                // Drag-drop non-FileDrop -> ignored cleanly.
+                WaitTask(nv.HandleSessionDropAsync(new DataObject(DataFormats.Text, "plain text")));
+                Assert.Empty(nv.Segments);
+
+                // Drag-drop .dat file -> added synchronously.
+                WaitTask(nv.HandleSessionDropAsync(new DataObject(DataFormats.FileDrop, new[] { datFile })));
+                Assert.Single(nv.Segments);
+                Assert.Equal(datFile, nv.Segments[0].SessionPath);
+
+                // Drag-drop folder -> triggers ScanFoldersAsync and imports discovered session.
+                Task dropFoldersTask = nv.HandleSessionDropAsync(new DataObject(DataFormats.FileDrop, new[] { dirA, dirB }));
+                Assert.True(nv.IsScanning);
+                PendingFolderScan dropScan = scanner.Pending.Last();
+                Assert.Equal(new[] { dirA, dirB }, dropScan.FolderPaths);
+                dropScan.Tcs.SetResult(new NandFolderScanResult
+                {
+                    Items = { new NandImportedSegmentItem { SessionPath = Path.Combine(dirB, "sessionB.dat"), Die = "5" } },
+                    ScannedCount = 1
+                });
+                WaitTask(dropFoldersTask);
+                Assert.False(nv.IsScanning);
+                Assert.Equal(2, nv.Segments.Count);
+                Assert.Equal("sessionB.dat", Path.GetFileName(nv.Segments[1].SessionPath));
+                nv.Dispose();
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+                ResetToLight();
+            }
+        });
+
+        [Fact]
         public void Nand_FolderScanAsync_Cancel_And_StaleGenerationDiscard() => StaRunner.Run(() =>
         {
             ResetToLight();

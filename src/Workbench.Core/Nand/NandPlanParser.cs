@@ -258,6 +258,7 @@ namespace Workbench.Core.Nand
                 double delay = ToNumber(v.Get("delay(ms)"), 0.0);
 
                 string workKey = string.Empty;
+                string pagerdKey = string.Empty;
                 if (unit.Length > 0 && width > 0)
                 {
                     workKey = $"{prefix}|{unit}|{width.ToString(Invariant)}|{signature}";
@@ -280,6 +281,16 @@ namespace Workbench.Core.Nand
                             ",",
                             pages.Groups.Select(g => $"{g.First.ToString(Invariant)}-{g.Last.ToString(Invariant)}"));
                         workKey = $"pagerd|{configuredRounds.Value.ToString(Invariant)}|{delay.ToString(Invariant)}|{groupWidths}|{pageScope}|{signature}";
+                    }
+
+                    // 兼容折算键：要求分组宽度、delay 和读配置一致；允许读次数（duplication）与选页范围/页数不同，估算时按总读取量比例折算。
+                    if (blockRanges.Groups.Count > 0 && string.IsNullOrEmpty(issue) && dup > 0.0)
+                    {
+                        string groupWidths = string.Join(
+                            ",",
+                            blockRanges.Groups.Select(g => g.Count).OrderBy(c => c).Select(c => c.ToString(Invariant)));
+                        int hasPages = pages.Total > 0 ? 1 : 0;
+                        pagerdKey = $"pagerd-iter|{delay.ToString(Invariant)}|{groupWidths}|{hasPages.ToString(Invariant)}|{signature}";
                     }
                 }
 
@@ -341,6 +352,7 @@ namespace Workbench.Core.Nand
                     WorkTotal = total,
                     Factor = factor,
                     WorkKey = workKey,
+                    PagerdKey = pagerdKey,
                     Cell = v.ContainsKey("cell") ? ToScalarString(v.Get("cell")) : string.Empty
                 });
 

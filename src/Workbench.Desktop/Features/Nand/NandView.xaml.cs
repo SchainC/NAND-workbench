@@ -92,10 +92,8 @@ namespace Workbench.Desktop.Features.Nand
             NandEtaSub.ToolTip = string.Empty;
 
             NandAdd.Click += OnNandAddClick;
-            foreach (object item in NandAdd.ContextMenu.Items)
-            {
-                if (item is MenuItem menuItem) menuItem.Click += OnNandAddMenuItemClick;
-            }
+            NandSessionGrid.DragOver += OnNandSessionGridDragOver;
+            NandSessionGrid.Drop += OnNandSessionGridDrop;
 
             NandResume.Click += (_, _) => OpenResumeDialog();
             NandRecalc.Click += (_, _) => { _ = StartRecalcAsync(); };
@@ -434,10 +432,42 @@ namespace Workbench.Desktop.Features.Nand
             NandDetail.Text = "请选择 session 日志和测试 JSON。";
         }
 
-        public async Task StartFolderScanAsync(string folderPath)
+        public Task AddFoldersAsync(IEnumerable<string>? paths)
         {
-            if (_disposed || string.IsNullOrWhiteSpace(folderPath)) return;
-            string folder = folderPath.Trim();
+            if (_disposed || paths == null) return Task.CompletedTask;
+            var clean = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string? raw in paths)
+            {
+                string? full = NormalizeFolderPath(raw);
+                if (string.IsNullOrEmpty(full) || !Directory.Exists(full)) continue;
+                if (seen.Add(full)) clean.Add(full);
+            }
+
+            if (clean.Count == 0)
+            {
+                SetDetailState("Warning");
+                NandDetail.Text = "所选路径中没有可访问的文件夹，请选择包含 session*.dat 的目录。";
+                return Task.CompletedTask;
+            }
+
+            return StartFoldersScanAsync(clean);
+        }
+
+        public Task StartFolderScanAsync(string folderPath)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(folderPath)) return Task.CompletedTask;
+            return StartFoldersScanAsync(new[] { folderPath });
+        }
+
+        public async Task StartFoldersScanAsync(IReadOnlyList<string> folderPaths)
+        {
+            if (_disposed || folderPaths == null || folderPaths.Count == 0) return;
+            var roots = folderPaths
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => p.Trim())
+                .ToList();
+            if (roots.Count == 0) return;
             StopFolderScan(resetMenu: false);
 
             var existingPaths = ViewModel.Segments.Select(s => s.SessionPath).ToList();
@@ -453,14 +483,17 @@ namespace Workbench.Desktop.Features.Nand
 
             SetAddMenuState(true);
             SetDetailState("Loading");
-            NandDetail.Text = "正在扫描文件夹并识别 session*.dat：" + folder;
+            string scanTargetText = roots.Count == 1
+                ? roots[0]
+                : $"共 {roots.Count} 个文件夹：{string.Join("；", roots)}";
+            NandDetail.Text = "正在扫描文件夹并识别 session*.dat：" + scanTargetText;
 
             NandFolderScanResult? res = null;
             string? scanError = null;
             bool cancelled = false;
             try
             {
-                res = await _folderScanner.ScanFolderAsync(folder, existingPaths, selectedJsonPath, planRoot, cts.Token);
+                res = await _folderScanner.ScanFoldersAsync(roots, existingPaths, selectedJsonPath, planRoot, cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -807,37 +840,110 @@ namespace Workbench.Desktop.Features.Nand
             NandJson.Text = picked;
         }
 
-        private void OnNandAddClick(object sender, RoutedEventArgs e)
+        public Task HandleSessionDropAsync(IDataObject? data)
         {
-            ContextMenu? menu = NandAdd.ContextMenu;
-            if (menu == null) return;
-            menu.PlacementTarget = NandAdd;
-            menu.Placement = PlacementMode.Bottom;
-            menu.IsOpen = true;
+            if (_disposed || data == null || !data.GetDataPresent(DataFormats.FileDrop))
+                return Task.CompletedTask;
+
+            string[] raw = data.GetData(DataFormats.FileDrop) as string[] ?? Array.Empty<string>();
+            var items = raw.Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+            var dirs = items.Where(Directory.Exists).ToList();
+            var files = items.Where(p => File.Exists(p) && p.EndsWith(".dat", StringComparison.OrdinalIgnoreCase)).ToList();
+
+            if (dirs.Count == 0 && files.Count == 0)
+            {
+                SetDetailState("Warning");
+                NandDetail.Text = "请拖入包含 session*.dat 的文件夹。";
+                return Task.CompletedTask;
+            }
+
+            if (files.Count > 0)
+                AddSessionPaths(files, "Continue", string.Empty);
+            if (dirs.Count > 0)
+                return AddFoldersAsync(dirs);
+
+            return Task.CompletedTask;
         }
 
-        private void OnNandAddMenuItemClick(object sender, RoutedEventArgs e)
+        private void OnNandAddClick(object sender, RoutedEventArgs e)
         {
-            if (sender is not MenuItem item) return;
-            string tag = item.Tag?.ToString() ?? string.Empty;
-            switch (tag)
+            if (_disposed) return;
+            if (_scanRunning || _scanCts != null)
             {
-                case "Files":
-                {
-                    string[]? files = _dialogs.PickSessionFiles(GetInitialDirectory(isJson: false));
-                    if (files != null && files.Length > 0) AddSessionPaths(files, "Continue", string.Empty);
-                    break;
-                }
-                case "Folder":
-                {
-                    string? folder = _dialogs.PickFolder(GetInitialDirectory(isJson: false));
-                    if (!string.IsNullOrWhiteSpace(folder)) _ = StartFolderScanAsync(folder);
-                    break;
-                }
-                case "Cancel":
-                    CancelFolderScan();
-                    break;
+                CancelFolderScan();
+                return;
             }
+
+            try
+            {
+                string[]? picked = _dialogs.PickSessionFolders(Window.GetWindow(this), GetInitialDirectory(isJson: false));
+                if (picked == null || picked.Length == 0) return;
+                string[] valid = picked.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
+                if (valid.Length == 0) return;
+                SaveLastSessionDir(valid[0]);
+                _ = AddFoldersAsync(valid);
+            }
+            catch (Exception ex)
+            {
+                SetDetailState("Error");
+                NandDetail.Text = "选择文件夹未完成：" + ex.Message;
+            }
+        }
+
+        private void OnNandSessionGridDragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop)
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void OnNandSessionGridDrop(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            _ = HandleSessionDropAsync(e.Data);
+        }
+
+        private void SaveLastSessionDir(string firstFolder)
+        {
+            string trimmed = firstFolder.Trim().Trim('"');
+            string normalized = NormalizeFolderPath(trimmed) ?? trimmed;
+            string? parent = null;
+            try { parent = Path.GetDirectoryName(normalized); } catch { }
+            string? prev = _coordinator.State.Settings.LastSessionDir;
+            _coordinator.State.Settings.LastSessionDir = !string.IsNullOrEmpty(parent) ? parent : normalized;
+            try
+            {
+                _coordinator.Save();
+            }
+            catch
+            {
+                _coordinator.State.Settings.LastSessionDir = prev;
+            }
+        }
+
+        private static string? NormalizeFolderPath(string? folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath)) return null;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(folderPath.Trim().Trim('"'));
+            }
+            catch
+            {
+                return null;
+            }
+
+            string? root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root))
+            {
+                while (full.Length > root.Length && (full.EndsWith('\\') || full.EndsWith('/')))
+                {
+                    full = full.Substring(0, full.Length - 1);
+                }
+            }
+            return full;
         }
 
         private string? GetInitialDirectory(bool isJson)
@@ -851,22 +957,8 @@ namespace Workbench.Desktop.Features.Nand
         private void SetAddMenuState(bool scanning)
         {
             if (_disposed) return;
-            foreach (object obj in NandAdd.ContextMenu.Items)
-            {
-                if (obj is not MenuItem item) continue;
-                string tag = item.Tag?.ToString() ?? string.Empty;
-                if (tag == "Files")
-                {
-                    item.IsEnabled = !scanning;
-                }
-                else if (tag == "Folder" || tag == "Cancel")
-                {
-                    item.Header = scanning ? "取消扫描" : "递归选择文件夹…";
-                    item.Tag = scanning ? "Cancel" : "Folder";
-                    item.IsEnabled = true;
-                }
-            }
-            NandAdd.Content = scanning ? "取消扫描 ▾" : "添加 session ▾";
+            NandAdd.IsEnabled = true;
+            NandAdd.Content = scanning ? "取消扫描" : "选择文件夹（可多选）";
         }
 
         private void StopFolderScan(bool resetMenu)

@@ -10,6 +10,7 @@ namespace Workbench.Desktop.Dialogs
         string[]? PickSessionFiles(string? initialDirectory = null);
         string? PickSessionFile(string? initialDirectory = null);
         string? PickFolder(string? initialDirectory = null);
+        string[]? PickSessionFolders(Window? owner = null, string? initialDir = null);
         string? PickJsonFile(string? initialDirectory = null);
         NandResumeDialogResult? ShowResume(Window? owner = null, string? selectedPlanPath = null, string? planRoot = null);
         NandEtaDialogResult? ShowEta(Window? owner, NandTimingResult timing, string defaultTitle);
@@ -29,6 +30,7 @@ namespace Workbench.Desktop.Dialogs
         public Func<string[]?>? PickSessionFilesHook { get; set; }
         public Func<string?>? PickSessionFileHook { get; set; }
         public Func<string?>? PickFolderHook { get; set; }
+        public Func<string[]?>? PickSessionFoldersHook { get; set; }
         public Func<string?>? PickJsonFileHook { get; set; }
         public Func<NandResumeDialogResult?>? ShowResumeHook { get; set; }
         public Func<NandTimingResult, string, NandEtaDialogResult?>? ShowEtaHook { get; set; }
@@ -72,6 +74,21 @@ namespace Workbench.Desktop.Dialogs
             var dlg = new OpenFolderDialog { Title = "选择日志文件夹", Multiselect = false };
             if (!string.IsNullOrWhiteSpace(initialDirectory)) dlg.InitialDirectory = initialDirectory;
             return dlg.ShowDialog(GetActiveWindow()) == true ? dlg.FolderName : null;
+        }
+
+        public string[]? PickSessionFolders(Window? owner = null, string? initialDir = null)
+        {
+            if (PickSessionFoldersHook != null) return PickSessionFoldersHook();
+            var dlg = new OpenFolderDialog
+            {
+                Title = "选择文件夹（可多选）",
+                Multiselect = true
+            };
+            if (!string.IsNullOrWhiteSpace(initialDir) && System.IO.Directory.Exists(initialDir))
+            {
+                dlg.InitialDirectory = initialDir;
+            }
+            return dlg.ShowDialog(owner ?? GetActiveWindow()) == true ? dlg.FolderNames : null;
         }
 
         public string? PickJsonFile(string? initialDirectory = null)

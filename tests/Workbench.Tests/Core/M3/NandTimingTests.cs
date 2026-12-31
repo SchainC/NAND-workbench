@@ -229,9 +229,11 @@ namespace Workbench.Tests.Core.M3
             Assert.Equal(100.0, t.Stages[1].RemainingSeconds);
             Assert.Equal("pagerd_02@2", t.Stages[3].Key);
             Assert.Equal(100.0, t.Stages[3].RemainingSeconds);
+            Assert.Equal(50.0, t.Stages[5].RemainingSeconds);
+            Assert.Equal(100.0, t.Stages[7].RemainingSeconds);
             Assert.Equal("Partial", t.Status);
-            Assert.Equal(230.0, t.ProvisionalSeconds);
-            Assert.Equal(5, t.Unknown.Count);
+            Assert.Equal(380.0, t.ProvisionalSeconds);
+            Assert.Equal(3, t.Unknown.Count);
 
             progress.Add("[20261203-100135]pagerd_01 Progress:100 page:0-0");
             progress.Add("[20261203-101000]pagerd_02 Progress:25 page:0-0");
@@ -258,6 +260,102 @@ namespace Workbench.Tests.Core.M3
             t = RunSyntheticTiming(readJson, new[] { "[20261203-100000]read_01 <block>0" }, new Dictionary<string, double> { ["read_01"] = 5.0 });
             Assert.Equal("UserEstimate", t.Stages[0].Status);
             Assert.Equal(300.0, t.Stages[0].RemainingSeconds);
+        }
+
+        [Fact]
+        public void Pagerd_WorkloadScaling_DurationFallback_Isolation_And_NoChainedAmplification()
+        {
+            // 已知一次 pagerd 后按读次数与页数比例估算后续不同规格 pagerd
+            const string ladderJson = @"{
+ ""pagerd_101"":{""specifiedblock"":[""0-3""],""page"":[3,6],""duplication"":100000,""MP"":true},
+ ""pagerd_102"":{""specifiedblock"":[""0-3""],""page"":[3,6],""duplication"":300000,""MP"":true},
+ ""pagerd_103"":{""specifiedblock"":[""0-3""],""page"":[1,2,3,4],""duplication"":100000,""MP"":true}
+}";
+            NandTimingResult tl = RunSyntheticTiming(ladderJson, new[]
+            {
+                "[20261203-100000]pagerd_101 <status> start",
+                "[20261203-100010]pagerd_101 Progress:0 page:3",
+                "[20261203-100610]pagerd_101 Progress:50 page:3",
+                "[20261203-101210]pagerd_101 Progress:100 page:3",
+                "[20261203-101300]pagerd_102 <status> start"
+            });
+            Assert.Equal("Estimated", tl.Stages[1].Status);
+            Assert.True(Math.Abs(tl.Stages[1].RemainingSeconds!.Value - 2160.0) < 0.01);
+            Assert.Contains("读次数 100000 → 300000", tl.Stages[1].RateSource);
+            Assert.Equal("Estimated", tl.Stages[2].Status);
+            Assert.True(Math.Abs(tl.Stages[2].RemainingSeconds!.Value - 1440.0) < 0.01);
+            Assert.Contains("选页 2 → 4 页", tl.Stages[2].RateSource);
+            Assert.Empty(tl.Unknown);
+            Assert.Equal("Estimated", tl.Status);
+
+            // 已完成 pagerd 只有一个百分比点（无法拟合斜率），用其实测起止总耗时作为后续轮折算依据
+            const string doneOnlyJson = @"{
+ ""pagerd_201"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000},
+ ""pagerd_202"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":200000}
+}";
+            NandTimingResult td = RunSyntheticTiming(doneOnlyJson, new[]
+            {
+                "[20261203-100000]pagerd_201 <status> start",
+                "[20261203-101000]pagerd_201 Progress:50 page:3",
+                "[20261203-102000]pagerd_201 <status> complete",
+                "[20261203-102005]pagerd_202 <status> start"
+            });
+            Assert.Equal("Done", td.Stages[0].Status);
+            Assert.Null(td.Stages[0].MeasuredUnitRate);
+            Assert.Equal("Estimated", td.Stages[1].Status);
+            Assert.True(Math.Abs(td.Stages[1].RemainingSeconds!.Value - 2400.0) < 0.01);
+            Assert.Contains("实测整轮耗时", td.Stages[1].RateSource);
+            Assert.Empty(td.Unknown);
+
+            // 读模式（ON/OFF）、组宽、额外读配置不同仍不跨组借用
+            const string isoJson = @"{
+ ""pagerd_301"":{""folder"":""x_RRon"",""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000},
+ ""pagerd_302"":{""folder"":""x_RRoff"",""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000},
+ ""pagerd_303"":{""folder"":""g_RRon"",""specifiedblock"":[""0-7""],""page"":[3],""duplication"":100000},
+ ""pagerd_304"":{""folder"":""s_RRon"",""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000,""SnapRead"":true}
+}";
+            NandTimingResult ti = RunSyntheticTiming(isoJson, new[]
+            {
+                "[20261203-100000]pagerd_301 Progress:0",
+                "[20261203-100600]pagerd_301 Progress:100",
+                "[20261203-100610]pagerd_302 <status> start"
+            });
+            Assert.Equal("Unknown", ti.Stages[1].Status);
+            Assert.Equal("Unknown", ti.Stages[2].Status);
+            Assert.Equal("Unknown", ti.Stages[3].Status);
+
+            // 手填估算与借用估算均禁止进入 pagerd 折算表接力放大
+            const string manualJson = @"{
+ ""pagerd_401"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000},
+ ""pagerd_402"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":200000}
+}";
+            NandTimingResult tm = RunSyntheticTiming(
+                manualJson,
+                Array.Empty<string>(),
+                new Dictionary<string, double> { ["pagerd_401"] = 10.0 });
+            Assert.Equal("UserEstimate", tm.Stages[0].Status);
+            Assert.Null(tm.Stages[0].MeasuredUnitRate);
+            Assert.Equal("Unknown", tm.Stages[1].Status);
+
+            const string chainJson = @"{
+ ""pagerd_501"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000},
+ ""pagerd_502"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":200000},
+ ""pagerd_503"":{""specifiedblock"":[""0-3""],""page"":[3],""duplication"":100000}
+}";
+            NandTimingResult tc = RunSyntheticTiming(chainJson, new[]
+            {
+                "[20261203-100000]pagerd_501 Progress:0",
+                "[20261203-101000]pagerd_501 Progress:100",
+                "[20261203-101010]pagerd_502 <status> start"
+            });
+            Assert.Equal("Done", tc.Stages[0].Status);
+            Assert.Equal("Estimated", tc.Stages[1].Status);
+            Assert.Null(tc.Stages[1].MeasuredUnitRate);
+            Assert.True(Math.Abs(tc.Stages[1].RemainingSeconds!.Value - 1200.0) < 0.01);
+            Assert.Equal("Estimated", tc.Stages[2].Status);
+            Assert.True(Math.Abs(tc.Stages[2].RemainingSeconds!.Value - 600.0) < 0.01);
+            Assert.Contains("pagerd_501", tc.Stages[2].RateSource);
+            Assert.DoesNotContain("pagerd_502", tc.Stages[2].RateSource);
         }
 
         [Fact]
@@ -492,6 +590,111 @@ namespace Workbench.Tests.Core.M3
             cts.Cancel();
             NandFolderScanResult cancelled = await _scanner.ScanFolderAsync(root, null, null, null, cts.Token);
             Assert.True(cancelled.Cancelled);
+        }
+
+        [Fact]
+        public async Task FolderScanner_ScanFoldersAsync_ConcurrentDedupeCancelAndReparseRejection()
+        {
+            string dirA = Path.Combine(_tempDir, "multi_a");
+            string dirANested = Path.Combine(dirA, "nested");
+            string dirB = Path.Combine(_tempDir, "multi_b");
+            string dirTarget = Path.Combine(_tempDir, "reparse_target");
+            Directory.CreateDirectory(dirANested);
+            Directory.CreateDirectory(dirB);
+            Directory.CreateDirectory(dirTarget);
+
+            string sa = Path.Combine(dirA, "sessionA.dat");
+            string sn = Path.Combine(dirANested, "sessionN.dat");
+            string sb = Path.Combine(dirB, "sessionB.dat");
+            string st = Path.Combine(dirTarget, "sessionTarget.dat");
+            WriteUtf8(sa, "<Script> a.json\n<Die> 1\n");
+            WriteUtf8(sn, "<Script> n.json\n<Die> 2\n");
+            WriteUtf8(sb, "<Script> b.json\n<Die> 3\n");
+            WriteUtf8(st, "<Script> t.json\n<Die> 9\n");
+            WriteUtf8(Path.Combine(dirB, "b.json"), @"{""read_01"":{""folder"":""R""}}");
+
+            // Include nested dirA/nested and duplicate trailing-slash/quoted dirA to verify cross-folder dedupe.
+            NandFolderScanResult res = await _scanner.ScanFoldersAsync(
+                new[] { $"\"{dirA}\\\"", dirANested, dirB, dirA },
+                existingPaths: new[] { sa },
+                selectedJsonPath: null,
+                planRoot: null);
+            Assert.False(res.Cancelled);
+            Assert.Equal(3, res.ScannedCount);
+            Assert.Equal(1, res.SkippedDuplicates);
+            Assert.Equal(2, res.Items.Count);
+            Assert.Equal(new[] { sn, sb }, res.Items.Select(x => x.SessionPath).ToArray());
+            Assert.Equal(Path.Combine(dirB, "b.json"), res.FirstJsonPath);
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            NandFolderScanResult cancelled = await _scanner.ScanFoldersAsync(new[] { dirA, dirB }, null, null, null, cts.Token);
+            Assert.True(cancelled.Cancelled);
+
+            // Junction root and child reparse point are rejected without traversing target.
+            string junctionRoot = Path.Combine(_tempDir, "junction_root");
+            string junctionChild = Path.Combine(dirA, "junction_child");
+            bool rootCreated = TryCreateJunction(junctionRoot, dirTarget);
+            bool childCreated = TryCreateJunction(junctionChild, dirTarget);
+            try
+            {
+                if (rootCreated)
+                {
+                    NandFolderScanResult reparseRes = await _scanner.ScanFoldersAsync(
+                        new[] { junctionRoot, dirB },
+                        null,
+                        null,
+                        null);
+                    Assert.Contains(junctionRoot, reparseRes.SkippedDirs, StringComparer.OrdinalIgnoreCase);
+                    Assert.Single(reparseRes.Items);
+                    Assert.Equal(sb, reparseRes.Items[0].SessionPath);
+                    Assert.DoesNotContain(reparseRes.Items, x => x.SessionPath.EndsWith("sessionTarget.dat", StringComparison.OrdinalIgnoreCase));
+                }
+
+                if (childCreated)
+                {
+                    NandFolderScanResult childRes = await _scanner.ScanFoldersAsync(new[] { dirA }, null, null, null);
+                    Assert.DoesNotContain(childRes.Items, x => x.SessionPath.EndsWith("sessionTarget.dat", StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            finally
+            {
+                if (rootCreated) TryDeleteJunction(junctionRoot);
+                if (childCreated) TryDeleteJunction(junctionChild);
+            }
+        }
+
+        private static bool TryCreateJunction(string linkPath, string targetPath)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                psi.ArgumentList.Add("/c");
+                psi.ArgumentList.Add("mklink");
+                psi.ArgumentList.Add("/J");
+                psi.ArgumentList.Add(linkPath);
+                psi.ArgumentList.Add(targetPath);
+                using var proc = Process.Start(psi);
+                if (proc == null) return false;
+                proc.WaitForExit(5000);
+                return proc.ExitCode == 0 && Directory.Exists(linkPath);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void TryDeleteJunction(string linkPath)
+        {
+            try { Directory.Delete(linkPath, recursive: false); } catch { }
         }
 
         [Fact]
