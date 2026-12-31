@@ -14,6 +14,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Workbench.Core.Contracts;
+using Workbench.Core.Schedule;
 using Workbench.Desktop;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Bake;
@@ -21,6 +22,7 @@ using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Links;
 using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Overview;
+using Workbench.Desktop.Features.Schedule;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Features.Usage;
@@ -161,7 +163,7 @@ namespace Workbench.Tests.Desktop
         private static int CountProcessThreads() => Process.GetCurrentProcess().Threads.Count;
 
         [Fact]
-        public void Shell_AllNinePages_ReachableByNavAndCtrlDigits_LazyKeepAliveAndTitles()
+        public void Shell_AllTenPages_ReachableByNavAndCtrlDigits_LazyKeepAliveAndTitles()
         {
             StaRunner.Run(() =>
             {
@@ -181,25 +183,44 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal("收起导航栏 (Ctrl+B)", win.SidebarToggleButton.ToolTip);
                     Assert.False(win.IsTrayIconCreated);
 
-                    string[] expectedLabels = { "总览", "NAND 计时", "Bake 取样", "待办", "DPPM 计算", "AI 用量", "常用网址", "设置", "已用块清单" };
+                    var expected = new (WorkbenchPageId Id, Key DigitKey, Key NumPadKey, string ShortcutLabel, string Label)[]
+                    {
+                        (WorkbenchPageId.Overview, Key.D1, Key.NumPad1, "Ctrl+1", "总览"),
+                        (WorkbenchPageId.Nand, Key.D2, Key.NumPad2, "Ctrl+2", "NAND 计时"),
+                        (WorkbenchPageId.Bake, Key.D3, Key.NumPad3, "Ctrl+3", "Bake 取样"),
+                        (WorkbenchPageId.UsedBlocks, Key.D4, Key.NumPad4, "Ctrl+4", "Block 清单"),
+                        (WorkbenchPageId.Todo, Key.D5, Key.NumPad5, "Ctrl+5", "待办"),
+                        (WorkbenchPageId.Schedule, Key.D6, Key.NumPad6, "Ctrl+6", "项目排期"),
+                        (WorkbenchPageId.Dppm, Key.D7, Key.NumPad7, "Ctrl+7", "DPPM 计算"),
+                        (WorkbenchPageId.Usage, Key.D8, Key.NumPad8, "Ctrl+8", "AI 用量"),
+                        (WorkbenchPageId.Links, Key.D9, Key.NumPad9, "Ctrl+9", "常用网址"),
+                        (WorkbenchPageId.Settings, Key.D0, Key.NumPad0, "Ctrl+0", "设置")
+                    };
+
+                    var navTagsInOrder = win.SidebarNavPanelControl.Children
+                        .OfType<RadioButton>()
+                        .Select(rb => rb.Tag?.ToString())
+                        .ToArray();
+                    Assert.Equal(expected.Select(e => e.Id.ToString()).ToArray(), navTagsInOrder);
+
                     var firstSeen = new Dictionary<WorkbenchPageId, FrameworkElement>();
 
-                    for (int i = 1; i <= 9; i++)
+                    for (int i = 0; i < expected.Length; i++)
                     {
-                        var id = (WorkbenchPageId)i;
-                        Assert.True(win.TryHandleShortcut((Key)((int)Key.D1 + i - 1), ModifierKeys.Control));
-                        Assert.Equal(id, win.CurrentPageId);
-                        Assert.True(win.GetNavButton(id).IsChecked == true);
-                        Assert.Equal(expectedLabels[i - 1] + " (Ctrl+" + i + ")", (string)win.GetNavButton(id).ToolTip!);
-                        Assert.Equal(expectedLabels[i - 1], ((TextBlock)win.FindName("NavText" + id)!).Text);
-                        Assert.Contains(expectedLabels[i - 1], win.TitleBarHintText.Text);
+                        var entry = expected[i];
+                        Assert.True(win.TryHandleShortcut(entry.DigitKey, ModifierKeys.Control));
+                        Assert.Equal(entry.Id, win.CurrentPageId);
+                        Assert.True(win.GetNavButton(entry.Id).IsChecked == true);
+                        Assert.Equal(entry.Label + " (" + entry.ShortcutLabel + ")", (string)win.GetNavButton(entry.Id).ToolTip!);
+                        Assert.Equal(entry.Label, ((TextBlock)win.FindName("NavText" + entry.Id)!).Text);
+                        Assert.Contains(entry.Label, win.TitleBarHintText.Text);
 
                         FrameworkElement view = win.ActivePageView!;
-                        firstSeen[id] = view;
-                        Assert.Same(view, win.PageCache[id]);
+                        firstSeen[entry.Id] = view;
+                        Assert.Same(view, win.PageCache[entry.Id]);
                         Assert.Same(view, win.PageHostControl.Content);
 
-                        switch (id)
+                        switch (entry.Id)
                         {
                             case WorkbenchPageId.Overview:
                                 Assert.IsType<OverviewView>(view);
@@ -228,28 +249,30 @@ namespace Workbench.Tests.Desktop
                             case WorkbenchPageId.UsedBlocks:
                                 Assert.IsType<UsedBlocksView>(view);
                                 break;
+                            case WorkbenchPageId.Schedule:
+                                Assert.IsType<ScheduleView>(view);
+                                break;
                             default:
                                 var placeholder = Assert.IsType<PlaceholderPageView>(view);
-                                Assert.Equal(expectedLabels[i - 1], placeholder.Heading);
+                                Assert.Equal(entry.Label, placeholder.Heading);
                                 break;
                         }
 
-                        int visitedSoFar = i;
-                        Assert.Equal(visitedSoFar, win.PageCache.Count);
+                        Assert.Equal(i + 1, win.PageCache.Count);
                     }
 
                     Assert.False(win.TryHandleShortcut(Key.D1, ModifierKeys.Control | ModifierKeys.Alt));
-                    Assert.False(win.TryHandleShortcut(Key.D0, ModifierKeys.Control));
-                    Assert.Equal(WorkbenchPageId.UsedBlocks, win.CurrentPageId);
+                    Assert.Equal(WorkbenchPageId.Settings, win.CurrentPageId);
 
-                    for (int i = 9; i >= 1; i--)
+                    for (int i = expected.Length - 1; i >= 0; i--)
                     {
-                        var id = (WorkbenchPageId)i;
-                        win.NavigateTo(id);
-                        Assert.Same(firstSeen[id], win.ActivePageView);
-                        Assert.Same(firstSeen[id], win.PageHostControl.Content);
+                        var entry = expected[i];
+                        Assert.True(win.TryHandleShortcut(entry.NumPadKey, ModifierKeys.Control));
+                        Assert.Equal(entry.Id, win.CurrentPageId);
+                        Assert.Same(firstSeen[entry.Id], win.ActivePageView);
+                        Assert.Same(firstSeen[entry.Id], win.PageHostControl.Content);
                     }
-                    Assert.Equal(9, win.PageCache.Count);
+                    Assert.Equal(10, win.PageCache.Count);
 
                     win.NavigateTo(WorkbenchPageId.Overview);
                     win.GetNavButton(WorkbenchPageId.Nand).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -257,8 +280,8 @@ namespace Workbench.Tests.Desktop
                     Assert.True(win.GetNavButton(WorkbenchPageId.Nand).IsChecked == true);
                     Assert.False(win.GetNavButton(WorkbenchPageId.Overview).IsChecked == true);
 
-                    Assert.True(win.TryHandleShortcut(Key.NumPad5, ModifierKeys.Control));
-                    Assert.Equal(WorkbenchPageId.Dppm, win.CurrentPageId);
+                    Assert.True(win.TryHandleShortcut(Key.NumPad6, ModifierKeys.Control));
+                    Assert.Equal(WorkbenchPageId.Schedule, win.CurrentPageId);
                     win.GetNavButton(WorkbenchPageId.Usage).IsChecked = true;
                     Assert.Equal(WorkbenchPageId.Usage, win.CurrentPageId);
 
@@ -285,13 +308,12 @@ namespace Workbench.Tests.Desktop
                         factoryCounts[id] = c + 1;
                         return new PlaceholderPageView(id, "自定义 " + id, "自定义页面");
                     };
-                    for (int i = 2; i <= 9; i++)
+                    foreach (var entry in expected.Skip(1))
                     {
-                        var id = (WorkbenchPageId)i;
-                        win2.NavigateTo(id);
-                        win2.NavigateTo(id);
+                        win2.NavigateTo(entry.Id);
+                        win2.NavigateTo(entry.Id);
                     }
-                    Assert.Equal(9, win2.PageCache.Count);
+                    Assert.Equal(10, win2.PageCache.Count);
                     foreach (var id in factoryCounts.Keys)
                     {
                         Assert.Equal(1, factoryCounts[id]);
@@ -301,6 +323,111 @@ namespace Workbench.Tests.Desktop
                 {
                     SafeForceClose(win);
                     SafeForceClose(win2);
+                }
+            });
+        }
+
+        [Fact]
+        public void Shell_Schedule_FlushOnNavigateAwayAndClose_AndThemeSwitchZeroSwapZeroReset()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                string tempDir = StaRunner.NewTempStateDir();
+                var scheduleStore = new ScheduleStore(tempDir);
+                scheduleStore.SaveDraft(ScheduleDocument.Example(DateTime.Today));
+                var deps = new TestDeps();
+                var services = new WorkbenchServices(
+                    deps.Preferences, deps.Store, deps.Validator, deps.Launcher, deps.Planner, deps.TaskSync, deps.Dialogs,
+                    taskCoordinator: deps.TaskCoordinator,
+                    scheduleStore: scheduleStore);
+
+                MainWindow? win = null;
+                try
+                {
+                    win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                    win.Show();
+                    StaRunner.PumpLayout();
+                    Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Schedule));
+
+                    Assert.True(win.TryHandleShortcut(Key.D6, ModifierKeys.Control));
+                    var schedule = Assert.IsType<ScheduleView>(win.ActivePageView);
+                    Assert.Same(scheduleStore, schedule.Store);
+                    Assert.True(schedule.Lines.Count > 0);
+                    StaRunner.PumpLayout();
+
+                    TextBox nameBox = Assert.IsType<TextBox>(schedule.FindName("ScheduleName"));
+                    void FocusNameBox()
+                    {
+                        nameBox.Focus();
+                        Keyboard.Focus(nameBox);
+                        if (!ReferenceEquals(Keyboard.FocusedElement, nameBox))
+                        {
+                            nameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, null, nameBox)
+                            {
+                                RoutedEvent = Keyboard.GotKeyboardFocusEvent
+                            });
+                        }
+                    }
+
+                    // Flush on navigate-away
+                    FocusNameBox();
+                    nameBox.Text = "切页前自动提交";
+                    win.NavigateTo(WorkbenchPageId.Overview);
+                    Assert.Equal("切页前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+                    Assert.Same(schedule, win.PageCache[WorkbenchPageId.Schedule]);
+
+                    // Keep-alive + theme switch zero ItemsSource swap and zero resets
+                    object? scheduleSrcBefore = schedule.ScheduleGridControl.ItemsSource;
+                    int resetCount = 0;
+                    NotifyCollectionChangedEventHandler onReset = (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resetCount++;
+                    };
+                    schedule.Lines.CollectionChanged += onReset;
+                    ((INotifyCollectionChanged)schedule.ScheduleGridControl.Items).CollectionChanged += onReset;
+                    try
+                    {
+                        win.ApplyTheme(WorkbenchTheme.Dark, persist: false);
+                        StaRunner.PumpLayout();
+                        win.ApplyTheme(WorkbenchTheme.Light, persist: false);
+                        StaRunner.PumpLayout();
+                        Assert.Same(scheduleSrcBefore, schedule.ScheduleGridControl.ItemsSource);
+                        Assert.Equal(0, resetCount);
+                    }
+                    finally
+                    {
+                        schedule.Lines.CollectionChanged -= onReset;
+                        ((INotifyCollectionChanged)schedule.ScheduleGridControl.Items).CollectionChanged -= onReset;
+                    }
+
+                    // Flush on OnClosing even before close confirmation / cancel
+                    win.NavigateTo(WorkbenchPageId.Schedule);
+                    StaRunner.PumpLayout();
+                    win.ConfirmCloseOnExit = true;
+                    win.CloseConfirmChooser = _ => DialogCloseChoice.Cancel;
+                    FocusNameBox();
+                    nameBox.Text = "关闭确认前自动提交";
+                    SafeCloseWindow(win);
+                    Assert.Equal("关闭确认前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+
+                    // Flush on ForceClose
+                    FocusNameBox();
+                    nameBox.Text = "强制退出前自动提交";
+                    win.ForceClose();
+                    win = null;
+                    Assert.Equal("强制退出前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+                    Assert.True(schedule.IsDisposed);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    ResetToLight();
+                    try
+                    {
+                        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+                    }
+                    catch { }
                 }
             });
         }
@@ -443,7 +570,7 @@ namespace Workbench.Tests.Desktop
                         ov.SecondaryRows.CollectionChanged -= onSecondary;
                     }
 
-                    Assert.True(win.TryHandleShortcut(Key.D4, ModifierKeys.Control));
+                    Assert.True(win.TryHandleShortcut(Key.D5, ModifierKeys.Control));
                     Assert.Equal(WorkbenchPageId.Todo, win.CurrentPageId);
                     var todo = Assert.IsType<TodoView>(win.ActivePageView);
                     Assert.Equal(deps.TaskCoordinator.State.Tasks.Count(t => t.Archived != true), todo.PrimaryRows.Count);
@@ -462,7 +589,7 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);
                     Assert.Equal(TaskRowSyncMode.Incremental, todo.LastSyncResult!.Mode);
 
-                    Assert.True(win.TryHandleShortcut(Key.D7, ModifierKeys.Control));
+                    Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
                     var linksView = Assert.IsType<LinksView>(win.ActivePageView);
                     deps.Store.Upsert(new LinkItem { Name = "F5新增链接", Url = "https://f5-added.example.com", Group = LinkItem.DefaultGroup });
                     Assert.DoesNotContain(linksView.ViewModel.Items, i => i.Name == "F5新增链接");
@@ -471,7 +598,7 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal(beforeLinksRefresh + 1, win.RefreshCount);
                     Assert.Contains(linksView.ViewModel.Items, i => i.Name == "F5新增链接");
 
-                    Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
+                    Assert.True(win.TryHandleShortcut(Key.D4, ModifierKeys.Control));
                     var ub = Assert.IsType<UsedBlocksView>(win.ActivePageView);
                     int beforeUbRefresh = win.RefreshCount;
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));

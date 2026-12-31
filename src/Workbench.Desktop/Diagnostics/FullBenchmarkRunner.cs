@@ -18,11 +18,13 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Workbench.Core.Contracts;
+using Workbench.Core.Schedule;
 using Workbench.Core.Usage.Presentation;
 using Workbench.Core.Usage.Storage;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Links;
 using Workbench.Desktop.Features.Overview;
+using Workbench.Desktop.Features.Schedule;
 using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Features.Usage;
 using Workbench.Desktop.Features.UsedBlocks;
@@ -190,12 +192,13 @@ namespace Workbench.Desktop.Diagnostics
             WorkbenchPageId.Overview,
             WorkbenchPageId.Nand,
             WorkbenchPageId.Bake,
+            WorkbenchPageId.UsedBlocks,
             WorkbenchPageId.Todo,
+            WorkbenchPageId.Schedule,
             WorkbenchPageId.Dppm,
             WorkbenchPageId.Usage,
             WorkbenchPageId.Links,
-            WorkbenchPageId.Settings,
-            WorkbenchPageId.UsedBlocks
+            WorkbenchPageId.Settings
         };
 
         public const double LinksHotRefreshBudgetMs = 30.0;
@@ -274,6 +277,7 @@ namespace Workbench.Desktop.Diagnostics
                 var usagePipeline = new BenchmarkUsagePipeline();
                 var scanner = new BenchmarkClaudeScanner();
                 var usedBlocksService = new CancellableDropWrapper(new Workbench.Core.UsedBlocks.UsedBlocksService());
+                var scheduleStore = new ScheduleStore(tempRoot);
                 services = new WorkbenchServices(
                     new Workbench.Core.Shell.PreferencesStore(tempRoot),
                     new Workbench.Core.Links.LinkStore(tempRoot),
@@ -286,8 +290,10 @@ namespace Workbench.Desktop.Diagnostics
                     usedBlocksDialogs: new NoOpUsedBlocksDialogs(),
                     usageStore: usagePipeline,
                     claudeUsageScanner: scanner,
-                    usagePresentationEngine: usagePipeline);
+                    usagePresentationEngine: usagePipeline,
+                    scheduleStore: scheduleStore);
                 services.TaskCoordinator.Load();
+                scheduleStore.SaveDraft(ScheduleDocument.Example(DateTime.Today));
 
                 // Seed synthetic bookmarks (5 groups x 10 items = 50)
                 seededLinkCount = SeedLinks(services.LinkStore, groupCount: 5, itemsPerGroup: 10);
@@ -326,7 +332,7 @@ namespace Workbench.Desktop.Diagnostics
                 DpiScale dpi = VisualTreeHelper.GetDpi(window);
                 dpiScale = string.Format(CultureInfo.InvariantCulture, "{0:0.##}x ({1:0.##}y)", dpi.DpiScaleX, dpi.DpiScaleY);
 
-                // Pre-load all 9 real pages once
+                // Pre-load all 10 real pages once
                 var initialPages = new Dictionary<WorkbenchPageId, FrameworkElement>();
                 foreach (WorkbenchPageId id in AllPageIds)
                 {
@@ -338,6 +344,7 @@ namespace Workbench.Desktop.Diagnostics
 
                 OverviewView overview = AssertPage<OverviewView>(window, WorkbenchPageId.Overview);
                 TodoView todo = AssertPage<TodoView>(window, WorkbenchPageId.Todo);
+                ScheduleView schedule = AssertPage<ScheduleView>(window, WorkbenchPageId.Schedule);
                 LinksView links = AssertPage<LinksView>(window, WorkbenchPageId.Links);
                 UsageView usage = AssertPage<UsageView>(window, WorkbenchPageId.Usage);
                 UsedBlocksView usedBlocks = AssertPage<UsedBlocksView>(window, WorkbenchPageId.UsedBlocks);
@@ -353,18 +360,18 @@ namespace Workbench.Desktop.Diagnostics
                 // Scenario 1: 50 Bookmarks (5 groups x 10 items, 3 columns) Hot Refresh
                 scenarios.Add(RunScenario1LinksHotRefresh(window, links, dispatcher, renderFrames, opts, seededLinkCount));
 
-                // Scenario 2: Loaded 9-Page Switching
+                // Scenario 2: Loaded 10-Page Switching
                 scenarios.Add(RunScenario2LoadedPageSwitching(
-                    window, overview, todo, usage, usedBlocks, initialPages, dispatcher, renderFrames, opts));
+                    window, overview, todo, schedule, usage, usedBlocks, initialPages, dispatcher, renderFrames, opts));
 
                 // Scenario 3: 500 Todo Items Filtering + Virtualization
                 ScenarioBenchmarkResult s3 = RunScenario3TodoFiltering(
                     window, todo, dispatcher, renderFrames, opts, seededTaskCount, out realizedTodoRows);
                 scenarios.Add(s3);
 
-                // Scenario 4: Loaded 9-Page Theme Switch (Light <-> Dark)
+                // Scenario 4: Loaded 10-Page Theme Switch (Light <-> Dark)
                 scenarios.Add(RunScenario4ThemeSwitch(
-                    window, overview, todo, links, usage, usedBlocks, dispatcher, renderFrames, opts, seededUsageEvents));
+                    window, overview, todo, schedule, links, usage, usedBlocks, dispatcher, renderFrames, opts, seededUsageEvents));
 
                 // Scenario 5: Background Scan / Import UI Responsiveness + Cancellation + Teardown
                 ScenarioBenchmarkResult s5 = RunScenario5BackgroundResponsiveness(
@@ -511,6 +518,7 @@ namespace Workbench.Desktop.Diagnostics
             MainWindow window,
             OverviewView overview,
             TodoView todo,
+            ScheduleView schedule,
             UsageView usage,
             UsedBlocksView usedBlocks,
             Dictionary<WorkbenchPageId, FrameworkElement> initialPages,
@@ -521,6 +529,7 @@ namespace Workbench.Desktop.Diagnostics
             object? ovPrimarySrc = overview.PrimaryGrid.ItemsSource;
             object? ovSecondarySrc = overview.SecondaryGrid.ItemsSource;
             object? todoSrc = todo.PrimaryGrid.ItemsSource;
+            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
             object? usageSrc = usage.UsageGrid.ItemsSource;
             object? ubDataSrc = usedBlocks.UsedBlocksDataGrid.ItemsSource;
             object? ubScriptsSrc = usedBlocks.UsedBlocksScriptsGrid.ItemsSource;
@@ -537,6 +546,7 @@ namespace Workbench.Desktop.Diagnostics
                 usedBlocks.UsedBlocksChangesGrid.ItemsSource,
                 usedBlocks.UsedBlocksCasesGrid.ItemsSource,
                 usedBlocks.UsedBlocksLegendGrid.ItemsSource);
+            var scheduleWatchers = AttachResetWatchers(schedule.ScheduleGridControl.ItemsSource);
             var usageWatchers = AttachResetWatchers(usage.UsageGrid.ItemsSource);
 
             int warmupCycles = Math.Max(0, opts.NavWarmupCycles);
@@ -549,8 +559,8 @@ namespace Workbench.Desktop.Diagnostics
 
             try
             {
-                // Start on UsedBlocks so the first transition to Overview is a real switch.
-                window.NavigateTo(WorkbenchPageId.UsedBlocks);
+                // Start on Settings so the first transition to Overview is a real switch.
+                window.NavigateTo(WorkbenchPageId.Settings);
                 PumpToPriority(dispatcher, DispatcherPriority.Render);
 
                 for (int c = 0; c < warmupCycles + cycles; c++)
@@ -574,6 +584,7 @@ namespace Workbench.Desktop.Diagnostics
                         if (!ReferenceEquals(ovPrimarySrc, overview.PrimaryGrid.ItemsSource) ||
                             !ReferenceEquals(ovSecondarySrc, overview.SecondaryGrid.ItemsSource) ||
                             !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
+                            !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
                             !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
                             !ReferenceEquals(ubDataSrc, usedBlocks.UsedBlocksDataGrid.ItemsSource) ||
                             !ReferenceEquals(ubScriptsSrc, usedBlocks.UsedBlocksScriptsGrid.ItemsSource) ||
@@ -597,6 +608,7 @@ namespace Workbench.Desktop.Diagnostics
             finally
             {
                 ovTodoUbWatchers.Dispose();
+                scheduleWatchers.Dispose();
                 usageWatchers.Dispose();
             }
 
@@ -611,19 +623,20 @@ namespace Workbench.Desktop.Diagnostics
 
             var checks = new Dictionary<string, bool>(StringComparer.Ordinal)
             {
-                ["PageCacheCountIs9"] = window.PageCache.Count == 9,
+                ["PageCacheCountIs10"] = window.PageCache.Count == 10,
                 ["ZeroNewPageInstantiations"] = zeroNewPages &&
                     AllPageIds.All(id => window.PageCache.TryGetValue(id, out FrameworkElement? el) && ReferenceEquals(el, initialPages[id])),
                 ["ZeroItemsSourceSwaps"] = zeroSourceSwaps,
                 ["ZeroResets_OverviewTodoUsedBlocks"] = ovTodoUbWatchers.ResetCount == 0,
+                ["ZeroScheduleResets"] = scheduleWatchers.ResetCount == 0,
                 ["ZeroUsageResets"] = usageWatchers.ResetCount == 0
             };
 
             var notes = new List<string>
             {
                 string.Format(CultureInfo.InvariantCulture,
-                    "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets(Ov/Todo/UB)={3}, UsageResets={4}",
-                    fp50, fp95, fmax, ovTodoUbWatchers.ResetCount, usageWatchers.ResetCount),
+                    "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets(Ov/Todo/UB)={3}, ScheduleResets={4}, UsageResets={5}",
+                    fp50, fp95, fmax, ovTodoUbWatchers.ResetCount, scheduleWatchers.ResetCount, usageWatchers.ResetCount),
                 $"PerPage(P50/Max): {perPageSummary}"
             };
             if (usageWatchers.ResetCount > 0)
@@ -633,7 +646,7 @@ namespace Workbench.Desktop.Diagnostics
 
             return new ScenarioBenchmarkResult
             {
-                ScenarioName = "S2: Loaded 9-Page Switching",
+                ScenarioName = "S2: Loaded 10-Page Switching",
                 SampleCount = samples.Count,
                 P50Ms = p50,
                 P95Ms = p95,
@@ -750,6 +763,7 @@ namespace Workbench.Desktop.Diagnostics
             MainWindow window,
             OverviewView overview,
             TodoView todo,
+            ScheduleView schedule,
             LinksView links,
             UsageView usage,
             UsedBlocksView usedBlocks,
@@ -770,6 +784,7 @@ namespace Workbench.Desktop.Diagnostics
             object? ovPrimarySrc = overview.PrimaryGrid.ItemsSource;
             object? ovSecondarySrc = overview.SecondaryGrid.ItemsSource;
             object? todoSrc = todo.PrimaryGrid.ItemsSource;
+            object? scheduleSrc = schedule.ScheduleGridControl.ItemsSource;
             object? linksSrc = links.ColumnsHost.ItemsSource;
             object? usageSrc = usage.UsageGrid.ItemsSource;
             object? ubDataSrc = usedBlocks.UsedBlocksDataGrid.ItemsSource;
@@ -786,6 +801,7 @@ namespace Workbench.Desktop.Diagnostics
                 overview.PrimaryGrid.ItemsSource,
                 overview.SecondaryGrid.ItemsSource,
                 todo.PrimaryGrid.ItemsSource,
+                schedule.ScheduleGridControl.ItemsSource,
                 usage.UsageGrid.ItemsSource,
                 usedBlocks.UsedBlocksDataGrid.ItemsSource,
                 usedBlocks.UsedBlocksScriptsGrid.ItemsSource,
@@ -825,6 +841,7 @@ namespace Workbench.Desktop.Diagnostics
                     if (!ReferenceEquals(ovPrimarySrc, overview.PrimaryGrid.ItemsSource) ||
                         !ReferenceEquals(ovSecondarySrc, overview.SecondaryGrid.ItemsSource) ||
                         !ReferenceEquals(todoSrc, todo.PrimaryGrid.ItemsSource) ||
+                        !ReferenceEquals(scheduleSrc, schedule.ScheduleGridControl.ItemsSource) ||
                         !ReferenceEquals(linksSrc, links.ColumnsHost.ItemsSource) ||
                         !ReferenceEquals(usageSrc, usage.UsageGrid.ItemsSource) ||
                         !ReferenceEquals(ubDataSrc, usedBlocks.UsedBlocksDataGrid.ItemsSource) ||
@@ -856,6 +873,7 @@ namespace Workbench.Desktop.Diagnostics
             bool allPopulated =
                 (overview.PrimaryRows.Count + overview.SecondaryRows.Count) > 0 &&
                 todo.PrimaryRows.Count == 500 &&
+                schedule.Lines.Count > 0 &&
                 links.ViewModel.Items.Count == 50 &&
                 usage.ViewModel.DetailRows.Count > 0 &&
                 usedBlocks.ViewModel.DataItems.Count > 0 &&
@@ -863,7 +881,7 @@ namespace Workbench.Desktop.Diagnostics
 
             var checks = new Dictionary<string, bool>(StringComparer.Ordinal)
             {
-                ["All9PagesLoadedAndPopulated"] = window.PageCache.Count == 9 && allPopulated,
+                ["All10PagesLoadedAndPopulated"] = window.PageCache.Count == 10 && allPopulated,
                 ["ThemeColorActuallyChanged"] = darkCanvasChanged,
                 ["ZeroItemsSourceSwaps"] = zeroSourceSwaps,
                 ["ZeroCollectionResets"] = resetWatchers.ResetCount == 0,
@@ -878,15 +896,15 @@ namespace Workbench.Desktop.Diagnostics
                 string.Format(CultureInfo.InvariantCulture,
                     "VisibleFrame: P50={0:F2}ms P95={1:F2}ms Max={2:F2}ms | Resets={3}", fp50, fp95, fmax, resetWatchers.ResetCount),
                 string.Format(CultureInfo.InvariantCulture,
-                    "Populated: Overview={0}+{1}, Todo={2}, Links={3}, UsageRows={4} (seeded={5}), UB={6}data/{7}jobs",
+                    "Populated: Overview={0}+{1}, Todo={2}, Schedule={3}, Links={4}, UsageRows={5} (seeded={6}), UB={7}data/{8}jobs",
                     overview.PrimaryRows.Count, overview.SecondaryRows.Count, todo.PrimaryRows.Count,
-                    links.ViewModel.Items.Count, usage.ViewModel.DetailRows.Count, seededUsageEvents,
+                    schedule.Lines.Count, links.ViewModel.Items.Count, usage.ViewModel.DetailRows.Count, seededUsageEvents,
                     usedBlocks.ViewModel.DataItems.Count, usedBlocks.ViewModel.Jobs.Count)
             };
 
             return new ScenarioBenchmarkResult
             {
-                ScenarioName = "S4: Loaded 9-Page Theme Switch",
+                ScenarioName = "S4: Loaded 10-Page Theme Switch",
                 SampleCount = samples.Count,
                 P50Ms = p50,
                 P95Ms = p95,

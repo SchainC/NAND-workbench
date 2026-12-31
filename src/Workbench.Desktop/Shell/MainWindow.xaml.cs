@@ -23,6 +23,7 @@ using Workbench.Desktop.Features.Links;
 using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Notifications;
 using Workbench.Desktop.Features.Overview;
+using Workbench.Desktop.Features.Schedule;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
 using Workbench.Desktop.Features.Usage;
@@ -98,12 +99,13 @@ namespace Workbench.Desktop.Shell
                 { WorkbenchPageId.Overview, NavOverview },
                 { WorkbenchPageId.Nand, NavNand },
                 { WorkbenchPageId.Bake, NavBake },
+                { WorkbenchPageId.UsedBlocks, NavUsedBlocks },
                 { WorkbenchPageId.Todo, NavTodo },
+                { WorkbenchPageId.Schedule, NavSchedule },
                 { WorkbenchPageId.Dppm, NavDppm },
                 { WorkbenchPageId.Usage, NavUsage },
                 { WorkbenchPageId.Links, NavLinks },
-                { WorkbenchPageId.Settings, NavSettings },
-                { WorkbenchPageId.UsedBlocks, NavUsedBlocks }
+                { WorkbenchPageId.Settings, NavSettings }
             };
 
             foreach (KeyValuePair<WorkbenchPageId, RadioButton> pair in _navButtons)
@@ -237,6 +239,13 @@ namespace Workbench.Desktop.Shell
                 throw new ArgumentOutOfRangeException(nameof(pageId));
             }
 
+            if (CurrentPageId == WorkbenchPageId.Schedule && pageId != WorkbenchPageId.Schedule &&
+                _pageCache.TryGetValue(WorkbenchPageId.Schedule, out FrameworkElement? cachedSchedule) &&
+                cachedSchedule is ScheduleView scheduleView)
+            {
+                scheduleView.Flush();
+            }
+
             if (!_pageCache.TryGetValue(pageId, out FrameworkElement? view) || view == null)
             {
                 view = PageFactory?.Invoke(pageId) ?? CreateDefaultPage(pageId);
@@ -311,6 +320,11 @@ namespace Workbench.Desktop.Shell
             ThemeToggle.Content = theme == WorkbenchTheme.Light ? "深色主题" : "浅色主题";
             ThemeToggle.ToolTip = theme == WorkbenchTheme.Light ? "切换到深色主题" : "切换到浅色主题";
             if (_trayThemeItem != null) _trayThemeItem.Text = ThemeToggle.Content.ToString();
+            if (_pageCache.TryGetValue(WorkbenchPageId.Schedule, out FrameworkElement? cachedSchedule) &&
+                cachedSchedule is ScheduleView scheduleView)
+            {
+                scheduleView.ApplyTheme(theme);
+            }
 
             if (persist) SavePreferences();
         }
@@ -399,13 +413,24 @@ namespace Workbench.Desktop.Shell
 
             if (mods == ModifierKeys.Control)
             {
-                int pageNumber = 0;
-                if (key >= Key.D1 && key <= Key.D9) pageNumber = (int)(key - Key.D1) + 1;
-                else if (key >= Key.NumPad1 && key <= Key.NumPad9) pageNumber = (int)(key - Key.NumPad1) + 1;
-
-                if (pageNumber >= 1 && pageNumber <= 9)
+                WorkbenchPageId? targetPage = key switch
                 {
-                    NavigateTo((WorkbenchPageId)pageNumber);
+                    Key.D1 or Key.NumPad1 => WorkbenchPageId.Overview,
+                    Key.D2 or Key.NumPad2 => WorkbenchPageId.Nand,
+                    Key.D3 or Key.NumPad3 => WorkbenchPageId.Bake,
+                    Key.D4 or Key.NumPad4 => WorkbenchPageId.UsedBlocks,
+                    Key.D5 or Key.NumPad5 => WorkbenchPageId.Todo,
+                    Key.D6 or Key.NumPad6 => WorkbenchPageId.Schedule,
+                    Key.D7 or Key.NumPad7 => WorkbenchPageId.Dppm,
+                    Key.D8 or Key.NumPad8 => WorkbenchPageId.Usage,
+                    Key.D9 or Key.NumPad9 => WorkbenchPageId.Links,
+                    Key.D0 or Key.NumPad0 => WorkbenchPageId.Settings,
+                    _ => null
+                };
+
+                if (targetPage.HasValue)
+                {
+                    NavigateTo(targetPage.Value);
                     return true;
                 }
 
@@ -574,6 +599,11 @@ namespace Workbench.Desktop.Shell
         protected override void OnClosing(CancelEventArgs e)
         {
             base.OnClosing(e);
+            if (_pageCache.TryGetValue(WorkbenchPageId.Schedule, out FrameworkElement? cachedSchedule) &&
+                cachedSchedule is ScheduleView scheduleView)
+            {
+                scheduleView.Flush();
+            }
             if (_closingForExit || Environment.HasShutdownStarted) return;
 
             if (!ConfirmCloseOnExit)
@@ -1052,6 +1082,12 @@ namespace Workbench.Desktop.Shell
                         SyncStateDir,
                         _services.UsageDialogs,
                         isAutomatedRun: _app == null || _app.Options.SmokeMode || !string.IsNullOrWhiteSpace(_app.Options.BenchOutPath));
+                case WorkbenchPageId.Schedule:
+                {
+                    var schedule = new ScheduleView(_services.ScheduleStore);
+                    schedule.SetDark(CurrentTheme == WorkbenchTheme.Dark);
+                    return schedule;
+                }
                 case WorkbenchPageId.UsedBlocks:
                 default:
                     return new UsedBlocksView(_services.UsedBlocksService, _services.UsedBlocksDialogs);
@@ -1491,12 +1527,13 @@ namespace Workbench.Desktop.Shell
             WorkbenchPageId.Overview => "总览",
             WorkbenchPageId.Nand => "NAND 计时",
             WorkbenchPageId.Bake => "Bake 取样",
+            WorkbenchPageId.UsedBlocks => "Block 清单",
             WorkbenchPageId.Todo => "待办",
+            WorkbenchPageId.Schedule => "项目排期",
             WorkbenchPageId.Dppm => "DPPM 计算",
             WorkbenchPageId.Usage => "AI 用量",
             WorkbenchPageId.Links => "常用网址",
             WorkbenchPageId.Settings => "设置",
-            WorkbenchPageId.UsedBlocks => "已用块清单",
             _ => pageId.ToString()
         };
 

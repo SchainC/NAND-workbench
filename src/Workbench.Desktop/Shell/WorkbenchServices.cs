@@ -41,7 +41,8 @@ namespace Workbench.Desktop.Shell
             ITraeCredentialStore? traeCredentialStore = null,
             ITraeSyncService? traeSyncService = null,
             IUsagePresentationEngine? usagePresentationEngine = null,
-            IUsageDialogService? usageDialogs = null)
+            IUsageDialogService? usageDialogs = null,
+            Workbench.Core.Schedule.ScheduleStore? scheduleStore = null)
         {
             Preferences = preferences ?? throw new ArgumentNullException(nameof(preferences));
             LinkStore = linkStore ?? throw new ArgumentNullException(nameof(linkStore));
@@ -79,6 +80,8 @@ namespace Workbench.Desktop.Shell
             TraeSyncService = traeSyncService ?? new Workbench.Core.Usage.Sync.TraeSyncService(UsageStore, TraeCredentialStore);
             UsagePresentationEngine = usagePresentationEngine ?? new Workbench.Core.Usage.Presentation.UsagePresentationEngine();
             UsageDialogs = usageDialogs ?? new UsageDialogService();
+            ScheduleStore = scheduleStore ?? new Workbench.Core.Schedule.ScheduleStore(
+                Path.Combine(Path.GetTempPath(), "wb-schedule-default-" + Guid.NewGuid().ToString("N")));
         }
 
         public IPreferencesStore Preferences { get; }
@@ -111,6 +114,7 @@ namespace Workbench.Desktop.Shell
         public ITraeSyncService TraeSyncService { get; }
         public IUsagePresentationEngine UsagePresentationEngine { get; }
         public IUsageDialogService UsageDialogs { get; set; }
+        public Workbench.Core.Schedule.ScheduleStore ScheduleStore { get; }
 
         public static WorkbenchServices CreateDefault(string? stateDir = null)
         {
@@ -131,7 +135,8 @@ namespace Workbench.Desktop.Shell
                 new Workbench.Core.TaskGrid.TaskRowSync(),
                 null,
                 taskCoordinator: taskCoordinator,
-                bakeEngine: new Workbench.Core.Bake.BakeEngine());
+                bakeEngine: new Workbench.Core.Bake.BakeEngine(),
+                scheduleStore: new Workbench.Core.Schedule.ScheduleStore(dir));
         }
 
         public void Dispose()

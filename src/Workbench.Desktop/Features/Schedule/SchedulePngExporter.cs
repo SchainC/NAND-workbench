@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Xml;
 using Workbench.Core.Schedule;
+using Workbench.Core.Shell;
 
 namespace Workbench.Desktop.Features.Schedule
 {
@@ -41,11 +42,11 @@ namespace Workbench.Desktop.Features.Schedule
         {
             if (String.IsNullOrWhiteSpace(path)) { throw new ArgumentException("请选择导出文件路径。", nameof(path)); }
             string target = Path.GetFullPath(path);
-            ScheduleCoreBridge.ValidatePath(target);
+            ReparsePointGuard.ValidatePath(target);
             string? directory = Path.GetDirectoryName(target);
             if (String.IsNullOrEmpty(directory)) { throw new ArgumentException("请选择导出文件路径。", nameof(path)); }
             BitmapSource bitmap = Render(plan, rows, compact);
-            ScheduleCoreBridge.WriteAtomically(target, stream =>
+            ScheduleFileWriter.WriteAtomically(target, stream =>
             {
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));

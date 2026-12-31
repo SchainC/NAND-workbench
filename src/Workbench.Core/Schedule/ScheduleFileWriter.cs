@@ -4,9 +4,9 @@ using Workbench.Core.Shell;
 
 namespace Workbench.Core.Schedule
 {
-    internal static class ScheduleFileWriter
+    public static class ScheduleFileWriter
     {
-        internal static void WriteAtomically(string target, Action<FileStream> write, string? backup = null)
+        public static void WriteAtomically(string target, Action<FileStream> write, string? backup = null)
         {
             ValidateTargets(target, backup);
             string directory = Path.GetDirectoryName(target)

@@ -59,7 +59,7 @@ namespace Workbench.Tests.Desktop
             }
 
             Assert.Empty(report.Errors);
-            Assert.Equal(9, report.LoadedPageCount);
+            Assert.Equal(10, report.LoadedPageCount);
             Assert.Equal(5, report.Scenarios.Count);
             Assert.Equal(0, report.WaitFrameTimeouts);
             Assert.True(report.RealizedTodoDataGridRows > 0 && report.RealizedTodoDataGridRows < 500,
@@ -76,7 +76,15 @@ namespace Workbench.Tests.Desktop
             }
 
             ScenarioBenchmarkResult s2 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S2:", StringComparison.Ordinal));
+            Assert.Equal("S2: Loaded 10-Page Switching", s2.ScenarioName);
+            Assert.True(s2.Checks["PageCacheCountIs10"]);
+            Assert.True(s2.Checks["ZeroScheduleResets"]);
             Assert.True(s2.Checks["ZeroUsageResets"]);
+            ScenarioBenchmarkResult s4 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S4:", StringComparison.Ordinal));
+            Assert.Equal("S4: Loaded 10-Page Theme Switch", s4.ScenarioName);
+            Assert.True(s4.Checks["All10PagesLoadedAndPopulated"]);
+            Assert.True(s4.Checks["ZeroItemsSourceSwaps"]);
+            Assert.True(s4.Checks["ZeroCollectionResets"]);
             ScenarioBenchmarkResult s5 = Assert.Single(report.Scenarios, s => s.ScenarioName.StartsWith("S5:", StringComparison.Ordinal));
             foreach (string check in new[]
             {
