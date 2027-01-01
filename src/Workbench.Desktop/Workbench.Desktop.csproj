@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Workbench.Core\Workbench.Core.csproj" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
+    <InternalsVisibleTo Include="Workbench.Tests" />
   </ItemGroup>
 
   <ItemGroup>

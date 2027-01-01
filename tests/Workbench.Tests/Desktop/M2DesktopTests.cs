@@ -65,13 +65,68 @@ namespace Workbench.Tests.Desktop
             public FakeShellFolderLauncher FolderLauncher { get; } = new FakeShellFolderLauncher();
             public FakeTaskDialogService TaskDialogs { get; } = new FakeTaskDialogService();
 
-            public WorkbenchServices Services() => new WorkbenchServices(
+            public WorkbenchServices Services(ITaskDialogService? taskDialogs = null, ISessionSyncService? sync = null) => new WorkbenchServices(
                 Preferences, Store, Validator, Launcher, Planner, RowSync, Dialogs,
                 taskCoordinator: Coordinator,
                 bakeEngine: BakeEngine,
                 pathProbe: Probe,
                 folderLauncher: FolderLauncher,
-                taskDialogService: TaskDialogs);
+                taskDialogService: taskDialogs ?? TaskDialogs,
+                sessionSyncService: sync);
+        }
+
+        private sealed class TestShellEffects
+        {
+            public bool IsForeground { get; set; }
+            public bool BalloonAvailable { get; set; } = true;
+            public int FlashCalls { get; private set; }
+            public List<ReminderNotificationItem> BalloonAttempts { get; } = new();
+            public int RestartRequests { get; private set; }
+            public Action? CheckBeforeRestart { get; set; }
+
+            public MainWindow CreateWindow(WorkbenchServices services) => new MainWindow(services)
+            {
+                NoTray = true,
+                ReminderForegroundProbe = () => IsForeground,
+                TaskbarFlasher = FlashTaskbar,
+                TrayBalloonSender = ShowTrayBalloon,
+                QueueApplicationRestart = QueueRestart
+            };
+
+            private bool FlashTaskbar()
+            {
+                FlashCalls++;
+                return true;
+            }
+
+            private bool ShowTrayBalloon(ReminderNotificationItem item)
+            {
+                BalloonAttempts.Add(item);
+                return BalloonAvailable;
+            }
+
+            private void QueueRestart()
+            {
+                CheckBeforeRestart?.Invoke();
+                RestartRequests++;
+            }
+        }
+
+        private sealed class ReentrantTaskDialog : ITaskDialogService
+        {
+            public Func<TaskModel?>? Open { get; set; }
+            public int Calls { get; private set; }
+            public Window? Owner { get; private set; }
+
+            public TaskModel? ShowAdd(Window? owner, IEnumerable<string>? suggestedTags = null)
+            {
+                Owner = owner;
+                Calls++;
+                return Open?.Invoke();
+            }
+
+            public TaskModel? ShowEdit(Window? owner, TaskModel existing, IEnumerable<string>? suggestedTags = null) =>
+                throw new NotSupportedException();
         }
 
         private static void ResetToLight() => ThemeResources.ApplyGlobalTheme(WorkbenchTheme.Light);
@@ -601,6 +656,191 @@ namespace Workbench.Tests.Desktop
                 finally
                 {
                     todo.UndoController.Dismiss();
+                }
+            });
+        }
+
+        [Fact]
+        public void Todo_MixedFilterAndSort_PreservesSurvivingAnchorSelectionAndRows()
+        {
+            StaRunner.Run(() =>
+            {
+                var coord = M2TestFactories.CreateRealCoordinator();
+                DateTimeOffset now = DateTimeOffset.Now;
+                for (int i = 0; i < 120; i++)
+                {
+                    string id = i < 40 ? $"keep-{i:D3}" : $"drop-{i:D3}";
+                    coord.AddTask(new TaskModel
+                    {
+                        Id = id,
+                        Title = id,
+                        Kind = TaskKind.Manual,
+                        Status = TaskStatusNames.NotStarted,
+                        Due = now.AddHours(i + 1).ToString("O"),
+                        Priority = i / 8 % 5
+                    }, now);
+                }
+
+                var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                var host = new Window { Width = 1100, Height = 760, Content = todo, ShowInTaskbar = false };
+                try
+                {
+                    host.Show();
+                    todo.SetFilter(TaskFilterBucket.All);
+                    StaRunner.PumpLayout();
+                    Assert.Equal(120, todo.Rows.Count);
+                    var before = todo.Rows.ToDictionary(row => row.Id);
+                    TaskRowItem anchor = before["keep-003"];
+                    TaskRowItem current = before["keep-027"];
+                    Assert.True(todo.FocusTaskById(anchor.Id));
+                    todo.PrimaryGrid.SelectedItems.Add(current);
+                    todo.PrimaryGrid.CurrentItem = current;
+                    Assert.Equal(anchor.Id, todo.AnchorId);
+                    Assert.Equal(3, todo.AnchorIndex);
+
+                    int resets = 0;
+                    todo.Rows.CollectionChanged += (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resets++;
+                    };
+                    todo.ViewModel.SortMode = TaskSortMode.PriorityDesc;
+                    Assert.IsType<TextBox>(todo.FindName("TodoSearch")).Text = "keep-";
+                    StaRunner.PumpLayout();
+
+                    // Priority reverses five groups of eight while keeping due order inside each group.
+                    string[] expectedOrder = Enumerable.Range(0, 5).Reverse()
+                        .SelectMany(group => Enumerable.Range(group * 8, 8).Select(i => $"keep-{i:D3}"))
+                        .ToArray();
+                    Assert.Equal(expectedOrder, todo.Rows.Select(row => row.Id));
+                    Assert.All(todo.Rows, row => Assert.Same(before[row.Id], row));
+                    Assert.Equal(new[] { anchor.Id, current.Id },
+                        todo.PrimaryGrid.SelectedItems.OfType<TaskRowItem>().Select(row => row.Id).OrderBy(id => id));
+                    Assert.Same(current, todo.PrimaryGrid.CurrentItem);
+                    Assert.Equal(anchor.Id, todo.AnchorId);
+                    Assert.Equal(Array.IndexOf(expectedOrder, anchor.Id), todo.AnchorIndex);
+                    Assert.Equal(0, resets);
+                    TaskRowSyncResult result = Assert.IsType<TaskRowSyncResult>(todo.LastSyncResult);
+                    Assert.Equal(TaskRowSyncMode.Incremental, result.Mode);
+                    Assert.Equal(40 - 8, result.MinMoves);
+                    Assert.Equal(32, result.MovedCount);
+                    Assert.Equal(0, result.AddedCount);
+                    Assert.Equal(80, result.RemovedCount);
+                    Assert.Equal(40, result.CommonCount);
+                    Assert.Equal(40, result.FinalCount);
+                }
+                finally
+                {
+                    SafeClose(host);
+                    todo.UndoController.Dismiss();
+                }
+            });
+        }
+
+        [Fact]
+        public void Todo_500Tasks_SearchFiltering_IncrementalAndVirtualizedWithZeroResets()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var coord = M2TestFactories.CreateRealCoordinator();
+                DateTimeOffset now = DateTimeOffset.Now;
+                string[] tags = { "压测", "回归", "日常", "机台" };
+                for (int i = 0; i < 500; i++)
+                {
+                    string marker = (i % 5 == 0) ? "性能" : (i % 10 == 1) ? "Alpha" : "常规";
+                    string kind = (i % 12 == 0) ? TaskKind.NandEta : (i % 12 == 6) ? TaskKind.Bake : TaskKind.Manual;
+                    coord.CreateTask($"{marker} 基准任务 #{i + 1:D4}", now.AddHours((i % 48) + 1), kind,
+                        status: (i % 3 == 0) ? TaskStatusNames.Done : TaskStatusNames.NotStarted,
+                        priority: i % 5, tags: new[] { tags[i % tags.Length] });
+                }
+
+                var todo = new TodoView(coord, new Workbench.Core.TaskGrid.TaskRowSync());
+                Window? host = null;
+                try
+                {
+                    host = new Window { Width = 1100, Height = 760, Content = todo, ShowInTaskbar = false };
+                    host.Show();
+                    todo.SetFilter(TaskFilterBucket.All);
+                    var search = Assert.IsType<TextBox>(todo.FindName("TodoSearch"));
+                    search.Text = string.Empty;
+                    todo.UpdateLayout();
+                    StaRunner.PumpLayout();
+                    todo.PrimaryGrid.UpdateLayout();
+
+                    Assert.Equal(500, todo.Rows.Count);
+                    object sourceBefore = todo.PrimaryGrid.ItemsSource!;
+                    Assert.Same(todo.Rows, sourceBefore);
+                    Assert.True(VirtualizingPanel.GetIsVirtualizing(todo.PrimaryGrid));
+                    Assert.True(todo.PrimaryGrid.EnableRowVirtualization);
+                    int initialRealized = FindVisualChildren<DataGridRow>(todo.PrimaryGrid).Count;
+                    Assert.True(initialRealized > 0 && initialRealized < 60, $"initial realized rows={initialRealized}");
+
+                    int resetCount = 0;
+                    int nonResetCollectionEvents = 0;
+                    NotifyCollectionChangedEventHandler handler = (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resetCount++;
+                        else nonResetCollectionEvents++;
+                    };
+                    todo.Rows.CollectionChanged += handler;
+                    try
+                    {
+                        foreach (string query in new[] { "性能", "不存在关键词XYZ", string.Empty })
+                        {
+                            var beforeById = todo.Rows.ToDictionary(r => r.Id, StringComparer.Ordinal);
+                            resetCount = 0;
+                            nonResetCollectionEvents = 0;
+                            search.Text = query;
+                            todo.UpdateLayout();
+                            StaRunner.PumpLayout();
+                            todo.PrimaryGrid.UpdateLayout();
+
+                            Assert.Same(sourceBefore, todo.PrimaryGrid.ItemsSource);
+                            Assert.Equal(0, resetCount);
+                            Assert.Equal(TaskRowSyncMode.Incremental, todo.LastSyncResult?.Mode);
+                            int expected = string.IsNullOrEmpty(query) ? 500 : query == "性能" ? 100 : 0;
+                            Assert.Equal(expected, todo.Rows.Count);
+                            Assert.Equal(expected, todo.LastSyncResult!.FinalCount);
+                            Assert.Equal(expected - todo.LastSyncResult.AddedCount, todo.LastSyncResult.CommonCount);
+                            Assert.Equal(0, todo.LastSyncResult.MovedCount);
+                            Assert.Equal(0, todo.LastSyncResult.MinMoves);
+                            foreach (TaskRowItem row in todo.Rows)
+                            {
+                                if (beforeById.TryGetValue(row.Id, out TaskRowItem? prior))
+                                {
+                                    Assert.Same(prior, row);
+                                }
+                            }
+                            int realized = FindVisualChildren<DataGridRow>(todo.PrimaryGrid).Count;
+                            Assert.True(realized < 60, $"query='{query}' realized rows={realized}");
+                        }
+
+                        resetCount = 0;
+                        nonResetCollectionEvents = 0;
+                        string targetId = todo.Rows[10].Id;
+                        TaskRowItem targetInstance = todo.Rows[10];
+                        bool nextDone = !targetInstance.IsDone;
+                        todo.ToggleTaskRow(targetId, nextDone);
+                        todo.UpdateLayout();
+                        StaRunner.PumpLayout();
+
+                        Assert.Same(sourceBefore, todo.PrimaryGrid.ItemsSource);
+                        Assert.Equal(0, resetCount);
+                        Assert.Equal(0, nonResetCollectionEvents);
+                        Assert.Equal(500, todo.Rows.Count);
+                        Assert.Same(targetInstance, todo.Rows.First(r => r.Id == targetId));
+                        Assert.Equal(nextDone, coord.State.Tasks.First(t => t.Id == targetId).Done);
+                    }
+                    finally
+                    {
+                        todo.Rows.CollectionChanged -= handler;
+                    }
+                }
+                finally
+                {
+                    SafeClose(host);
+                    todo.UndoController.Dismiss();
+                    ResetToLight();
                 }
             });
         }
@@ -1603,69 +1843,512 @@ namespace Workbench.Tests.Desktop
         }
 
         [Fact]
-        public void MainWindow_TrayMenu_FullFiveItems_AndNotifyMutedCheckedBinding()
+        public void MainWindow_DueReminderSaveFailure_RollsBackAndRetriesOnItsOwn()
         {
             StaRunner.Run(() =>
             {
                 ResetToLight();
-                var inner = M2TestFactories.CreateRealCoordinator();
-                inner.State.Settings.NotifyMuted = false;
-                var coord = new RecordingTaskCoordinator(inner);
-                var deps = new M2Deps(coordinator: coord);
+                string dir = StaRunner.NewTempStateDir();
                 MainWindow? win = null;
-                Forms.ContextMenuStrip? menu = null;
-                Forms.ContextMenuStrip? darkMenu = null;
                 try
                 {
+                    var inner = M2TestFactories.CreateRealCoordinator(dir);
+                    var coord = new RecordingTaskCoordinator(inner);
+                    DateTimeOffset now = DateTimeOffset.Now;
+                    TaskModel task = inner.CreateTask("锁定状态文件测试", now.AddMinutes(-1));
+                    const string priorKey = "old-task|old-due";
+                    inner.State.Shown.Add(priorKey, now.AddDays(-1).ToString("o"));
+                    inner.Save();
+
+                    var deps = new M2Deps(dir, coord);
                     win = new MainWindow(deps.Services()) { NoTray = true };
+                    using (File.Open(System.IO.Path.Combine(dir, "state.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        win.Show();
+                        WaitForReminder(() => coord.SaveCount == 1);
+                        Assert.Contains("到期提醒保存失败", win.StatusTextBlock.Text);
+                        Assert.Empty(win.OpenPopups);
+                        Assert.Equal(Visibility.Collapsed, win.StripPanelControl.Visibility);
+                        Assert.Equal(priorKey, Assert.Single(inner.State.Shown).Key);
+                        var diskBeforeRetry = M2TestFactories.CreateRealCoordinator(dir);
+                        Assert.Equal(priorKey, Assert.Single(diskBeforeRetry.State.Shown).Key);
+                        Assert.Equal(task.Id, Assert.Single(inner.GetDueReminders(now)).Id);
+                    }
+
+                    WaitForReminder(() => win.OpenPopups.Count != 0);
+                    Assert.Equal(2, coord.SaveCount);
+                    Assert.Equal(task.Id, Assert.Single(win.OpenPopups).Item.TaskId);
+                    Assert.Equal("到期提醒已保存", win.StatusTextBlock.Text);
+                    Assert.Equal(task.Id + "|" + task.Due, Assert.Single(inner.State.Shown).Key);
+
+                    win.RequestExit();
+                    var afterRestart = M2TestFactories.CreateRealCoordinator(dir);
+                    Assert.Empty(afterRestart.GetDueReminders(now));
+                    Assert.Equal(task.Id + "|" + task.Due, Assert.Single(afterRestart.State.Shown).Key);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void MainWindow_DueRemindersWhileHiddenOrMinimized_PresentsAndLocatesEveryTask(bool minimize)
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                string dir = StaRunner.NewTempStateDir();
+                MainWindow? win = null;
+                MainWindow? restarted = null;
+                try
+                {
+                    var inner = M2TestFactories.CreateRealCoordinator(dir);
+                    var coord = new RecordingTaskCoordinator(inner);
+                    var deps = new M2Deps(dir, coord);
+                    win = new MainWindow(deps.Services()) { NoTray = true };
+                    win.Show();
+                    StaRunner.PumpLayout();
+                    var overview = Assert.IsType<OverviewView>(win.ActivePageView);
+
+                    DateTimeOffset due = DateTimeOffset.Now.AddMilliseconds(500);
+                    TaskModel[] tasks =
+                    {
+                        inner.CreateTask("普通到期任务", due, TaskKind.Manual),
+                        inner.CreateTask("Bake 到期任务", due, TaskKind.Bake),
+                        inner.CreateTask("NAND 到期任务", due, TaskKind.NandEta,
+                            binding: new TaskBindingModel { EtaKind = "final" })
+                    };
+                    inner.Save();
+                    win.RunUiTimerTick(due.AddMilliseconds(-1));
+                    coord.EvaluateCalls.Clear();
+                    int overviewRefreshes = overview.RefreshCount;
+                    int uiTicks = win.UiTimerTickCount;
+
+                    if (minimize) win.WindowState = WindowState.Minimized;
+                    else win.HideToTray();
+                    Assert.True(win.UiTimerPaused);
+
+                    WaitForReminder(() => win.OpenPopups.Count != 0);
+                    Assert.Empty(coord.EvaluateCalls);
+                    Assert.Equal(uiTicks, win.UiTimerTickCount);
+                    Assert.Equal(overviewRefreshes, overview.RefreshCount);
+                    Assert.Equal(Visibility.Collapsed, win.StripPanelControl.Visibility);
+                    Assert.Equal(1, coord.SaveCount);
+
+                    ReminderPopupWindow popup = Assert.Single(win.OpenPopups);
+                    Assert.True(popup.IsVisible);
+                    ItemsControl popupItems = Assert.IsType<ItemsControl>(popup.FindName("PopupBatchItems"));
+                    Assert.Equal(tasks.Select(task => task.Id),
+                        popupItems.Items.Cast<ReminderNotificationItem>().Select(item => item.TaskId));
+
+                    foreach (TaskModel task in tasks)
+                    {
+                        StaRunner.PumpLayout();
+                        ReminderNotificationItem item = Assert.IsType<ReminderNotificationItem>(popupItems.Items[0]);
+                        Assert.Equal(task.Id, item.TaskId);
+                        var row = Assert.IsType<ContentPresenter>(popupItems.ItemContainerGenerator.ContainerFromItem(item));
+                        row.ApplyTemplate();
+                        RaiseClick(popupItems.ItemTemplate.FindName("BatchLocate", row));
+                        Assert.True(win.IsVisible);
+                        Assert.Equal(WindowState.Normal, win.WindowState);
+                        var todo = Assert.IsType<TodoView>(win.ActivePageView);
+                        Assert.Contains(todo.PrimaryGrid.SelectedItems.OfType<TaskRowItem>(), selected => selected.Id == task.Id);
+                        Assert.Contains(task.Title, win.StripTextControl.Text);
+                    }
+
+                    Assert.Empty(win.OpenPopups);
+                    Assert.Equal(uiTicks + 1, win.UiTimerTickCount);
+                    Assert.Equal(1, coord.SaveCount);
+                    win.RequestExit();
+
+                    var disk = M2TestFactories.CreateRealCoordinator(dir);
+                    Assert.Equal(tasks.Select(task => task.Id + "|" + task.Due).Order(), disk.State.Shown.Keys.Order());
+                    restarted = new MainWindow(new M2Deps(dir, disk).Services()) { NoTray = true };
+                    restarted.RunUiTimerTick(DateTimeOffset.Now);
+                    Assert.Empty(restarted.OpenPopups);
+                    Assert.Equal(0, restarted.LastTickReminderCount);
+                }
+                finally
+                {
+                    SafeForceClose(restarted);
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, true)]
+        public void MainWindow_HiddenWithoutPopup_KeepsReminderPendingUntilStripCanBeShown(bool popupEnabled, bool muted)
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                string dir = StaRunner.NewTempStateDir();
+                MainWindow? win = null;
+                try
+                {
+                    var inner = M2TestFactories.CreateRealCoordinator(dir);
+                    inner.State.Settings.NotifyPopup = popupEnabled;
+                    inner.State.Settings.NotifyMuted = muted;
+                    TaskModel task = inner.CreateTask("仅在顶部提醒条显示", DateTimeOffset.Now.AddMinutes(-1));
+                    inner.Save();
+                    win = new MainWindow(new M2Deps(dir, inner).Services()) { NoTray = true };
+                    win.Show();
+                    win.HideToTray();
+                    StaRunner.Pump(150);
+
+                    Assert.Empty(win.OpenPopups);
+                    Assert.Empty(inner.State.Shown);
+                    Assert.Empty(M2TestFactories.CreateRealCoordinator(dir).State.Shown);
+                    Assert.Equal(Visibility.Collapsed, win.StripPanelControl.Visibility);
+
+                    win.RestoreFromTray();
+                    Assert.Empty(win.OpenPopups);
+                    Assert.Contains(task.Title, win.StripTextControl.Text);
+                    Assert.Equal(Visibility.Visible, win.StripPanelControl.Visibility);
+                    Assert.Empty(M2TestFactories.CreateRealCoordinator(dir).GetDueReminders(DateTimeOffset.Now));
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        private static void WaitForReminder(Func<bool> condition)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                StaRunner.Pump(20);
+            }
+            Assert.True(condition(), "Timed out waiting for the reminder dispatcher callback.");
+        }
+
+        [Fact]
+        public void MainWindow_TrayMenu_NavigatesOpensFoldersAndSynchronizesPersistedSettings()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                string dir = StaRunner.NewTempStateDir();
+                var inner = M2TestFactories.CreateRealCoordinator(dir);
+                inner.State.Settings.LogRoots.Add(dir);
+                var coord = new RecordingTaskCoordinator(inner);
+                var deps = new M2Deps(dir, coord);
+                var win = new TestShellEffects().CreateWindow(deps.Services());
+                win.SyncStateDir = dir;
+                try
+                {
                     win.ApplyTheme(WorkbenchTheme.Light);
-                    menu = win.BuildTrayMenu();
+                    using var menu = win.BuildTrayMenu();
+                    Assert.Equal(new[] { "open", "scan", "jump", "toggle-popup", "toggle-flash", "toggle-balloon",
+                        "toggle-tray", "toggle-mute", "dirs", "theme", "restart", "exit" },
+                        menu.Items.OfType<Forms.ToolStripMenuItem>().Select(item => item.Name));
 
-                    Assert.Equal(5, menu.Items.Count);
-                    Assert.Equal("打开个人工作台", menu.Items[0].Text);
-                    Assert.Equal("立即检查", menu.Items[1].Text);
-                    Assert.Equal("深色主题", menu.Items[2].Text);
-                    Assert.Equal("静音提醒", menu.Items[3].Text);
-                    Assert.Equal("彻底退出", menu.Items[4].Text);
+                    var jump = TrayItem(menu.Items, "jump");
+                    Assert.Equal(5, jump.DropDownItems.Count);
+                    win.Show();
+                    win.HideToTray();
+                    ClickTray(TrayItem(jump.DropDownItems, "nav-settings"));
+                    Assert.True(win.IsVisible);
+                    var settings = Assert.IsType<SettingsView>(win.ActivePageView);
 
-                    var muteItem = Assert.IsType<Forms.ToolStripMenuItem>(menu.Items[3]);
-                    Assert.False(muteItem.Checked);
-                    Assert.False(win.NotifyMuted);
-                    int savesBefore = coord.SaveCount;
+                    var dirs = TrayItem(menu.Items, "dirs");
+                    ClickTray(TrayItem(dirs.DropDownItems, "dir-data"));
+                    ClickTray(TrayItem(dirs.DropDownItems, "dir-logs"));
+                    ClickTray(TrayItem(dirs.DropDownItems, "dir-app"));
+                    Assert.Equal(new[] { (dir, true), (dir, false), (AppContext.BaseDirectory, false) },
+                        deps.FolderLauncher.OpenedPaths);
 
-                    muteItem.PerformClick();
+                    var themes = TrayItem(menu.Items, "theme");
+                    ClickTray(TrayItem(themes.DropDownItems, "theme-dark"));
+                    Assert.Equal(WorkbenchTheme.Dark, win.CurrentTheme);
+                    Assert.True(TrayItem(themes.DropDownItems, "theme-dark").Checked);
+                    Assert.Equal(WorkbenchTheme.Dark, deps.Preferences.Load().Theme);
+
+                    ClickTray(TrayItem(menu.Items, "toggle-popup"));
+                    ClickTray(TrayItem(menu.Items, "toggle-flash"));
+                    ClickTray(TrayItem(menu.Items, "toggle-balloon"));
+                    ClickTray(TrayItem(menu.Items, "toggle-mute"));
+                    ClickTray(TrayItem(menu.Items, "toggle-tray"));
                     Assert.True(win.NotifyMuted);
-                    Assert.True(muteItem.Checked);
-                    Assert.True(inner.State.Settings.NotifyMuted);
-                    Assert.Equal(savesBefore + 1, coord.SaveCount);
+                    Assert.True(TrayItem(menu.Items, "toggle-mute").Checked);
+                    Assert.False(win.ConfirmCloseOnExit);
+                    Assert.True(win.CloseToTrayPreference);
+                    Assert.True(TrayItem(menu.Items, "toggle-tray").Checked);
+                    Assert.False(Assert.IsType<CheckBox>(settings.FindName("SettingsNotifyPopup")).IsChecked);
+                    Assert.False(Assert.IsType<CheckBox>(settings.FindName("SettingsNotifyFlash")).IsChecked);
+                    Assert.False(Assert.IsType<CheckBox>(settings.FindName("SettingsNotifyBalloon")).IsChecked);
+                    Assert.Equal(1, Assert.IsType<ComboBox>(settings.FindName("SettingsCloseBehavior")).SelectedIndex);
+                    WorkbenchSettingsModel saved = M2TestFactories.CreateRealCoordinator(dir).State.Settings;
+                    Assert.False(saved.NotifyPopup);
+                    Assert.False(saved.NotifyFlash);
+                    Assert.False(saved.NotifyBalloon);
+                    Assert.True(saved.NotifyMuted);
+                    Assert.False(saved.ConfirmClose);
+                    Assert.True(saved.CloseToTray);
 
-                    muteItem.PerformClick();
-                    Assert.False(win.NotifyMuted);
-                    Assert.False(muteItem.Checked);
-                    Assert.False(inner.State.Settings.NotifyMuted);
-                    Assert.Equal(savesBefore + 2, coord.SaveCount);
+                    coord.ThrowOnSave = true;
+                    ClickTray(TrayItem(menu.Items, "toggle-popup"));
+                    Assert.False(TrayItem(menu.Items, "toggle-popup").Checked);
+                    Assert.False(inner.State.Settings.NotifyPopup);
+                    Assert.Contains("设置未保存", win.StatusTextBlock.Text);
 
-                    win.NotifyMuted = true;
-                    Assert.True(muteItem.Checked);
-
-                    win.ApplyTheme(WorkbenchTheme.Dark);
-                    darkMenu = win.BuildTrayMenu();
-                    Assert.Equal(5, darkMenu.Items.Count);
-                    Assert.Equal("浅色主题", darkMenu.Items[2].Text);
-
-                    win.NoTray = false;
-                    win.InitializeTrayIcon();
-                    win.DisposeTrayIcon();
+                    ClickTray(TrayItem(menu.Items, "exit"));
+                    Assert.False(win.IsVisible);
                     Assert.False(win.IsTrayIconCreated);
                 }
                 finally
                 {
-                    darkMenu?.Dispose();
-                    menu?.Dispose();
                     SafeForceClose(win);
-                    Assert.False(win!.IsTrayIconCreated);
+                    CleanupTempDir(dir);
                 }
             });
+        }
+
+        [Fact]
+        public void MainWindow_CtrlN_UsesOneDialogAndSavesFromOverviewAndToolPages()
+        {
+            StaRunner.Run(() =>
+            {
+                string dir = StaRunner.NewTempStateDir();
+                var deps = new M2Deps(dir);
+                var dialog = new ReentrantTaskDialog();
+                var win = new MainWindow(deps.Services(taskDialogs: dialog)) { NoTray = true };
+                try
+                {
+                    win.Show();
+                    dialog.Open = () =>
+                    {
+                        Assert.True(win.TryHandleShortcut(Key.N, ModifierKeys.Control));
+                        return new TaskModel { Title = "从" + win.CurrentPageId + "新建" };
+                    };
+                    foreach (WorkbenchPageId page in new[] { WorkbenchPageId.Overview, WorkbenchPageId.Dppm })
+                    {
+                        win.NavigateTo(page);
+                        Assert.True(win.TryHandleShortcut(Key.N, ModifierKeys.Control));
+                        Assert.Same(win, dialog.Owner);
+                        Assert.True(win.TryHandleShortcut(Key.N, ModifierKeys.Control, isRepeat: true));
+                        Assert.False(win.TryHandleShortcut(Key.N, ModifierKeys.Control | ModifierKeys.Shift));
+                        Assert.Equal(page, win.CurrentPageId);
+                    }
+                    Assert.Equal(2, dialog.Calls);
+                    Assert.Equal(new[] { "从Overview新建", "从Dppm新建" },
+                        M2TestFactories.CreateRealCoordinator(dir).State.Tasks.Select(task => task.Title));
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Fact]
+        public void MainWindow_PreviewUsesCurrentChannelsMuteAndForeground()
+        {
+            StaRunner.Run(() =>
+            {
+                string dir = StaRunner.NewTempStateDir();
+                var deps = new M2Deps(dir);
+                var effects = new TestShellEffects { IsForeground = true };
+                var win = effects.CreateWindow(deps.Services());
+                try
+                {
+                    win.NavigateTo(WorkbenchPageId.Settings);
+                    var settings = Assert.IsType<SettingsView>(win.ActivePageView);
+                    object preview = settings.FindName("SettingsTestNotify")!;
+                    RaiseClick(preview);
+                    Assert.Single(win.OpenPopups).Dismiss();
+                    Assert.Single(effects.BalloonAttempts);
+                    Assert.Equal(0, effects.FlashCalls);
+
+                    using var menu = win.BuildTrayMenu();
+                    ClickTray(TrayItem(menu.Items, "toggle-popup"));
+                    effects.IsForeground = false;
+                    effects.BalloonAvailable = false;
+                    RaiseClick(preview);
+                    Assert.Empty(win.OpenPopups);
+                    Assert.Equal(2, effects.BalloonAttempts.Count);
+                    Assert.Equal(1, effects.FlashCalls);
+
+                    ClickTray(TrayItem(menu.Items, "toggle-mute"));
+                    RaiseClick(preview);
+                    Assert.Equal(2, effects.BalloonAttempts.Count);
+                    Assert.Equal(1, effects.FlashCalls);
+                    Assert.Contains("提醒已静音", Assert.IsType<TextBox>(settings.FindName("SettingsMessages")).Text);
+
+                    ClickTray(TrayItem(menu.Items, "toggle-mute"));
+                    ClickTray(TrayItem(menu.Items, "toggle-flash"));
+                    RaiseClick(preview);
+                    Assert.Equal(3, effects.BalloonAttempts.Count);
+                    Assert.Equal(1, effects.FlashCalls);
+                    Assert.Contains("没有可用的提醒方式", Assert.IsType<TextBox>(settings.FindName("SettingsMessages")).Text);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Fact]
+        public void MainWindow_HiddenReminderWithoutPopup_SendsBalloonOnceAndKeepsStripPending()
+        {
+            StaRunner.Run(() =>
+            {
+                string dir = StaRunner.NewTempStateDir();
+                var deps = new M2Deps(dir);
+                deps.Coordinator.State.Settings.NotifyPopup = false;
+                var effects = new TestShellEffects();
+                var win = effects.CreateWindow(deps.Services());
+                try
+                {
+                    TaskModel due = deps.Coordinator.CreateTask("仅使用托盘气泡", DateTimeOffset.Now.AddMinutes(-1));
+                    deps.Coordinator.Save();
+                    win.Show();
+                    win.HideToTray();
+                    WaitForReminder(() => effects.BalloonAttempts.Count == 1);
+                    Assert.Equal(due.Id, Assert.Single(effects.BalloonAttempts).TaskId);
+                    Assert.Equal(1, effects.FlashCalls);
+                    Assert.Empty(win.OpenPopups);
+                    Assert.Empty(deps.Coordinator.State.Shown);
+                    Assert.Equal(Visibility.Collapsed, win.StripPanelControl.Visibility);
+
+                    using var menu = win.BuildTrayMenu();
+                    ClickTray(TrayItem(menu.Items, "scan"));
+                    Assert.Single(effects.BalloonAttempts);
+                    win.RestoreFromTray();
+                    Assert.Single(effects.BalloonAttempts);
+                    Assert.Contains(due.Title, win.StripTextControl.Text);
+                    Assert.Empty(M2TestFactories.CreateRealCoordinator(dir).GetDueReminders(DateTimeOffset.Now));
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Fact]
+        public void MainWindow_LogCompletionUsesEnabledWindowsChannels()
+        {
+            StaRunner.Run(() =>
+            {
+                string dir = StaRunner.NewTempStateDir();
+                var deps = new M2Deps(dir);
+                deps.Coordinator.State.Settings.NotifyPopup = false;
+                deps.Coordinator.State.Settings.LogRoots.Add(dir);
+                var notification = new ReminderNotificationItem
+                {
+                    TaskId = "fake-completion",
+                    Title = "测试完成",
+                    TaskTitle = "合成 NAND 完成",
+                    Status = "完成"
+                };
+                var sync = new FakeSessionSyncService
+                {
+                    NextApply = new SyncApplyResult { CompletionNotifications = new() { notification } }
+                };
+                var effects = new TestShellEffects();
+                var win = effects.CreateWindow(deps.Services(sync: sync));
+                win.SyncStateDir = dir;
+                try
+                {
+                    var check = win.TriggerSyncAsync(manual: true);
+                    WaitForReminder(() => check.IsCompleted);
+                    check.GetAwaiter().GetResult();
+                    Assert.Same(notification, Assert.Single(effects.BalloonAttempts));
+                    Assert.Equal(1, effects.FlashCalls);
+                    Assert.Empty(win.OpenPopups);
+
+                    win.NotifyMuted = true;
+                    check = win.TriggerSyncAsync(manual: true);
+                    WaitForReminder(() => check.IsCompleted);
+                    check.GetAwaiter().GetResult();
+                    Assert.Equal(2, sync.ApplySyncRoundCalls);
+                    Assert.Single(effects.BalloonAttempts);
+                    Assert.Equal(1, effects.FlashCalls);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Fact]
+        public void MainWindow_TrayRestart_SavesBeforeExitAndStaysOpenWhenSaveFails()
+        {
+            StaRunner.Run(() =>
+            {
+                string dir = StaRunner.NewTempStateDir();
+                var coord = new RecordingTaskCoordinator(M2TestFactories.CreateRealCoordinator(dir));
+                var deps = new M2Deps(dir, coord);
+                var effects = new TestShellEffects();
+                var win = effects.CreateWindow(deps.Services());
+                try
+                {
+                    TaskModel task = coord.CreateTask("重启保留的任务");
+                    win.Show();
+                    using var menu = win.BuildTrayMenu();
+                    var restart = TrayItem(menu.Items, "restart");
+                    coord.ThrowOnSave = true;
+                    ClickTray(restart);
+                    Assert.True(win.IsVisible);
+                    Assert.Equal(0, effects.RestartRequests);
+                    Assert.Contains("重新启动失败", win.StatusTextBlock.Text);
+
+                    coord.ThrowOnSave = false;
+                    effects.CheckBeforeRestart = () =>
+                        Assert.Equal(task.Id, Assert.Single(M2TestFactories.CreateRealCoordinator(dir).State.Tasks).Id);
+                    ClickTray(restart);
+                    Assert.Equal(1, effects.RestartRequests);
+                    Assert.False(win.IsVisible);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    CleanupTempDir(dir);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData("Workbench.Desktop.exe", false)]
+        [InlineData("dotnet.exe", true)]
+        public void App_RestartLaunchPreservesArgumentsWorkingDirectoryAndResolvedState(string host, bool addAssembly)
+        {
+            const string workingDirectory = @"C:\工具目录";
+            const string assembly = @"C:\工具目录\Workbench.Desktop.dll";
+            const string state = @"C:\状态 目录";
+            string[] arguments = { "--state-dir", @"..\状态 目录", "--theme", "Dark", "--render-mode", "Default" };
+            ProcessStartInfo start = App.CreateRestartStartInfo(host, assembly, arguments, workingDirectory, state);
+            Assert.Equal(host, start.FileName);
+            Assert.Equal(workingDirectory, start.WorkingDirectory);
+            Assert.Equal(state, start.Environment["PERSONAL_WORKBENCH_STATE_DIR"]);
+            Assert.Equal(addAssembly ? arguments.Prepend(assembly) : arguments, start.ArgumentList);
+        }
+
+        private static Forms.ToolStripMenuItem TrayItem(Forms.ToolStripItemCollection items, string name) =>
+            Assert.IsType<Forms.ToolStripMenuItem>(items[name]);
+
+        private static void ClickTray(Forms.ToolStripMenuItem item)
+        {
+            item.PerformClick();
+            StaRunner.PumpLayout();
         }
 
         [Fact]

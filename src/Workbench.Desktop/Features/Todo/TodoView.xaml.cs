@@ -19,6 +19,7 @@ namespace Workbench.Desktop.Features.Todo
         private bool _initializing;
         private bool _restoringSelection;
         private string _tagSignature = string.Empty;
+        private readonly Dictionary<Button, bool> _filterButtonVisuals = new Dictionary<Button, bool>();
 
         public TodoView()
             : this(
@@ -42,7 +43,6 @@ namespace Workbench.Desktop.Features.Todo
             ITaskRowSync rowSync,
             TaskUndoController? sharedUndo = null,
             Action? openBakePage = null,
-            Action<WorkbenchPageId>? navigatePage = null,
             ITaskDialogService? taskDialogService = null)
         {
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
@@ -50,7 +50,6 @@ namespace Workbench.Desktop.Features.Todo
             UndoController = sharedUndo ?? new TaskUndoController(coordinator);
             ViewModel = new TodoViewModel(coordinator, rowSync);
             OpenBakePageCallback = openBakePage;
-            NavigatePageCallback = navigatePage;
             TaskDialogService = taskDialogService;
 
             InitializeComponent();
@@ -74,7 +73,7 @@ namespace Workbench.Desktop.Features.Todo
             {
                 if (_initializing) return;
                 ViewModel.SearchText = TodoSearch.Text;
-                RefreshPage();
+                RefreshPage(refreshTags: false);
             };
             TodoStatusFilter.SelectionChanged += (_, _) =>
             {
@@ -100,15 +99,19 @@ namespace Workbench.Desktop.Features.Todo
             };
 
             TodoEdit.Click += (_, _) => EditSelectedTask();
-            TodoNand.Click += (_, _) => NavigatePageCallback?.Invoke(WorkbenchPageId.Nand);
+            TodoNand.Click += (_, _) =>
+            {
+                var selected = GetSelectedTasks();
+                if (selected.Count == 1) OpenBoundNandTask(selected[0]);
+            };
             TodoSetInProgress.Click += (_, _) => SetSelectedStatus(TaskStatusNames.InProgress);
             TodoSetNotStarted.Click += (_, _) => SetSelectedStatus(TaskStatusNames.NotStarted);
             TodoArchive.Click += (_, _) => ArchiveSelectedTasks();
             TodoUnarchive.Click += (_, _) => UnarchiveSelectedTasks();
             TodoDelete.Click += (_, _) => DeleteSelectedTasks();
 
-            TodoUndoBtn.Click += (_, _) => { UndoController.Undo(); RefreshPage(); TasksChanged?.Invoke(this, EventArgs.Empty); };
-            TodoQuickArchiveBtn.Click += (_, _) => { UndoController.QuickArchive(); RefreshPage(); TasksChanged?.Invoke(this, EventArgs.Empty); };
+            TodoUndoBtn.Click += (_, _) => { if (UndoController.Undo()) NotifyTasksChanged(); };
+            TodoQuickArchiveBtn.Click += (_, _) => { if (UndoController.QuickArchive()) NotifyTasksChanged(); };
             TodoUndoClose.Click += (_, _) => { UndoController.Dismiss(); UpdateUndoBar(); };
             UndoController.Changed += (_, _) => UpdateUndoBar();
 
@@ -141,44 +144,42 @@ namespace Workbench.Desktop.Features.Todo
         public Func<TaskModel?, TaskModel?>? TaskDialogHook { get; set; }
         public ITaskDialogService? TaskDialogService { get; set; }
         public Action? OpenBakePageCallback { get; set; }
-        public Action<WorkbenchPageId>? NavigatePageCallback { get; set; }
         public Action<TaskModel>? OpenBakeTaskCallback { get; set; }
+        public Action<TaskModel>? OpenNandTaskCallback { get; set; }
 
         public event EventHandler? TasksChanged;
         public event EventHandler? FilterChanged;
 
-        public void RefreshPage()
+        public void RefreshPage() => RefreshPage(refreshTags: true);
+
+        private void RefreshPage(bool refreshTags)
         {
             var prevIds = TodoGrid.SelectedItems.OfType<TaskRowItem>().Select(r => r.Id).ToList();
             string? prevCurrentId = (TodoGrid.CurrentItem as TaskRowItem)?.Id ?? (TodoGrid.SelectedItem as TaskRowItem)?.Id;
-
-            ViewModel.Refresh(DateTimeOffset.Now);
-            SelectionRestoreResult restore = _rowSync.ResolveSelectionAfterSync(
-                ViewModel.Rows, prevIds, prevCurrentId, AnchorId, AnchorIndex);
-
-            _restoringSelection = true;
+            string? prevAnchorId = AnchorId;
+            int prevAnchorIndex = AnchorIndex;
             try
             {
-                TodoGrid.SelectedItems.Clear();
-                foreach (TaskRowItem r in restore.SelectedRows)
+                _restoringSelection = true;
+                ViewModel.Refresh(DateTimeOffset.Now);
+                SelectionRestoreResult restore = _rowSync.ResolveSelectionAfterSync(
+                    ViewModel.Rows, prevIds, prevCurrentId, prevAnchorId, prevAnchorIndex);
+
+                var rowsById = ViewModel.Rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
+                if (TodoGrid.SelectedItems.Count > 0) TodoGrid.SelectedItems.Clear();
+                foreach (TaskRowItem row in restore.SelectedRows)
                 {
-                    TaskRowItem? match = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, r.Id, StringComparison.Ordinal));
-                    if (match != null) TodoGrid.SelectedItems.Add(match);
+                    if (rowsById.TryGetValue(row.Id, out TaskRowItem? match)) TodoGrid.SelectedItems.Add(match);
                 }
 
-                if (restore.CurrentRow != null)
+                if (restore.CurrentRow != null && rowsById.TryGetValue(restore.CurrentRow.Id, out TaskRowItem? current))
                 {
-                    TaskRowItem? cur = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, restore.CurrentRow.Id, StringComparison.Ordinal));
-                    if (cur != null)
-                    {
-                        try { TodoGrid.CurrentItem = cur; } catch (InvalidOperationException) { }
-                    }
+                    try { TodoGrid.CurrentItem = current; } catch (InvalidOperationException) { }
                 }
 
                 if (restore.AnchorRow != null)
                 {
-                    TaskRowItem? anc = ViewModel.Rows.FirstOrDefault(x => string.Equals(x.Id, restore.AnchorRow.Id, StringComparison.Ordinal));
-                    AnchorId = anc?.Id;
+                    AnchorId = rowsById.TryGetValue(restore.AnchorRow.Id, out TaskRowItem? anchor) ? anchor.Id : null;
                     AnchorIndex = restore.AnchorIndex;
                 }
                 else if (prevIds.Count == 0)
@@ -193,7 +194,7 @@ namespace Workbench.Desktop.Features.Todo
             }
 
             UpdateFilterVisuals();
-            RefreshTagItems();
+            if (refreshTags) RefreshTagItems();
             UpdateHeaderAndBanners();
             UpdateUndoBar();
             UpdateActionBar();
@@ -325,11 +326,11 @@ namespace Workbench.Desktop.Features.Todo
 
             if (result == null) return;
             bool exists = _coordinator.State.Tasks.Any(t => string.Equals(t.Id, result.Id, StringComparison.Ordinal));
-            if (exists) _coordinator.UpdateTask(result);
-            else _coordinator.AddTask(result);
-            SafeSave();
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            if (UndoController.TrySaveChange(() =>
+            {
+                if (exists) _coordinator.UpdateTask(result);
+                else _coordinator.AddTask(result);
+            })) NotifyTasksChanged();
         }
 
         public void EditSelectedTask()
@@ -343,11 +344,10 @@ namespace Workbench.Desktop.Features.Todo
             var selected = GetSelectedTasks();
             if (selected.Count == 0) return;
             var ids = selected.Select(t => t.Id).ToList();
-            _coordinator.DeleteTasks(ids);
-            SafeSave();
+            if (!UndoController.TrySaveChange(() => _coordinator.DeleteTasks(ids))) return;
+
             UndoController.RecordDeletion(selected);
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            NotifyTasksChanged();
         }
 
         public void ToggleTaskRow(string taskId, bool? expectedDone = null)
@@ -355,9 +355,7 @@ namespace Workbench.Desktop.Features.Todo
             TaskModel? task = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, taskId, StringComparison.Ordinal));
             if (task == null) return;
             if (expectedDone.HasValue && task.Done == expectedDone.Value) return;
-            UndoController.ToggleDone(taskId);
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            if (UndoController.ToggleDone(taskId)) NotifyTasksChanged();
         }
 
         private List<TaskModel> GetSelectedTasks()
@@ -376,12 +374,14 @@ namespace Workbench.Desktop.Features.Todo
             var selected = GetSelectedTasks();
             if (selected.Count == 0) return;
             var before = selected.Select(t => t.Clone()).ToList();
-            foreach (TaskModel t in selected) _coordinator.SetTaskStatus(t.Id, status);
-            SafeSave();
+            if (!UndoController.TrySaveChange(() =>
+            {
+                foreach (TaskModel t in selected) _coordinator.SetTaskStatus(t.Id, status);
+            })) return;
+
             string label = TaskStatusNames.GetLabel(status);
             UndoController.RecordSnapshots(before, selected.Count == 1 ? $"已将「{before[0].Title}」设为{label}" : $"已将 {selected.Count} 项待办设为{label}");
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            NotifyTasksChanged();
         }
 
         private void ArchiveSelectedTasks()
@@ -389,22 +389,20 @@ namespace Workbench.Desktop.Features.Todo
             var selected = GetSelectedTasks().Where(t => t.Done && t.Archived != true).ToList();
             if (selected.Count == 0) return;
             var before = selected.Select(t => t.Clone()).ToList();
-            _coordinator.ArchiveTasks(selected.Select(t => t.Id), true);
-            SafeSave();
+            if (!UndoController.TrySaveChange(() => _coordinator.ArchiveTasks(selected.Select(t => t.Id), true))) return;
+
             UndoController.RecordSnapshots(before, selected.Count == 1 ? $"已归档「{before[0].Title}」" : $"已归档 {selected.Count} 项待办");
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            NotifyTasksChanged();
         }
 
         private void UnarchiveSelectedTasks()
         {
             var selected = GetSelectedTasks().Where(t => t.Archived == true).ToList();
             if (selected.Count == 0) return;
-            _coordinator.ArchiveTasks(selected.Select(t => t.Id), false);
-            SafeSave();
+            if (!UndoController.TrySaveChange(() => _coordinator.ArchiveTasks(selected.Select(t => t.Id), false))) return;
+
             UndoController.Dismiss();
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            NotifyTasksChanged();
         }
 
         private void UpdateActionBar()
@@ -415,7 +413,7 @@ namespace Workbench.Desktop.Features.Todo
             TodoActionBar.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
             TodoSelectionHint.Text = $"已选 {n} 项";
             TodoEdit.IsEnabled = n == 1;
-            TodoNand.IsEnabled = n == 1 && selected[0].Kind == TaskKind.NandEta;
+            TodoNand.IsEnabled = n == 1 && IsBoundNandTask(selected[0]) && OpenNandTaskCallback != null;
             int doneCount = selected.Count(t => t.Done && t.Archived != true);
             int archCount = selected.Count(t => t.Archived == true);
             TodoArchive.Visibility = ViewModel.ShowArchived ? Visibility.Collapsed : Visibility.Visible;
@@ -436,8 +434,11 @@ namespace Workbench.Desktop.Features.Todo
             PaintFilterButton(TodoFilterOverdue, !ViewModel.ShowArchived && ViewModel.Bucket == TaskFilterBucket.Overdue);
         }
 
-        private static void PaintFilterButton(Button button, bool active)
+        private void PaintFilterButton(Button button, bool active)
         {
+            if (_filterButtonVisuals.TryGetValue(button, out bool previous) && previous == active) return;
+            _filterButtonVisuals[button] = active;
+
             if (active)
             {
                 button.SetResourceReference(Control.BackgroundProperty, "Brush.AccentSoft");
@@ -515,6 +516,8 @@ namespace Workbench.Desktop.Features.Todo
             TodoUndoBar.Visibility = UndoController.HasUndo ? Visibility.Visible : Visibility.Collapsed;
             TodoUndoText.Text = UndoController.Message ?? string.Empty;
             TodoQuickArchiveBtn.Visibility = UndoController.CanQuickArchive ? Visibility.Visible : Visibility.Collapsed;
+            TodoSaveMessageText.Text = UndoController.SaveMessage;
+            TodoSaveMessageBar.Visibility = UndoController.SaveMessage.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void UpdateAnchorFromCurrent()
@@ -547,14 +550,28 @@ namespace Workbench.Desktop.Features.Todo
             while (source != null && !(source is DataGridRow)) source = VisualTreeHelper.GetParent(source);
             if (source is DataGridRow dgr && dgr.Item is TaskRowItem row)
             {
-                OpenEditDialog(_coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, row.Id, StringComparison.Ordinal)));
+                TaskModel? task = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, row.Id, StringComparison.Ordinal));
+                if (task == null) return;
+                if (!OpenBoundNandTask(task)) OpenEditDialog(task);
                 e.Handled = true;
             }
         }
 
-        private void SafeSave()
+        private bool OpenBoundNandTask(TaskModel task)
         {
-            try { _coordinator.Save(); } catch { }
+            if (!IsBoundNandTask(task) || OpenNandTaskCallback == null) return false;
+
+            OpenNandTaskCallback(task);
+            return true;
+        }
+
+        private static bool IsBoundNandTask(TaskModel task) =>
+            task.Kind == TaskKind.NandEta && task.Binding != null;
+
+        private void NotifyTasksChanged()
+        {
+            RefreshPage();
+            TasksChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 }

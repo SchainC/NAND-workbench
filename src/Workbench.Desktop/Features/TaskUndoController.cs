@@ -19,45 +19,44 @@ namespace Workbench.Desktop.Features
         public bool HasUndo { get; private set; }
         public string Message { get; private set; } = string.Empty;
         public bool CanQuickArchive { get; private set; }
+        public string SaveMessage { get; private set; } = string.Empty;
 
         public event EventHandler? Changed;
 
-        public void ToggleDone(string taskId, DateTimeOffset? now = null)
+        internal bool TrySaveChange(Action change)
         {
-            if (string.IsNullOrWhiteSpace(taskId)) return;
+            bool saved = _coordinator.TrySaveTaskChange(change, out string message);
+            if (!string.Equals(SaveMessage, message, StringComparison.Ordinal))
+            {
+                SaveMessage = message;
+                RaiseChanged();
+            }
+            return saved;
+        }
+
+        public bool ToggleDone(string taskId, DateTimeOffset? now = null)
+        {
+            if (string.IsNullOrWhiteSpace(taskId)) return false;
             TaskModel? task = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, taskId, StringComparison.Ordinal));
-            if (task == null) return;
+            if (task == null) return false;
 
             var snap = task.Clone();
             bool targetDone = !task.Done;
-            _coordinator.SetTaskStatus(taskId, targetDone ? TaskStatusNames.Done : TaskStatusNames.NotStarted, now);
-
-            _deleted.Clear();
-            _snapshots = new List<TaskModel> { snap };
-            HasUndo = true;
-
-            if (targetDone)
+            bool autoArchive = targetDone && _coordinator.State.Settings.AutoArchiveOnDone;
+            bool saved = TrySaveChange(() =>
             {
-                if (_coordinator.State.Settings.AutoArchiveOnDone)
-                {
-                    _coordinator.ArchiveTasks(new[] { taskId }, true, now);
-                    CanQuickArchive = false;
-                    Message = $"已将「{task.Title}」完成并归档";
-                }
-                else
-                {
-                    CanQuickArchive = true;
-                    Message = $"已将「{task.Title}」标记为已完成";
-                }
-            }
-            else
-            {
-                CanQuickArchive = false;
-                Message = $"已将「{task.Title}」恢复为未完成";
-            }
+                _coordinator.SetTaskStatus(taskId, targetDone ? TaskStatusNames.Done : TaskStatusNames.NotStarted, now);
+                if (autoArchive) _coordinator.ArchiveTasks(new[] { taskId }, true, now);
+            });
+            if (!saved) return false;
 
-            SafeSave();
-            RaiseChanged();
+            string message = !targetDone
+                ? $"已将「{task.Title}」恢复为未完成"
+                : autoArchive
+                    ? $"已将「{task.Title}」完成并归档"
+                    : $"已将「{task.Title}」标记为已完成";
+            RecordSnapshots(new[] { snap }, message, canQuickArchive: targetDone && !autoArchive);
+            return true;
         }
 
         public void RecordSnapshots(IEnumerable<TaskModel> before, string message, bool canQuickArchive = false)
@@ -82,15 +81,8 @@ namespace Workbench.Desktop.Features
             RaiseChanged();
         }
 
-        public void QuickArchive(DateTimeOffset? now = null)
+        public bool QuickArchive(DateTimeOffset? now = null)
         {
-            if (_snapshots.Count == 0)
-            {
-                CanQuickArchive = false;
-                RaiseChanged();
-                return;
-            }
-
             var ids = new List<string>();
             foreach (TaskModel snap in _snapshots)
             {
@@ -98,20 +90,29 @@ namespace Workbench.Desktop.Features
                 if (current != null && current.Done && current.Archived != true) ids.Add(current.Id);
             }
 
-            if (ids.Count > 0) _coordinator.ArchiveTasks(ids, true, now);
+            if (ids.Count == 0)
+            {
+                CanQuickArchive = false;
+                RaiseChanged();
+                return false;
+            }
+
+            if (!TrySaveChange(() => _coordinator.ArchiveTasks(ids, true, now))) return false;
+
             CanQuickArchive = false;
-            string firstTitle = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, ids.FirstOrDefault(), StringComparison.Ordinal))?.Title
-                                ?? _snapshots[0].Title;
-            Message = ids.Count <= 1
+            string firstTitle = _coordinator.State.Tasks.First(t => string.Equals(t.Id, ids[0], StringComparison.Ordinal)).Title;
+            Message = ids.Count == 1
                 ? $"已将「{firstTitle}」完成并归档"
                 : $"已将 {ids.Count} 项待办完成并归档";
-            SafeSave();
             RaiseChanged();
+            return true;
         }
 
-        public void Undo(DateTimeOffset? now = null)
+        public bool Undo(DateTimeOffset? now = null)
         {
-            if (_deleted.Count > 0)
+            if (!HasUndo) return false;
+
+            bool saved = TrySaveChange(() =>
             {
                 foreach (TaskModel snap in _deleted)
                 {
@@ -119,27 +120,24 @@ namespace Workbench.Desktop.Features
                     if (exists) _coordinator.UpdateTask(snap.Clone(), now);
                     else _coordinator.AddTask(snap.Clone(), now);
                 }
-                SafeSave();
-                Dismiss();
-                return;
-            }
 
-            if (_snapshots.Count == 0) return;
-            foreach (TaskModel snap in _snapshots)
-            {
-                TaskModel? current = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, snap.Id, StringComparison.Ordinal));
-                if (current == null) continue;
-                TaskModel restored = current.Clone();
-                restored.Status = snap.Status;
-                restored.Done = snap.Done;
-                restored.CompletedAt = snap.CompletedAt;
-                restored.Archived = snap.Archived;
-                restored.ArchivedAt = snap.ArchivedAt;
-                _coordinator.UpdateTask(restored, now);
-            }
+                foreach (TaskModel snap in _snapshots)
+                {
+                    TaskModel? current = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, snap.Id, StringComparison.Ordinal));
+                    if (current == null) continue;
+                    TaskModel restored = current.Clone();
+                    restored.Status = snap.Status;
+                    restored.Done = snap.Done;
+                    restored.CompletedAt = snap.CompletedAt;
+                    restored.Archived = snap.Archived;
+                    restored.ArchivedAt = snap.ArchivedAt;
+                    _coordinator.UpdateTask(restored, now);
+                }
+            });
+            if (!saved) return false;
 
-            SafeSave();
             Dismiss();
+            return true;
         }
 
         public void Dismiss()
@@ -150,11 +148,6 @@ namespace Workbench.Desktop.Features
             CanQuickArchive = false;
             Message = string.Empty;
             RaiseChanged();
-        }
-
-        private void SafeSave()
-        {
-            try { _coordinator.Save(); } catch { }
         }
 
         private void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);

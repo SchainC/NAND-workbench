@@ -14,13 +14,19 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Workbench.Core.Contracts;
+using Workbench.Core.Schedule;
 using Workbench.Desktop;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features.Bake;
+using Workbench.Desktop.Features.Dppm;
 using Workbench.Desktop.Features.Links;
+using Workbench.Desktop.Features.Nand;
 using Workbench.Desktop.Features.Overview;
+using Workbench.Desktop.Features.Schedule;
 using Workbench.Desktop.Features.Settings;
 using Workbench.Desktop.Features.Todo;
+using Workbench.Desktop.Features.Usage;
+using Workbench.Desktop.Features.UsedBlocks;
 using Workbench.Desktop.Shell;
 using Xunit;
 
@@ -157,7 +163,7 @@ namespace Workbench.Tests.Desktop
         private static int CountProcessThreads() => Process.GetCurrentProcess().Threads.Count;
 
         [Fact]
-        public void Shell_AllNinePages_ReachableByNavAndCtrlDigits_LazyKeepAliveAndTitles()
+        public void Shell_AllTenPages_ReachableByNavAndCtrlDigits_LazyKeepAliveAndTitles()
         {
             StaRunner.Run(() =>
             {
@@ -177,25 +183,51 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal("收起导航栏 (Ctrl+B)", win.SidebarToggleButton.ToolTip);
                     Assert.False(win.IsTrayIconCreated);
 
-                    string[] expectedLabels = { "总览", "NAND 计时", "Bake 取样", "待办", "DPPM 计算", "AI 用量", "常用网址", "设置", "已用块清单" };
+                    var expected = new (WorkbenchPageId Id, Key PrimaryKey, Key? NumPadKey, string ShortcutLabel, string Label)[]
+                    {
+                        (WorkbenchPageId.Overview, Key.D1, Key.NumPad1, "Ctrl+1", "总览"),
+                        (WorkbenchPageId.Todo, Key.D2, Key.NumPad2, "Ctrl+2", "待办"),
+                        (WorkbenchPageId.Links, Key.D3, Key.NumPad3, "Ctrl+3", "常用网址"),
+                        (WorkbenchPageId.Usage, Key.D4, Key.NumPad4, "Ctrl+4", "AI 用量"),
+                        (WorkbenchPageId.Nand, Key.D5, Key.NumPad5, "Ctrl+5", "NAND 计时"),
+                        (WorkbenchPageId.Bake, Key.D6, Key.NumPad6, "Ctrl+6", "Bake 取样"),
+                        (WorkbenchPageId.UsedBlocks, Key.D7, Key.NumPad7, "Ctrl+7", "Block 清单"),
+                        (WorkbenchPageId.Schedule, Key.D8, Key.NumPad8, "Ctrl+8", "项目排期"),
+                        (WorkbenchPageId.Dppm, Key.D9, Key.NumPad9, "Ctrl+9", "DPPM 计算"),
+                        (WorkbenchPageId.Settings, Key.OemComma, null, "Ctrl+,", "设置")
+                    };
+
+                    Assert.Equal("日常工作区", win.SidebarSectionLabelControl.Text);
+                    Assert.Equal("工程工具", win.SidebarToolsLabelControl.Text);
+                    Assert.Equal(
+                        new[] { "Overview", "Todo", "Links", "Usage" },
+                        win.SidebarDailyGroupControl.Children.OfType<RadioButton>().Select(rb => rb.Tag?.ToString()).ToArray());
+                    Assert.Equal(
+                        new[] { "Nand", "Bake", "UsedBlocks", "Schedule", "Dppm" },
+                        win.SidebarToolsGroupControl.Children.OfType<RadioButton>().Select(rb => rb.Tag?.ToString()).ToArray());
+                    Assert.Same(win.SidebarFooterPanelControl, win.GetNavButton(WorkbenchPageId.Settings).Parent);
+                    Assert.Equal(
+                        "Ctrl+K 快速跳转 · Ctrl+1..9/Ctrl+, 切换页面 · Ctrl+B 导航栏 · F5 刷新",
+                        Assert.IsType<TextBlock>(win.FindName("StatusRightText")).Text);
+
                     var firstSeen = new Dictionary<WorkbenchPageId, FrameworkElement>();
 
-                    for (int i = 1; i <= 9; i++)
+                    for (int i = 0; i < expected.Length; i++)
                     {
-                        var id = (WorkbenchPageId)i;
-                        Assert.True(win.TryHandleShortcut((Key)((int)Key.D1 + i - 1), ModifierKeys.Control));
-                        Assert.Equal(id, win.CurrentPageId);
-                        Assert.True(win.GetNavButton(id).IsChecked == true);
-                        Assert.Equal(expectedLabels[i - 1] + " (Ctrl+" + i + ")", (string)win.GetNavButton(id).ToolTip!);
-                        Assert.Equal(expectedLabels[i - 1], ((TextBlock)win.FindName("NavText" + id)!).Text);
-                        Assert.Contains(expectedLabels[i - 1], win.TitleBarHintText.Text);
+                        var entry = expected[i];
+                        Assert.True(win.TryHandleShortcut(entry.PrimaryKey, ModifierKeys.Control));
+                        Assert.Equal(entry.Id, win.CurrentPageId);
+                        Assert.True(win.GetNavButton(entry.Id).IsChecked == true);
+                        Assert.Equal(entry.Label + " (" + entry.ShortcutLabel + ")", (string)win.GetNavButton(entry.Id).ToolTip!);
+                        Assert.Equal(entry.Label, ((TextBlock)win.FindName("NavText" + entry.Id)!).Text);
+                        Assert.Contains(entry.Label, win.TitleBarHintText.Text);
 
                         FrameworkElement view = win.ActivePageView!;
-                        firstSeen[id] = view;
-                        Assert.Same(view, win.PageCache[id]);
+                        firstSeen[entry.Id] = view;
+                        Assert.Same(view, win.PageCache[entry.Id]);
                         Assert.Same(view, win.PageHostControl.Content);
 
-                        switch (id)
+                        switch (entry.Id)
                         {
                             case WorkbenchPageId.Overview:
                                 Assert.IsType<OverviewView>(view);
@@ -212,33 +244,45 @@ namespace Workbench.Tests.Desktop
                             case WorkbenchPageId.Links:
                                 Assert.IsType<LinksView>(view);
                                 break;
+                            case WorkbenchPageId.Nand:
+                                Assert.IsType<NandView>(view);
+                                break;
+                            case WorkbenchPageId.Dppm:
+                                Assert.IsType<DppmView>(view);
+                                break;
+                            case WorkbenchPageId.Usage:
+                                Assert.IsType<UsageView>(view);
+                                break;
+                            case WorkbenchPageId.UsedBlocks:
+                                Assert.IsType<UsedBlocksView>(view);
+                                break;
+                            case WorkbenchPageId.Schedule:
+                                Assert.IsType<ScheduleView>(view);
+                                break;
                             default:
                                 var placeholder = Assert.IsType<PlaceholderPageView>(view);
-                                Assert.Equal(expectedLabels[i - 1], placeholder.Heading);
-                                if (id == WorkbenchPageId.UsedBlocks)
-                                {
-                                    Assert.Contains("M3", placeholder.Subtitle);
-                                    Assert.Contains("已用块清单", placeholder.Heading);
-                                }
+                                Assert.Equal(entry.Label, placeholder.Heading);
                                 break;
                         }
 
-                        int visitedSoFar = i;
-                        Assert.Equal(visitedSoFar, win.PageCache.Count);
+                        Assert.Equal(i + 1, win.PageCache.Count);
                     }
 
                     Assert.False(win.TryHandleShortcut(Key.D1, ModifierKeys.Control | ModifierKeys.Alt));
                     Assert.False(win.TryHandleShortcut(Key.D0, ModifierKeys.Control));
-                    Assert.Equal(WorkbenchPageId.UsedBlocks, win.CurrentPageId);
+                    Assert.False(win.TryHandleShortcut(Key.NumPad0, ModifierKeys.Control));
+                    Assert.Equal(WorkbenchPageId.Settings, win.CurrentPageId);
 
-                    for (int i = 9; i >= 1; i--)
+                    for (int i = expected.Length - 1; i >= 0; i--)
                     {
-                        var id = (WorkbenchPageId)i;
-                        win.NavigateTo(id);
-                        Assert.Same(firstSeen[id], win.ActivePageView);
-                        Assert.Same(firstSeen[id], win.PageHostControl.Content);
+                        var entry = expected[i];
+                        Key reverseKey = entry.NumPadKey ?? entry.PrimaryKey;
+                        Assert.True(win.TryHandleShortcut(reverseKey, ModifierKeys.Control));
+                        Assert.Equal(entry.Id, win.CurrentPageId);
+                        Assert.Same(firstSeen[entry.Id], win.ActivePageView);
+                        Assert.Same(firstSeen[entry.Id], win.PageHostControl.Content);
                     }
-                    Assert.Equal(9, win.PageCache.Count);
+                    Assert.Equal(10, win.PageCache.Count);
 
                     win.NavigateTo(WorkbenchPageId.Overview);
                     win.GetNavButton(WorkbenchPageId.Nand).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -246,8 +290,8 @@ namespace Workbench.Tests.Desktop
                     Assert.True(win.GetNavButton(WorkbenchPageId.Nand).IsChecked == true);
                     Assert.False(win.GetNavButton(WorkbenchPageId.Overview).IsChecked == true);
 
-                    Assert.True(win.TryHandleShortcut(Key.NumPad5, ModifierKeys.Control));
-                    Assert.Equal(WorkbenchPageId.Dppm, win.CurrentPageId);
+                    Assert.True(win.TryHandleShortcut(Key.NumPad8, ModifierKeys.Control));
+                    Assert.Equal(WorkbenchPageId.Schedule, win.CurrentPageId);
                     win.GetNavButton(WorkbenchPageId.Usage).IsChecked = true;
                     Assert.Equal(WorkbenchPageId.Usage, win.CurrentPageId);
 
@@ -274,13 +318,12 @@ namespace Workbench.Tests.Desktop
                         factoryCounts[id] = c + 1;
                         return new PlaceholderPageView(id, "自定义 " + id, "自定义页面");
                     };
-                    for (int i = 2; i <= 9; i++)
+                    foreach (var entry in expected.Skip(1))
                     {
-                        var id = (WorkbenchPageId)i;
-                        win2.NavigateTo(id);
-                        win2.NavigateTo(id);
+                        win2.NavigateTo(entry.Id);
+                        win2.NavigateTo(entry.Id);
                     }
-                    Assert.Equal(9, win2.PageCache.Count);
+                    Assert.Equal(10, win2.PageCache.Count);
                     foreach (var id in factoryCounts.Keys)
                     {
                         Assert.Equal(1, factoryCounts[id]);
@@ -290,6 +333,111 @@ namespace Workbench.Tests.Desktop
                 {
                     SafeForceClose(win);
                     SafeForceClose(win2);
+                }
+            });
+        }
+
+        [Fact]
+        public void Shell_Schedule_FlushOnNavigateAwayAndClose_AndThemeSwitchZeroSwapZeroReset()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                string tempDir = StaRunner.NewTempStateDir();
+                var scheduleStore = new ScheduleStore(tempDir);
+                scheduleStore.SaveDraft(ScheduleDocument.Example(DateTime.Today));
+                var deps = new TestDeps();
+                var services = new WorkbenchServices(
+                    deps.Preferences, deps.Store, deps.Validator, deps.Launcher, deps.Planner, deps.TaskSync, deps.Dialogs,
+                    taskCoordinator: deps.TaskCoordinator,
+                    scheduleStore: scheduleStore);
+
+                MainWindow? win = null;
+                try
+                {
+                    win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+                    win.Show();
+                    StaRunner.PumpLayout();
+                    Assert.False(win.PageCache.ContainsKey(WorkbenchPageId.Schedule));
+
+                    Assert.True(win.TryHandleShortcut(Key.D8, ModifierKeys.Control));
+                    var schedule = Assert.IsType<ScheduleView>(win.ActivePageView);
+                    Assert.Same(scheduleStore, schedule.Store);
+                    Assert.True(schedule.Lines.Count > 0);
+                    StaRunner.PumpLayout();
+
+                    TextBox nameBox = Assert.IsType<TextBox>(schedule.FindName("ScheduleName"));
+                    void FocusNameBox()
+                    {
+                        nameBox.Focus();
+                        Keyboard.Focus(nameBox);
+                        if (!ReferenceEquals(Keyboard.FocusedElement, nameBox))
+                        {
+                            nameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, null, nameBox)
+                            {
+                                RoutedEvent = Keyboard.GotKeyboardFocusEvent
+                            });
+                        }
+                    }
+
+                    // Flush on navigate-away
+                    FocusNameBox();
+                    nameBox.Text = "切页前自动提交";
+                    win.NavigateTo(WorkbenchPageId.Overview);
+                    Assert.Equal("切页前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+                    Assert.Same(schedule, win.PageCache[WorkbenchPageId.Schedule]);
+
+                    // Keep-alive + theme switch zero ItemsSource swap and zero resets
+                    object? scheduleSrcBefore = schedule.ScheduleGridControl.ItemsSource;
+                    int resetCount = 0;
+                    NotifyCollectionChangedEventHandler onReset = (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resetCount++;
+                    };
+                    schedule.Lines.CollectionChanged += onReset;
+                    ((INotifyCollectionChanged)schedule.ScheduleGridControl.Items).CollectionChanged += onReset;
+                    try
+                    {
+                        win.ApplyTheme(WorkbenchTheme.Dark, persist: false);
+                        StaRunner.PumpLayout();
+                        win.ApplyTheme(WorkbenchTheme.Light, persist: false);
+                        StaRunner.PumpLayout();
+                        Assert.Same(scheduleSrcBefore, schedule.ScheduleGridControl.ItemsSource);
+                        Assert.Equal(0, resetCount);
+                    }
+                    finally
+                    {
+                        schedule.Lines.CollectionChanged -= onReset;
+                        ((INotifyCollectionChanged)schedule.ScheduleGridControl.Items).CollectionChanged -= onReset;
+                    }
+
+                    // Flush on OnClosing even before close confirmation / cancel
+                    win.NavigateTo(WorkbenchPageId.Schedule);
+                    StaRunner.PumpLayout();
+                    win.ConfirmCloseOnExit = true;
+                    win.CloseConfirmChooser = _ => DialogCloseChoice.Cancel;
+                    FocusNameBox();
+                    nameBox.Text = "关闭确认前自动提交";
+                    SafeCloseWindow(win);
+                    Assert.Equal("关闭确认前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+
+                    // Flush on ForceClose
+                    FocusNameBox();
+                    nameBox.Text = "强制退出前自动提交";
+                    win.ForceClose();
+                    win = null;
+                    Assert.Equal("强制退出前自动提交", scheduleStore.Read(scheduleStore.Draft).Name);
+                    Assert.True(schedule.IsDisposed);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    ResetToLight();
+                    try
+                    {
+                        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+                    }
+                    catch { }
                 }
             });
         }
@@ -319,6 +467,7 @@ namespace Workbench.Tests.Desktop
                     Assert.True(win.SidebarCollapsed);
                     Assert.Equal(0.0, win.SidebarWidth);
                     Assert.Equal(Visibility.Collapsed, win.SidebarNavPanelControl.Visibility);
+                    Assert.Equal(Visibility.Collapsed, win.SidebarToolsGroupControl.Visibility);
                     Assert.Equal(Visibility.Collapsed, win.SidebarFooterPanelControl.Visibility);
                     Assert.Equal("展开导航栏 (Ctrl+B)", win.SidebarToggleButton.ToolTip);
                     Assert.True(prefs.Load().SidebarCollapsed);
@@ -328,12 +477,14 @@ namespace Workbench.Tests.Desktop
                     Assert.True(win2.SidebarCollapsed);
                     Assert.Equal(0.0, win2.SidebarWidth);
                     Assert.Equal(Visibility.Collapsed, win2.SidebarNavPanelControl.Visibility);
+                    Assert.Equal(Visibility.Collapsed, win2.SidebarToolsGroupControl.Visibility);
                     Assert.Equal("展开导航栏 (Ctrl+B)", win2.SidebarToggleButton.ToolTip);
 
                     win2.SidebarToggleButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                     Assert.False(win2.SidebarCollapsed);
                     Assert.Equal(172.0, win2.SidebarWidth);
                     Assert.Equal(Visibility.Visible, win2.SidebarNavPanelControl.Visibility);
+                    Assert.Equal(Visibility.Visible, win2.SidebarToolsGroupControl.Visibility);
                     Assert.False(prefs.Load().SidebarCollapsed);
 
                     win2.SidebarToggleButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -432,7 +583,7 @@ namespace Workbench.Tests.Desktop
                         ov.SecondaryRows.CollectionChanged -= onSecondary;
                     }
 
-                    Assert.True(win.TryHandleShortcut(Key.D4, ModifierKeys.Control));
+                    Assert.True(win.TryHandleShortcut(Key.D2, ModifierKeys.Control));
                     Assert.Equal(WorkbenchPageId.Todo, win.CurrentPageId);
                     var todo = Assert.IsType<TodoView>(win.ActivePageView);
                     Assert.Equal(deps.TaskCoordinator.State.Tasks.Count(t => t.Archived != true), todo.PrimaryRows.Count);
@@ -451,7 +602,7 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);
                     Assert.Equal(TaskRowSyncMode.Incremental, todo.LastSyncResult!.Mode);
 
-                    Assert.True(win.TryHandleShortcut(Key.D7, ModifierKeys.Control));
+                    Assert.True(win.TryHandleShortcut(Key.D3, ModifierKeys.Control));
                     var linksView = Assert.IsType<LinksView>(win.ActivePageView);
                     deps.Store.Upsert(new LinkItem { Name = "F5新增链接", Url = "https://f5-added.example.com", Group = LinkItem.DefaultGroup });
                     Assert.DoesNotContain(linksView.ViewModel.Items, i => i.Name == "F5新增链接");
@@ -460,12 +611,11 @@ namespace Workbench.Tests.Desktop
                     Assert.Equal(beforeLinksRefresh + 1, win.RefreshCount);
                     Assert.Contains(linksView.ViewModel.Items, i => i.Name == "F5新增链接");
 
-                    Assert.True(win.TryHandleShortcut(Key.D9, ModifierKeys.Control));
-                    var ub = Assert.IsType<PlaceholderPageView>(win.ActivePageView);
-                    Assert.Contains("M3", ub.Subtitle);
+                    Assert.True(win.TryHandleShortcut(Key.D7, ModifierKeys.Control));
+                    var ub = Assert.IsType<UsedBlocksView>(win.ActivePageView);
+                    int beforeUbRefresh = win.RefreshCount;
                     Assert.True(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
-                    Assert.Equal(1, ub.RefreshCount);
-                    Assert.Contains("第 1 次", ub.RefreshStatusBlock.Text);
+                    Assert.Equal(beforeUbRefresh + 1, win.RefreshCount);
 
                     string stillHere = todo.PrimaryRows[0].Title!;
                     Assert.Equal("Todo-F5增量标题", todo.PrimaryRows.First(r => r.Id == todoEditId).Title);
@@ -2559,6 +2709,261 @@ namespace Workbench.Tests.Desktop
                 Assert.Equal(launcherThreadsBefore, launcherThreadsAfter);
                 Assert.True(totalThreadsAfter - totalThreadsBefore < 5,
                     $"Process thread count grew from {totalThreadsBefore} to {totalThreadsAfter} (delta {totalThreadsAfter - totalThreadsBefore}).");
+            });
+        }
+
+        [Fact]
+        public void QuickJumpCatalog_SearchMatchesAllCasesAndGroupQueries()
+        {
+            IReadOnlyList<QuickJumpItem> all = QuickJumpCatalog.Search(string.Empty);
+            Assert.Equal(10, all.Count);
+            Assert.Equal(WorkbenchPageId.Overview, all[0].PageId);
+            Assert.Equal(WorkbenchPageId.Settings, all[9].PageId);
+            Assert.Equal(10, QuickJumpCatalog.Search(null).Count);
+            Assert.Equal(10, QuickJumpCatalog.Search("   \t  ").Count);
+
+            var cases = new (string Query, WorkbenchPageId Expected)[]
+            {
+                ("排期", WorkbenchPageId.Schedule),
+                ("项期", WorkbenchPageId.Schedule),
+                ("pq", WorkbenchPageId.Schedule),
+                ("xmpq", WorkbenchPageId.Schedule),
+                ("gantt", WorkbenchPageId.Schedule),
+                ("甘特图", WorkbenchPageId.Schedule),
+                ("设置", WorkbenchPageId.Settings),
+                ("sz", WorkbenchPageId.Settings),
+                ("cfg", WorkbenchPageId.Settings),
+                ("常用网址", WorkbenchPageId.Links),
+                ("常址", WorkbenchPageId.Links),
+                ("cywz", WorkbenchPageId.Links),
+                ("url", WorkbenchPageId.Links),
+                ("待办", WorkbenchPageId.Todo),
+                ("db", WorkbenchPageId.Todo),
+                ("todo", WorkbenchPageId.Todo),
+                ("AI 用量", WorkbenchPageId.Usage),
+                ("aiyl", WorkbenchPageId.Usage),
+                ("trae", WorkbenchPageId.Usage),
+                ("总览", WorkbenchPageId.Overview),
+                ("zl", WorkbenchPageId.Overview),
+                ("nand", WorkbenchPageId.Nand),
+                ("ndjs", WorkbenchPageId.Nand),
+                ("烘烤", WorkbenchPageId.Bake),
+                ("qy", WorkbenchPageId.Bake),
+                ("blk", WorkbenchPageId.UsedBlocks),
+                ("bqd", WorkbenchPageId.UsedBlocks),
+                ("dppm", WorkbenchPageId.Dppm),
+                ("dpjs", WorkbenchPageId.Dppm),
+                ("工程 排期", WorkbenchPageId.Schedule)
+            };
+
+            foreach (var c in cases)
+            {
+                IReadOnlyList<QuickJumpItem> hits = QuickJumpCatalog.Search(c.Query);
+                Assert.True(hits.Count > 0, $"Query '{c.Query}' returned no matches.");
+                Assert.True(hits[0].PageId == c.Expected, $"Query '{c.Query}' expected {c.Expected} first, got {hits[0].PageId}.");
+            }
+
+            IReadOnlyList<QuickJumpItem> dailyHits = QuickJumpCatalog.Search("日常");
+            Assert.Equal(
+                new[] { WorkbenchPageId.Overview, WorkbenchPageId.Todo, WorkbenchPageId.Links, WorkbenchPageId.Usage },
+                dailyHits.Select(i => i.PageId).ToArray());
+
+            IReadOnlyList<QuickJumpItem> toolsHits = QuickJumpCatalog.Search("工程");
+            Assert.Equal(
+                new[] { WorkbenchPageId.Nand, WorkbenchPageId.Bake, WorkbenchPageId.UsedBlocks, WorkbenchPageId.Schedule, WorkbenchPageId.Dppm },
+                toolsHits.Select(i => i.PageId).ToArray());
+
+            Assert.Empty(QuickJumpCatalog.Search("zzzzzz"));
+            IReadOnlyList<QuickJumpItem> softHyphenAll = QuickJumpCatalog.Search("\u00AD");
+            Assert.Equal(
+                QuickJumpCatalog.All.Select(i => i.PageId).ToArray(),
+                softHyphenAll.Select(i => i.PageId).ToArray());
+            IReadOnlyList<QuickJumpItem> softHyphenPq = QuickJumpCatalog.Search("p\u00ADq");
+            Assert.Equal(new[] { WorkbenchPageId.Schedule }, softHyphenPq.Select(i => i.PageId).ToArray());
+            Assert.Equal(105, QuickJumpCatalog.GetTokenScore(QuickJumpCatalog.All[0], string.Empty));
+            Assert.Equal(0, QuickJumpCatalog.TestSubsequence("abcd", string.Empty));
+            Assert.Equal(-1, QuickJumpCatalog.TestSubsequence("ab", "abc"));
+            Assert.Equal(3, QuickJumpCatalog.TestSubsequence("xaxb", "ab"));
+        }
+
+        [Fact]
+        public void Shell_QuickJumpOverlay_KeyboardMouseThemeAndNoShadow()
+        {
+            StaRunner.Run(() =>
+            {
+                ResetToLight();
+                var deps = new TestDeps();
+                MainWindow? win = null;
+                try
+                {
+                    win = new MainWindow(deps.Services()) { NoTray = true, ConfirmCloseOnExit = false };
+                    win.Show();
+                    StaRunner.PumpLayout();
+
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Equal(Visibility.Collapsed, win.QuickJumpOverlayControl.Visibility);
+                    object? itemsSourceBefore = win.QuickJumpListControl.ItemsSource;
+                    Assert.NotNull(itemsSourceBefore);
+
+                    // No DropShadowEffect anywhere inside QuickJumpOverlay
+                    Assert.Null(win.QuickJumpCardControl.Effect);
+                    Assert.All(
+                        FindVisualChildren<FrameworkElement>(win.QuickJumpOverlayControl),
+                        el => Assert.IsNotType<System.Windows.Media.Effects.DropShadowEffect>(el.Effect));
+
+                    // Focus ThemeToggle before opening to verify focus restoration
+                    win.ThemeToggleButton.Focus();
+                    StaRunner.PumpLayout();
+
+                    // Ctrl+K opens with 10 items & placeholder visible
+                    Assert.True(win.TryHandleShortcut(Key.K, ModifierKeys.Control));
+                    StaRunner.PumpLayout();
+                    Assert.True(win.IsQuickJumpOpen);
+                    Assert.Equal(Visibility.Visible, win.QuickJumpOverlayControl.Visibility);
+                    Assert.Equal(10, win.QuickJumpListControl.Items.Count);
+                    Assert.Equal(Visibility.Visible, win.QuickJumpPlaceholderControl.Visibility);
+                    Assert.Equal(Visibility.Collapsed, win.QuickJumpEmptyControl.Visibility);
+                    Assert.Same(itemsSourceBefore, win.QuickJumpListControl.ItemsSource);
+
+                    // Filter 'pq' selects Schedule and hides placeholder
+                    win.QuickJumpInputControl.Text = "pq";
+                    StaRunner.PumpLayout();
+                    Assert.Equal(Visibility.Collapsed, win.QuickJumpPlaceholderControl.Visibility);
+                    Assert.Equal(WorkbenchPageId.Schedule, Assert.IsType<QuickJumpItem>(win.QuickJumpListControl.SelectedItem).PageId);
+
+                    // No-match shows empty hint
+                    win.QuickJumpInputControl.Text = "zzzzzz";
+                    StaRunner.PumpLayout();
+                    Assert.Equal(Visibility.Visible, win.QuickJumpEmptyControl.Visibility);
+                    Assert.Empty(win.QuickJumpListControl.Items);
+
+                    // Wrap-around Up/Down on '日常' (4 items)
+                    win.QuickJumpInputControl.Text = "日常";
+                    StaRunner.PumpLayout();
+                    Assert.Equal(4, win.QuickJumpListControl.Items.Count);
+                    Assert.Equal(0, win.QuickJumpListControl.SelectedIndex);
+                    Assert.True(win.TryHandleShortcut(Key.Up, ModifierKeys.None));
+                    Assert.Equal(3, win.QuickJumpListControl.SelectedIndex);
+                    Assert.True(win.TryHandleShortcut(Key.Down, ModifierKeys.None));
+                    Assert.Equal(0, win.QuickJumpListControl.SelectedIndex);
+                    Assert.True(win.TryHandleShortcut(Key.Down, ModifierKeys.None));
+                    Assert.Equal(1, win.QuickJumpListControl.SelectedIndex);
+
+                    // F5 ignored while quick jump is open
+                    int refreshBefore = win.RefreshCount;
+                    Assert.False(win.TryHandleShortcut(Key.F5, ModifierKeys.None));
+                    Assert.Equal(refreshBefore, win.RefreshCount);
+
+                    // Enter navigates to selected item (Todo) and closes
+                    Assert.True(win.TryHandleShortcut(Key.Return, ModifierKeys.None));
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Equal(WorkbenchPageId.Todo, win.CurrentPageId);
+
+                    // Ctrl+K toggles closed and restores focus
+                    win.ThemeToggleButton.Focus();
+                    StaRunner.PumpLayout();
+                    Assert.True(win.TryHandleShortcut(Key.K, ModifierKeys.Control));
+                    Assert.True(win.IsQuickJumpOpen);
+                    Assert.True(win.TryHandleShortcut(Key.K, ModifierKeys.Control));
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Same(win.ThemeToggleButton, Keyboard.FocusedElement);
+
+                    // Esc closes and restores focus
+                    win.ThemeToggleButton.Focus();
+                    StaRunner.PumpLayout();
+                    win.OpenQuickJump();
+                    Assert.True(win.IsQuickJumpOpen);
+                    Assert.True(win.TryHandleShortcut(Key.Escape, ModifierKeys.None));
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Same(win.ThemeToggleButton, Keyboard.FocusedElement);
+
+                    // Clicking overlay backdrop closes and restores focus
+                    win.ThemeToggleButton.Focus();
+                    StaRunner.PumpLayout();
+                    win.OpenQuickJump();
+                    StaRunner.PumpLayout();
+                    var mouseDown = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    {
+                        RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                        Source = win.QuickJumpOverlayControl
+                    };
+                    win.QuickJumpOverlayControl.RaiseEvent(mouseDown);
+                    Assert.True(mouseDown.Handled);
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Same(win.ThemeToggleButton, Keyboard.FocusedElement);
+
+                    // Clicking a visual child inside a ListBoxItem navigates and closes
+                    win.OpenQuickJump();
+                    win.QuickJumpInputControl.Text = "sz";
+                    StaRunner.PumpLayout();
+                    var firstContainer = Assert.IsType<ListBoxItem>(
+                        win.QuickJumpListControl.ItemContainerGenerator.ContainerFromIndex(0));
+                    TextBlock itemChild = FindVisualChildren<TextBlock>(firstContainer).First();
+                    var clickArgs = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    {
+                        RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent,
+                        Source = itemChild
+                    };
+                    win.QuickJumpListControl.RaiseEvent(clickArgs);
+                    Assert.True(clickArgs.Handled);
+                    Assert.False(win.IsQuickJumpOpen);
+                    Assert.Equal(WorkbenchPageId.Settings, win.CurrentPageId);
+
+                    // PreviewKeyDown routing handles Escape and unwraps Key.ImeProcessed safely
+                    PresentationSource src = PresentationSource.FromVisual(win)
+                        ?? throw new InvalidOperationException("MainWindow has no presentation source.");
+                    win.OpenQuickJump();
+                    Assert.True(win.IsQuickJumpOpen);
+                    var imeArgs = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.ImeProcessed)
+                    {
+                        RoutedEvent = UIElement.PreviewKeyDownEvent
+                    };
+                    win.RaiseEvent(imeArgs);
+                    Assert.False(imeArgs.Handled);
+                    Assert.True(win.IsQuickJumpOpen);
+                    var escArgs = new KeyEventArgs(Keyboard.PrimaryDevice, src, 0, Key.Escape)
+                    {
+                        RoutedEvent = UIElement.PreviewKeyDownEvent
+                    };
+                    win.RaiseEvent(escArgs);
+                    Assert.True(escArgs.Handled);
+                    Assert.False(win.IsQuickJumpOpen);
+
+                    // Theme switch Light -> Dark -> Light preserves ItemsSource reference and zero resets
+                    win.OpenQuickJump();
+                    StaRunner.PumpLayout();
+                    int resets = 0;
+                    NotifyCollectionChangedEventHandler onReset = (_, e) =>
+                    {
+                        if (e.Action == NotifyCollectionChangedAction.Reset) resets++;
+                    };
+                    ((INotifyCollectionChanged)win.QuickJumpListControl.Items).CollectionChanged += onReset;
+                    try
+                    {
+                        win.ApplyTheme(WorkbenchTheme.Dark, persist: false);
+                        StaRunner.PumpLayout();
+                        win.ApplyTheme(WorkbenchTheme.Light, persist: false);
+                        StaRunner.PumpLayout();
+                    }
+                    finally
+                    {
+                        ((INotifyCollectionChanged)win.QuickJumpListControl.Items).CollectionChanged -= onReset;
+                    }
+                    Assert.Same(itemsSourceBefore, win.QuickJumpListControl.ItemsSource);
+                    Assert.Equal(0, resets);
+                    Assert.All(
+                        FindVisualChildren<FrameworkElement>(win.QuickJumpOverlayControl),
+                        el => Assert.IsNotType<System.Windows.Media.Effects.DropShadowEffect>(el.Effect));
+
+                    // Navigating programmatically closes quick jump
+                    win.NavigateTo(WorkbenchPageId.Overview);
+                    Assert.False(win.IsQuickJumpOpen);
+                }
+                finally
+                {
+                    SafeForceClose(win);
+                    ResetToLight();
+                }
             });
         }
     }

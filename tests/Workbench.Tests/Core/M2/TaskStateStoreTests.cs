@@ -40,6 +40,26 @@ namespace Workbench.Tests.Core.M2
         }
 
         [Fact]
+        public void Save_BackupVerificationFailureMarksOnlyTheAlreadyCommittedWrite()
+        {
+            string dir = SubDir("post-commit");
+            var store = new TaskStateStore(dir);
+            store.Save(new WorkbenchStateModel());
+            File.WriteAllText(store.BackupPath, "{", Utf8NoBom);
+            var state = store.Load().State;
+            state.Tasks.Add(new TaskModel { Id = "saved", Title = "已写入的待办" });
+
+            // Preserve a damaged backup to exercise the check after the primary replacement.
+            var committed = Assert.Throws<InvalidOperationException>(() => store.Save(state, preserveBackup: true));
+            Assert.True(TaskStateStore.WasPrimaryWritten(committed));
+            Assert.True(store.RecoveryRequired);
+            state.Tasks.Clear();
+            var refused = Assert.Throws<InvalidOperationException>(() => store.Save(state));
+            Assert.False(TaskStateStore.WasPrimaryWritten(refused));
+            Assert.Equal("saved", Assert.Single(new TaskStateStore(dir).Load().State.Tasks).Id);
+        }
+
+        [Fact]
         public void Load_WhenMissingBothFiles_ReturnsEmptyFreshStateWithoutRecoveryRequired()
         {
             var store = new TaskStateStore(SubDir("missing"));

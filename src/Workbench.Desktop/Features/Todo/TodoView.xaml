@@ -10,7 +10,7 @@
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="38"/><RowDefinition Height="36"/><RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
       </Grid.RowDefinitions>
       <Grid Grid.Row="0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -61,7 +61,10 @@
       <Border x:Name="TodoArchiveBanner" Grid.Row="3" Background="{DynamicResource Brush.WarnBg}" CornerRadius="4" Padding="10,5" Margin="0,0,0,4" Visibility="Collapsed">
         <TextBlock x:Name="TodoArchiveBannerText" Text="归档模式：此处显示已归档事项，可选择取消归档。" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}"/>
       </Border>
-      <Border x:Name="TodoUndoBar" Grid.Row="4" Background="{DynamicResource Brush.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" CornerRadius="7" Padding="12,5" Margin="0,0,0,4" Visibility="Collapsed">
+      <Border x:Name="TodoSaveMessageBar" Grid.Row="4" Background="{DynamicResource Brush.WarnBg}" CornerRadius="4" Padding="10,5" Margin="0,0,0,4" Visibility="Collapsed">
+        <TextBlock x:Name="TodoSaveMessageText" Style="{StaticResource Text.Body}" Foreground="{DynamicResource Brush.Orange}" TextWrapping="Wrap"/>
+      </Border>
+      <Border x:Name="TodoUndoBar" Grid.Row="5" Background="{DynamicResource Brush.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" CornerRadius="7" Padding="12,5" Margin="0,0,0,4" Visibility="Collapsed">
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <Border Grid.Column="0" Width="6" Height="6" CornerRadius="3" Background="{DynamicResource Brush.Green}" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -71,7 +74,7 @@
           <Button x:Name="TodoUndoClose" Grid.Column="4" Content="✕" Style="{StaticResource Button.Ghost}" Height="24" Width="24" MinWidth="24" ToolTip="关闭提示"/>
         </Grid>
       </Border>
-      <Grid Grid.Row="5">
+      <Grid Grid.Row="6">
         <Grid.RowDefinitions><RowDefinition Height="26"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <TextBlock x:Name="TodoListTitle" Grid.Row="0" Text="全部待办 (0)" Style="{StaticResource Text.Section}" VerticalAlignment="Center"/>
         <Border x:Name="TodoListCard" Grid.Row="1" Style="{StaticResource Card}" Padding="0">

@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -17,10 +22,11 @@ namespace Workbench.Desktop.Features.Settings
         private readonly ITaskStateCoordinator _coordinator;
         private readonly IPathProbeService _probe;
         private readonly IShellFolderLauncher _launcher;
+        private readonly IRemoteSourceService _remote;
         private readonly string _dataDir;
         private readonly Action? _settingsChanged;
         private readonly Action? _syncNowCallback;
-        private readonly Action<string?>? _testNotifyCallback;
+        private readonly Func<string?, string>? _testNotifyCallback;
         private readonly Action? _closeBehaviorChangedCallback;
         private readonly List<string> _messages = new List<string>();
         private bool _initializing;
@@ -28,6 +34,14 @@ namespace Workbench.Desktop.Features.Settings
         private bool _planRootDirty;
         private Window? _hostWindow;
         private long _probeGeneration;
+        private bool _updatingSourceSelection;
+        private string? _lastRenderedSyncAt;
+        private string[] _lastRenderedSyncMessages = Array.Empty<string>();
+        private long _credentialGeneration;
+        private long _testSourceGeneration;
+        private CancellationTokenSource? _credentialCts;
+        private CancellationTokenSource? _testSourceCts;
+        private string? _lastSavedSourceId;
 
         public SettingsView()
             : this(
@@ -42,7 +56,13 @@ namespace Workbench.Desktop.Features.Settings
             : this(
                 services?.TaskCoordinator ?? throw new ArgumentNullException(nameof(services)),
                 services.PathProbe,
-                services.FolderLauncher)
+                services.FolderLauncher,
+                dataDir: null,
+                settingsChanged: null,
+                syncNowCallback: null,
+                testNotifyCallback: null,
+                closeBehaviorChangedCallback: null,
+                remoteSourceService: services.RemoteSourceService)
         {
         }
 
@@ -53,12 +73,14 @@ namespace Workbench.Desktop.Features.Settings
             string? dataDir = null,
             Action? settingsChanged = null,
             Action? syncNowCallback = null,
-            Action<string?>? testNotifyCallback = null,
-            Action? closeBehaviorChangedCallback = null)
+            Func<string?, string>? testNotifyCallback = null,
+            Action? closeBehaviorChangedCallback = null,
+            IRemoteSourceService? remoteSourceService = null)
         {
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
             _probe = pathProbe ?? throw new ArgumentNullException(nameof(pathProbe));
             _launcher = folderLauncher ?? throw new ArgumentNullException(nameof(folderLauncher));
+            _remote = remoteSourceService ?? new Workbench.Core.Sync.RemoteSourceService();
             _dataDir = dataDir ?? Path.Combine(Path.GetTempPath(), "wb-csharp-state");
             _settingsChanged = settingsChanged;
             _syncNowCallback = syncNowCallback;
@@ -66,7 +88,7 @@ namespace Workbench.Desktop.Features.Settings
             _closeBehaviorChangedCallback = closeBehaviorChangedCallback;
 
             ViewModel = new SettingsViewModel(_coordinator);
-            PollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            PollTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(50) };
             LastValidationError = null;
 
             InitializeComponent();
@@ -77,25 +99,51 @@ namespace Workbench.Desktop.Features.Settings
             {
                 SettingsRootGrid.ItemsSource = ViewModel.Rows;
                 ViewModel.SyncRootsFromSettings();
+                SettingsSourceGrid.ItemsSource = ViewModel.SourceRows;
+                ViewModel.SyncSourcesFromSettings();
+                ClearSettingsSourceEditor();
 
                 WorkbenchSettingsModel s = _coordinator.State.Settings;
+                _lastRenderedSyncAt = _coordinator.State.LastSync;
+                _lastRenderedSyncMessages = (_coordinator.State.SyncMessages ?? new List<string>()).ToArray();
                 SettingsPlanRoot.Text = s.PlanRoot ?? string.Empty;
                 SettingsSyncMinutes.Text = s.SyncMinutes.ToString(CultureInfo.InvariantCulture);
                 SettingsAutoArchiveOnDone.IsChecked = s.AutoArchiveOnDone;
-                SettingsCloseBehavior.SelectedIndex = s.ConfirmClose ? 0 : (s.CloseToTray ? 1 : 2);
-                SettingsNotifyPopup.IsChecked = s.NotifyPopup;
-                SettingsNotifyFlash.IsChecked = s.NotifyFlash;
-                SettingsNotifyBalloon.IsChecked = s.NotifyBalloon;
+                UpdateShellSettingsInPlace();
                 SettingsDataPath.Text = "数据位置：" + _dataDir;
                 UpdateRecoveryBanner();
                 UpdateLastSyncText();
                 UpdateRootSummary();
                 UpdateSelectionButtons();
+                UpdateRdpHint();
             }
             finally
             {
                 _initializing = false;
             }
+
+            SettingsSourceGrid.SelectionChanged += (_, _) =>
+            {
+                if (_initializing || _disposed || _updatingSourceSelection) return;
+                SelectSettingsSourceRow(SettingsSourceGrid.SelectedItem as SettingsRemoteSourceRow);
+            };
+            SettingsSourceNew.Click += (_, _) => ClearSettingsSourceEditor();
+            SettingsSourceSave.Click += (_, _) => SaveSettingsSource(false, false);
+            SettingsSourceDelete.Click += (_, _) => RemoveSelectedSource();
+            SettingsSourceCred.Click += (_, _) => { _ = SetCredentialAndTestAsync(); };
+            SettingsSourceTest.Click += (_, _) => { _ = TestSourceAsync(); };
+            SettingsSourceCheck.Click += (_, _) => SaveSettingsSource(true, false);
+            SettingsRdpHost.TextChanged += (_, _) =>
+            {
+                if (!_initializing && !_disposed) UpdateRdpHint();
+            };
+            SettingsRdpSourceDir.TextChanged += (_, _) =>
+            {
+                if (!_initializing && !_disposed) UpdateRdpHint();
+            };
+            SettingsRdpExport.Click += (_, _) => ExportRdpFile();
+            SettingsRdpOnceCmd.Click += (_, _) => CopyRdpCommand(true);
+            SettingsRdpCopyCmd.Click += (_, _) => CopyRdpCommand(false);
 
             SettingsPlanRoot.TextChanged += (_, _) =>
             {
@@ -161,58 +209,31 @@ namespace Workbench.Desktop.Features.Settings
             {
                 if (_initializing || _disposed) return;
                 string tag = (SettingsCloseBehavior.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Ask";
-                WorkbenchSettingsModel s = _coordinator.State.Settings;
-                if (tag == "Tray")
+                SaveShellSetting(settings =>
                 {
-                    s.ConfirmClose = false;
-                    s.CloseToTray = true;
-                }
-                else if (tag == "Exit")
-                {
-                    s.ConfirmClose = false;
-                    s.CloseToTray = false;
-                }
-                else
-                {
-                    s.ConfirmClose = true;
-                    s.CloseToTray = true;
-                }
-                TrySaveSettings();
+                    settings.ConfirmClose = tag == "Ask";
+                    settings.CloseToTray = tag != "Exit";
+                });
                 _closeBehaviorChangedCallback?.Invoke();
                 CloseBehaviorChanged?.Invoke(this, EventArgs.Empty);
-                _settingsChanged?.Invoke();
             };
 
             SettingsNotifyPopup.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyPopup = SettingsNotifyPopup.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyPopup = SettingsNotifyPopup.IsChecked == true);
             };
             SettingsNotifyFlash.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyFlash = SettingsNotifyFlash.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyFlash = SettingsNotifyFlash.IsChecked == true);
             };
             SettingsNotifyBalloon.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyBalloon = SettingsNotifyBalloon.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyBalloon = SettingsNotifyBalloon.IsChecked == true);
             };
 
             SettingsTestNotify.Click += (_, _) =>
             {
-                if (_testNotifyCallback != null)
-                {
-                    _testNotifyCallback(null);
-                    AppendMessage("已发送测试提醒。");
-                }
-                else
-                {
-                    AppendMessage("已触发测试提醒（未配置提醒回调）。");
-                }
+                AppendMessage(_testNotifyCallback?.Invoke(null) ?? "未配置测试提醒。");
             };
 
             SettingsOpenData.Click += (_, _) =>
@@ -234,6 +255,10 @@ namespace Workbench.Desktop.Features.Settings
 
         public SettingsViewModel ViewModel { get; }
         public System.Collections.ObjectModel.ObservableCollection<SettingsRootRow> Rows => ViewModel.Rows;
+        public ObservableCollection<SettingsRemoteSourceRow> SourceRows => ViewModel.SourceRows;
+        public Action<bool>? RequestSyncCheck { get; set; }
+        public Func<string, string?>? PickRdpSavePath { get; set; }
+        public Func<string, bool>? ConfirmSourceDeleteHook { get; set; }
         public string? LastValidationError { get; private set; }
         public DispatcherTimer PollTimer { get; }
         public bool IsDisposed => _disposed;
@@ -264,6 +289,14 @@ namespace Workbench.Desktop.Features.Settings
         {
             if (_disposed) return;
             _disposed = true;
+            _credentialGeneration++;
+            _testSourceGeneration++;
+            try { _credentialCts?.Cancel(); } catch { }
+            try { _testSourceCts?.Cancel(); } catch { }
+            try { _credentialCts?.Dispose(); } catch { }
+            try { _testSourceCts?.Dispose(); } catch { }
+            _credentialCts = null;
+            _testSourceCts = null;
             PollTimer.Stop();
             PollTimer.Tick -= OnPollTimerTick;
             Loaded -= OnLoaded;
@@ -419,6 +452,13 @@ namespace Workbench.Desktop.Features.Settings
             UpdateLastSyncText();
             UpdateRecoveryBanner();
             UpdateSelectionButtons();
+            UpdateSyncStatusInPlace();
+        }
+
+        public void ApplyTheme(WorkbenchTheme theme)
+        {
+            ThemeResources.ApplyGlobalTheme(theme);
+            ThemeResources.SwapThemeSlot(Resources, theme);
         }
 
         public bool CommitSyncMinutes()
@@ -609,15 +649,24 @@ namespace Workbench.Desktop.Features.Settings
 
             DrainProbeResults();
             EnsurePollTimerRunning();
-            _coordinator.State.LastSync = DateTimeOffset.Now.ToString("o");
-            _coordinator.State.LastSyncOk = true;
-            UpdateLastSyncText();
-            UpdateRootSummary();
-            AppendMessage("已完成立即检查（强制刷新目录探测）。");
+            if (RequestSyncCheck == null)
+            {
+                _coordinator.State.LastSync = DateTimeOffset.Now.ToString("o");
+                _coordinator.State.LastSyncOk = true;
+                UpdateLastSyncText();
+                UpdateRootSummary();
+                AppendMessage("已完成立即检查（强制刷新目录探测）。");
+            }
+            else
+            {
+                UpdateRootSummary();
+                AppendMessage("已触发立即检查（正在刷新目录探测与同步）…");
+            }
 
             _syncNowCallback?.Invoke();
             SyncNowRequested?.Invoke(this, EventArgs.Empty);
             _settingsChanged?.Invoke();
+            RequestSyncCheck?.Invoke(true);
         }
 
         public void CopyDataPath()
@@ -650,6 +699,33 @@ namespace Workbench.Desktop.Features.Settings
             while (_messages.Count > 200) _messages.RemoveAt(0);
             SettingsMessages.Text = string.Join(Environment.NewLine, _messages);
             SettingsMessages.ScrollToEnd();
+        }
+
+        internal void UpdateShellSettingsInPlace()
+        {
+            bool wasInitializing = _initializing;
+            _initializing = true;
+            try
+            {
+                WorkbenchSettingsModel settings = _coordinator.State.Settings;
+                SettingsCloseBehavior.SelectedIndex = settings.ConfirmClose ? 0 : (settings.CloseToTray ? 1 : 2);
+                SettingsNotifyPopup.IsChecked = settings.NotifyPopup;
+                SettingsNotifyFlash.IsChecked = settings.NotifyFlash;
+                SettingsNotifyBalloon.IsChecked = settings.NotifyBalloon;
+            }
+            finally
+            {
+                _initializing = wasInitializing;
+            }
+        }
+
+        private void SaveShellSetting(Action<WorkbenchSettingsModel> change)
+        {
+            if (_initializing || _disposed) return;
+            string? message = ShellSettingsSave.TrySave(_coordinator, change);
+            UpdateShellSettingsInPlace();
+            if (message != null) AppendMessage(message);
+            _settingsChanged?.Invoke();
         }
 
         private bool TrySaveSettings()
@@ -706,6 +782,504 @@ namespace Workbench.Desktop.Features.Settings
             bool hasSelection = SettingsRootGrid.SelectedItem is SettingsRootRow;
             SettingsOpen.IsEnabled = hasSelection;
             SettingsRootRemove.IsEnabled = hasSelection;
+        }
+
+        public string? LastSavedSourceId => _lastSavedSourceId;
+
+        private void SelectSettingsSourceRow(SettingsRemoteSourceRow? row)
+        {
+            if (row == null || _updatingSourceSelection) return;
+            _updatingSourceSelection = true;
+            try
+            {
+                SelectSettingsSourceRowCore(row);
+            }
+            finally
+            {
+                _updatingSourceSelection = false;
+            }
+        }
+
+        private void SelectSettingsSourceRowCore(SettingsRemoteSourceRow row)
+        {
+            RemoteSessionSource? source = RemoteSessionSource.ReadFromSettings(_coordinator.State.Settings)
+                .FirstOrDefault(s => string.Equals(s.Id, row.Id, StringComparison.Ordinal));
+            if (source == null) return;
+            SettingsSourceName.Text = source.Name;
+            SettingsSourceUnc.Text = source.UncRoot;
+            SettingsSourceUser.Text = source.User ?? string.Empty;
+            SettingsSourcePassword.Password = string.Empty;
+            SettingsSourceNoPassword.IsChecked = false;
+            SettingsSourceEnabled.IsChecked = source.Enabled;
+            SettingsSourceJson.IsChecked = source.SameDirJson;
+        }
+
+        public void ClearSettingsSourceEditor()
+        {
+            bool was = _updatingSourceSelection;
+            _updatingSourceSelection = true;
+            try
+            {
+                SettingsSourceName.Text = string.Empty;
+                SettingsSourceUnc.Text = string.Empty;
+                SettingsSourceUser.Text = string.Empty;
+                SettingsSourcePassword.Password = string.Empty;
+                SettingsSourceNoPassword.IsChecked = false;
+                SettingsSourceEnabled.IsChecked = true;
+                SettingsSourceJson.IsChecked = true;
+                SettingsSourceGrid.SelectedItem = null;
+            }
+            finally
+            {
+                _updatingSourceSelection = was;
+            }
+        }
+
+        public bool SaveSettingsSource(bool checkNow = false, bool keepPassword = false)
+        {
+            if (_disposed) return false;
+            SettingsRemoteSourceRow? selectedRow = SettingsSourceGrid.SelectedItem as SettingsRemoteSourceRow;
+            SourceSaveOutcome outcome = SettingsRemoteController.SaveSource(
+                _coordinator,
+                selectedRow?.Id,
+                SettingsSourceName.Text,
+                SettingsSourceUnc.Text,
+                SettingsSourceUser.Text,
+                SettingsSourceEnabled.IsChecked == true,
+                SettingsSourceJson.IsChecked == true);
+            if (!outcome.Success)
+            {
+                string message = outcome.ErrorMessage ?? "保存远程来源失败。";
+                LastValidationError = message;
+                ViewModel.LastValidationError = message;
+                SetSourceHint(message, outcome.ErrorBrushKey);
+                AppendMessage(message);
+                return false;
+            }
+
+            string savedId = outcome.SavedId ?? string.Empty;
+            string name = outcome.SavedName ?? string.Empty;
+            _lastSavedSourceId = savedId;
+            string passwordForRetry = SettingsSourcePassword.Password;
+            bool emptyPasswordForRetry = SettingsSourceNoPassword.IsChecked == true;
+            if (!keepPassword)
+            {
+                SettingsSourcePassword.Password = string.Empty;
+                SettingsSourceNoPassword.IsChecked = false;
+            }
+
+            LastValidationError = null;
+            ViewModel.LastValidationError = null;
+            ViewModel.SyncSourcesFromSettings();
+
+            SettingsRemoteSourceRow? savedRow = SourceRows.FirstOrDefault(r => string.Equals(r.Id, savedId, StringComparison.Ordinal));
+            bool wasUpdating = _updatingSourceSelection;
+            _updatingSourceSelection = true;
+            try
+            {
+                SettingsSourceGrid.SelectedItem = savedRow;
+                if (savedRow != null) SelectSettingsSourceRowCore(savedRow);
+                if (keepPassword)
+                {
+                    SettingsSourcePassword.Password = passwordForRetry;
+                    SettingsSourceNoPassword.IsChecked = emptyPasswordForRetry;
+                }
+            }
+            finally
+            {
+                _updatingSourceSelection = wasUpdating;
+            }
+
+            SetSourceHint("已保存远程来源：" + name, "Brush.TextMuted");
+            AppendMessage("已保存远程来源：" + name);
+            _settingsChanged?.Invoke();
+            SettingsSaved?.Invoke(this, EventArgs.Empty);
+            if (checkNow) RequestSyncCheck?.Invoke(true);
+            return true;
+        }
+
+        public bool RemoveSelectedSource()
+        {
+            if (_disposed || SettingsSourceGrid.SelectedItem is not SettingsRemoteSourceRow row) return false;
+            bool confirmed;
+            if (ConfirmSourceDeleteHook != null)
+            {
+                confirmed = ConfirmSourceDeleteHook(row.Name);
+            }
+            else if (!IsVisible)
+            {
+                confirmed = true;
+            }
+            else
+            {
+                confirmed = MessageBox.Show(Window.GetWindow(this), $"删除测试机来源「{row.Name}」？本地镜像会保留。", "个人工作台",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            }
+            if (!confirmed) return false;
+
+            SourceDeleteOutcome outcome = SettingsRemoteController.RemoveSource(_coordinator, row.Id);
+            if (!outcome.Success)
+            {
+                string message = outcome.ErrorMessage ?? "删除远程来源失败。";
+                SetSourceHint(message, "Brush.Red");
+                AppendMessage(message);
+                return false;
+            }
+
+            ClearSettingsSourceEditor();
+            ViewModel.SyncSourcesFromSettings();
+            UpdateSyncStatusInPlace();
+            _settingsChanged?.Invoke();
+            SettingsSaved?.Invoke(this, EventArgs.Empty);
+            AppendMessage("已删除远程来源：" + row.Name);
+            return true;
+        }
+
+        public void UpdateSyncStatusInPlace()
+        {
+            if (_disposed) return;
+            WorkbenchSettingsModel s = _coordinator.State.Settings;
+            Dictionary<string, RemoteSourceSyncStatus> statuses = RemoteSourceSyncStatus.ReadFromSettings(s);
+            foreach (SettingsRemoteSourceRow row in ViewModel.SourceRows)
+            {
+                row.UpdateStatus(statuses.TryGetValue(row.Id, out RemoteSourceSyncStatus? status) ? status : null);
+            }
+
+            UpdateLastSyncText();
+            string? currentSyncAt = _coordinator.State.LastSync;
+            List<string> syncMessages = _coordinator.State.SyncMessages ?? new List<string>();
+            if (syncMessages.Count == 0)
+            {
+                _lastRenderedSyncAt = currentSyncAt;
+                _lastRenderedSyncMessages = Array.Empty<string>();
+                return;
+            }
+
+            bool sameTimestamp = string.Equals(_lastRenderedSyncAt, currentSyncAt, StringComparison.Ordinal);
+            if (sameTimestamp && syncMessages.Count == _lastRenderedSyncMessages.Length)
+            {
+                bool identical = true;
+                for (int i = 0; i < syncMessages.Count; i++)
+                {
+                    if (!string.Equals(syncMessages[i], _lastRenderedSyncMessages[i], StringComparison.Ordinal))
+                    {
+                        identical = false;
+                        break;
+                    }
+                }
+                if (identical) return;
+            }
+
+            int startIndex = 0;
+            if (sameTimestamp && syncMessages.Count > _lastRenderedSyncMessages.Length)
+            {
+                bool isPrefix = true;
+                for (int i = 0; i < _lastRenderedSyncMessages.Length; i++)
+                {
+                    if (!string.Equals(syncMessages[i], _lastRenderedSyncMessages[i], StringComparison.Ordinal))
+                    {
+                        isPrefix = false;
+                        break;
+                    }
+                }
+                if (isPrefix) startIndex = _lastRenderedSyncMessages.Length;
+            }
+
+            for (int i = startIndex; i < syncMessages.Count; i++)
+            {
+                AppendMessage(syncMessages[i]);
+            }
+            _lastRenderedSyncAt = currentSyncAt;
+            _lastRenderedSyncMessages = syncMessages.ToArray();
+        }
+
+        public async Task<bool> SetCredentialAndTestAsync()
+        {
+            if (_disposed) return false;
+            string account = (SettingsSourceUser.Text ?? string.Empty).Trim();
+            string password = SettingsSourcePassword.Password ?? string.Empty;
+            bool allowEmpty = SettingsSourceNoPassword.IsChecked == true && password.Length == 0;
+
+            if (!SaveSettingsSource(false, true)) return false;
+            RemoteSessionSource? source = FindSourceById(_lastSavedSourceId);
+            if (source == null) return false;
+
+            CancelCredentialOperation();
+            var cts = new CancellationTokenSource();
+            _credentialCts = cts;
+            long gen = ++_credentialGeneration;
+
+            try
+            {
+                CredentialFlowOutcome outcome = await OffloadAndApply(
+                    () => RunCredentialFlow(source, account, password, allowEmpty, cts.Token),
+                    o => o).ConfigureAwait(false);
+
+                bool result = false;
+                InvokeOnUi(() =>
+                {
+                    if (_disposed || gen != _credentialGeneration)
+                    {
+                        result = false;
+                        return;
+                    }
+                    result = ApplyCredentialOutcome(outcome);
+                });
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                InvokeOnUi(() =>
+                {
+                    if (!_disposed && gen == _credentialGeneration)
+                    {
+                        SetSourceHint("凭据/连接测试失败：" + ex.Message, "Brush.Red");
+                        AppendMessage("凭据/连接测试失败：" + ex.Message);
+                    }
+                });
+                return false;
+            }
+            finally
+            {
+                if (ReferenceEquals(_credentialCts, cts))
+                {
+                    _credentialCts = null;
+                    try { cts.Dispose(); } catch { }
+                }
+            }
+        }
+
+        public async Task<bool> TestSourceAsync()
+        {
+            if (_disposed) return false;
+            if (!SaveSettingsSource(false, true)) return false;
+            RemoteSessionSource? source = FindSourceById(_lastSavedSourceId);
+            if (source == null) return false;
+
+            try { _testSourceCts?.Cancel(); } catch { }
+            var cts = new CancellationTokenSource();
+            _testSourceCts = cts;
+            long gen = ++_testSourceGeneration;
+
+            try
+            {
+                RemoteProbeResult? test = await OffloadAndApply(
+                    () => _remote.TestSource(source),
+                    r => r).ConfigureAwait(false);
+
+                bool result = false;
+                InvokeOnUi(() =>
+                {
+                    if (_disposed || gen != _testSourceGeneration)
+                    {
+                        result = false;
+                        return;
+                    }
+                    bool ok = test != null && test.Ok;
+                    string message = !string.IsNullOrWhiteSpace(test?.Message)
+                        ? test!.Message
+                        : (ok ? "共享可访问" : "共享不可访问");
+                    SetSourceHint(message, ok ? "Brush.Green" : "Brush.Orange");
+                    AppendMessage("测试连接：" + message);
+                    result = ok;
+                });
+                return result;
+            }
+            catch (Exception ex)
+            {
+                InvokeOnUi(() =>
+                {
+                    if (!_disposed && gen == _testSourceGeneration)
+                    {
+                        SetSourceHint("测试连接失败：" + ex.Message, "Brush.Orange");
+                        AppendMessage("测试连接失败：" + ex.Message);
+                    }
+                });
+                return false;
+            }
+            finally
+            {
+                if (ReferenceEquals(_testSourceCts, cts))
+                {
+                    _testSourceCts = null;
+                    try { cts.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private void CancelCredentialOperation()
+        {
+            try { _credentialCts?.Cancel(); } catch { }
+            try { _credentialCts?.Dispose(); } catch { }
+            _credentialCts = null;
+        }
+
+        private bool ApplyCredentialOutcome(CredentialFlowOutcome outcome)
+        {
+            var (ok, hint, brushKey, clearPassword) = SettingsRemoteController.FormatCredentialOutcome(outcome);
+            if (clearPassword)
+            {
+                SettingsSourcePassword.Password = string.Empty;
+                SettingsSourceNoPassword.IsChecked = false;
+            }
+            SetSourceHint(hint, brushKey);
+            AppendMessage(hint);
+            return ok;
+        }
+
+        private CredentialFlowOutcome RunCredentialFlow(RemoteSessionSource source, string account, string password, bool allowEmpty, CancellationToken ct) =>
+            SettingsRemoteController.RunCredentialFlow(_remote, source, account, password, allowEmpty, ct);
+
+        private RemoteSessionSource? FindSourceById(string? id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            return RemoteSessionSource.ReadFromSettings(_coordinator.State.Settings)
+                .FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal));
+        }
+
+        private void InvokeOnUi(Action action)
+        {
+            if (Dispatcher.CheckAccess()) action();
+            else Dispatcher.Invoke(action);
+        }
+
+        private static Task<TWork> OffloadAndApply<TWork>(Func<TWork> work, Func<TWork, TWork> apply)
+        {
+            Task<TWork> background = Task.Run(work);
+            return background.ContinueWith(t =>
+            {
+                TWork value = t.GetAwaiter().GetResult();
+                return apply(value);
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        private string GetEffectiveLogRoot()
+        {
+            WorkbenchSettingsModel s = _coordinator.State.Settings;
+            if (!string.IsNullOrWhiteSpace(s.LogRoot)) return s.LogRoot!.Trim();
+            if (s.LogRoots != null)
+            {
+                foreach (string r in s.LogRoots)
+                {
+                    if (!string.IsNullOrWhiteSpace(r)) return r.Trim();
+                }
+            }
+            return string.Empty;
+        }
+
+        public void UpdateRdpHint()
+        {
+            if (_disposed) return;
+            var (text, brushKey) = SettingsRemoteController.BuildRdpHint(
+                _remote,
+                GetEffectiveLogRoot(),
+                (SettingsRdpHost.Text ?? string.Empty).Trim());
+            SetRdpHint(text, brushKey);
+        }
+
+        public bool ExportRdpFile()
+        {
+            if (_disposed) return false;
+            RdpExportPrep prep = SettingsRemoteController.PrepareRdpExport(_remote, GetEffectiveLogRoot(), SettingsRdpHost.Text);
+            if (!prep.Success)
+            {
+                string err = prep.ErrorMessage ?? "导出失败。";
+                SetRdpHint(err, "Brush.Orange");
+                if (prep.LogMessage) AppendMessage(err);
+                return false;
+            }
+
+            string? path;
+            if (PickRdpSavePath != null)
+            {
+                path = PickRdpSavePath(prep.SuggestedName);
+            }
+            else
+            {
+                var dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    Filter = "远程桌面连接|*.rdp|所有文件|*.*",
+                    FileName = prep.SuggestedName
+                };
+                path = dlg.ShowDialog(Window.GetWindow(this)) == true ? dlg.FileName : null;
+            }
+            if (string.IsNullOrWhiteSpace(path)) return false;
+
+            try
+            {
+                File.WriteAllText(path, prep.Content, new UTF8Encoding(false));
+                string msg = $"已导出 .rdp：{path}（已配置映射本地 {prep.Drive}: 盘）";
+                SetRdpHint(msg, "Brush.Green");
+                AppendMessage(msg);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                string msg = "导出失败：" + ex.Message;
+                SetRdpHint(msg, "Brush.Red");
+                AppendMessage(msg);
+                return false;
+            }
+        }
+
+        public bool CopyRdpCommand(bool once)
+        {
+            if (_disposed) return false;
+            RdpCommandPrep prep = SettingsRemoteController.BuildRdpCommand(
+                _remote,
+                GetEffectiveLogRoot(),
+                SettingsRdpHost.Text,
+                SettingsRdpSourceDir.Text,
+                once);
+            if (!prep.Success)
+            {
+                SetRdpHint(prep.ErrorMessage ?? "生成命令失败。", "Brush.Orange");
+                return false;
+            }
+
+            bool copied;
+            if (ClipboardWriter != null)
+            {
+                copied = ClipboardWriter(prep.Command);
+            }
+            else
+            {
+                try
+                {
+                    Clipboard.SetText(prep.Command);
+                    copied = true;
+                }
+                catch
+                {
+                    copied = false;
+                }
+            }
+
+            if (!copied)
+            {
+                SetRdpHint("复制命令失败：剪贴板不可用。", "Brush.Orange");
+                return false;
+            }
+
+            SetRdpHint($"{prep.Message}。目标：{prep.TargetUnc}", "Brush.Green");
+            AppendMessage(prep.Message);
+            return true;
+        }
+
+        private void SetSourceHint(string text, string brushKey)
+        {
+            SettingsSourceHint.Text = text;
+            SettingsSourceHint.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+        }
+
+        private void SetRdpHint(string text, string brushKey)
+        {
+            SettingsRdpHint.Text = text;
+            SettingsRdpHint.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
         }
     }
 }

@@ -65,8 +65,8 @@ namespace Workbench.Desktop.Features.Overview
             OverviewSort.SelectedIndex = 0;
             _initializing = false;
             OverviewSort.SelectionChanged += OnOverviewSortChanged;
-            OvUndoBtn.Click += (_, _) => { UndoController.Undo(); RefreshPage(); TasksChanged?.Invoke(this, EventArgs.Empty); };
-            OvQuickArchiveBtn.Click += (_, _) => { UndoController.QuickArchive(); RefreshPage(); TasksChanged?.Invoke(this, EventArgs.Empty); };
+            OvUndoBtn.Click += (_, _) => { if (UndoController.Undo()) NotifyTasksChanged(); };
+            OvQuickArchiveBtn.Click += (_, _) => { if (UndoController.QuickArchive()) NotifyTasksChanged(); };
             OvUndoClose.Click += (_, _) => { UndoController.Dismiss(); UpdateUndoBar(); };
             UndoController.Changed += (_, _) => UpdateUndoBar();
 
@@ -105,6 +105,7 @@ namespace Workbench.Desktop.Features.Overview
         public Action<TaskFilterBucket>? NavigateToTodoCallback { get; set; }
         public Action<WorkbenchPageId>? NavigatePageCallback { get; set; }
         public Action<TaskModel>? OpenBakeTaskCallback { get; set; }
+        public Action<TaskModel>? OpenNandTaskCallback { get; set; }
         public Action? CheckNowCallback { get; set; }
 
         public event EventHandler? TasksChanged;
@@ -160,11 +161,11 @@ namespace Workbench.Desktop.Features.Overview
         {
             if (task == null) return;
             bool exists = _coordinator.State.Tasks.Any(t => string.Equals(t.Id, task.Id, StringComparison.Ordinal));
-            if (exists) _coordinator.UpdateTask(task);
-            else _coordinator.AddTask(task);
-            SafeSave();
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            if (UndoController.TrySaveChange(() =>
+            {
+                if (exists) _coordinator.UpdateTask(task);
+                else _coordinator.AddTask(task);
+            })) NotifyTasksChanged();
         }
 
         public void ToggleTaskRow(string taskId, bool? expectedDone = null)
@@ -172,9 +173,7 @@ namespace Workbench.Desktop.Features.Overview
             TaskModel? task = _coordinator.State.Tasks.FirstOrDefault(t => string.Equals(t.Id, taskId, StringComparison.Ordinal));
             if (task == null) return;
             if (expectedDone.HasValue && task.Done == expectedDone.Value) return;
-            UndoController.ToggleDone(taskId);
-            RefreshPage();
-            TasksChanged?.Invoke(this, EventArgs.Empty);
+            if (UndoController.ToggleDone(taskId)) NotifyTasksChanged();
         }
 
         public void UpdateUndoBar()
@@ -183,6 +182,8 @@ namespace Workbench.Desktop.Features.Overview
             OvUndoBar.Visibility = UndoController.HasUndo ? Visibility.Visible : Visibility.Collapsed;
             OvUndoText.Text = UndoController.Message ?? string.Empty;
             OvQuickArchiveBtn.Visibility = UndoController.CanQuickArchive ? Visibility.Visible : Visibility.Collapsed;
+            OvSaveMessageText.Text = UndoController.SaveMessage;
+            OvSaveMessageBar.Visibility = UndoController.SaveMessage.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private TaskModel? ResolveTask(TaskRowItem? row)
@@ -229,6 +230,10 @@ namespace Workbench.Desktop.Features.Overview
                 {
                     OpenBakeTaskCallback(task);
                 }
+                else if (task.Kind == TaskKind.NandEta && task.Binding != null && OpenNandTaskCallback != null)
+                {
+                    OpenNandTaskCallback(task);
+                }
                 else
                 {
                     OpenEditDialog(task);
@@ -237,9 +242,10 @@ namespace Workbench.Desktop.Features.Overview
             }
         }
 
-        private void SafeSave()
+        private void NotifyTasksChanged()
         {
-            try { _coordinator.Save(); } catch { }
+            RefreshPage();
+            TasksChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,9 @@ namespace Workbench.Desktop.Dialogs
         private readonly ITaskStateCoordinator _coordinator;
         private readonly IEnumerable<string>? _explicitTags;
         private readonly bool _hasInitialDue;
+        private readonly (DateTime? Date, TimeSpan? Time) _initialDueInput;
+        private (DateTime? Date, TimeSpan? Time) _previousDueInput;
+        private bool _autoSyncChoice;
         private int _priority;
 
         public DialogTaskWindow()
@@ -57,15 +61,24 @@ namespace Workbench.Desktop.Dialogs
                 TaskDueTime.Text = string.Empty;
             }
 
+            _initialDueInput = GetDueInput();
+            _previousDueInput = _initialDueInput;
             TaskNotesInput.Text = isNew ? string.Empty : _existing!.Notes ?? string.Empty;
             bool bound = _existing?.Binding != null;
             TaskAutoSync.Visibility = bound ? Visibility.Visible : Visibility.Collapsed;
             TaskSyncHint.Visibility = bound ? Visibility.Visible : Visibility.Collapsed;
             if (bound && !_hasInitialDue)
             {
-                TaskSyncHint.Text = "当前为临时 ETA，尚未设置截止时间；填写日期与时间即视为人工确认，开始计入统计。";
+                TaskSyncHint.Text = "当前为临时 ETA。填写截止时间后将计入统计和提醒，需要自动同步时可重新勾选。";
             }
-            TaskAutoSync.IsChecked = !isNew && _existing!.AutoSync;
+            _autoSyncChoice = bound && _existing!.AutoSync;
+            TaskAutoSync.IsChecked = _autoSyncChoice;
+            if (bound)
+            {
+                TaskDueDate.SelectedDateChanged += (_, _) => UpdateAutoSyncAfterDueEdit();
+                TaskDueTime.TextChanged += (_, _) => UpdateAutoSyncAfterDueEdit();
+                TaskAutoSync.Click += (_, _) => _autoSyncChoice = TaskAutoSync.IsChecked == true;
+            }
 
             string initStatus = isNew
                 ? TaskStatusNames.NotStarted
@@ -213,14 +226,6 @@ namespace Workbench.Desktop.Dialogs
             if (!ValidateInputs()) return false;
 
             DateTime now = DateTime.Now;
-            DateTimeOffset? due = null;
-            if (_hasInitialDue || TaskDueDate.SelectedDate.HasValue || !string.IsNullOrWhiteSpace(TaskDueTime.Text))
-            {
-                TryParseHm(TaskDueTime.Text, out TimeSpan ts);
-                DateTime local = DateTime.SpecifyKind(TaskDueDate.SelectedDate!.Value.Date.Add(ts), DateTimeKind.Local);
-                due = new DateTimeOffset(local);
-            }
-
             TaskModel model = _existing?.Clone() ?? new TaskModel
             {
                 Id = Guid.NewGuid().ToString("N"),
@@ -230,7 +235,22 @@ namespace Workbench.Desktop.Dialogs
             };
 
             model.Title = TaskTitleInput.Text.Trim();
-            model.Due = due?.ToString("o", CultureInfo.InvariantCulture);
+            var dueInput = GetDueInput();
+            if ((_existing == null || dueInput != _initialDueInput) &&
+                dueInput.Date is DateTime date && dueInput.Time is TimeSpan time)
+            {
+                DateTime local = DateTime.SpecifyKind(date.Add(time), DateTimeKind.Local);
+                model.Due = new DateTimeOffset(local).ToString("o", CultureInfo.InvariantCulture);
+                if (model.Binding is TaskBindingModel binding)
+                {
+                    binding.EtaKind = "final";
+                    var fields = binding.ExtensionData ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                    fields["eta"] = JsonSerializer.SerializeToElement(model.Due);
+                    fields["provisionalEta"] = JsonSerializer.SerializeToElement<string?>(null);
+                    fields["unknownStages"] = JsonSerializer.SerializeToElement(Array.Empty<string>());
+                    fields["pending"] = JsonSerializer.SerializeToElement<string?>(null);
+                }
+            }
             model.Notes = TaskNotesInput.Text ?? string.Empty;
             model.Tags = _coordinator.ParseTags(TaskTagsInput.Text);
             model.Priority = GetPriorityNumber();
@@ -361,6 +381,20 @@ namespace Workbench.Desktop.Dialogs
                 CancelDialog();
                 e.Handled = true;
             }
+        }
+
+        private (DateTime? Date, TimeSpan? Time) GetDueInput()
+        {
+            return (TaskDueDate.SelectedDate?.Date, TryParseHm(TaskDueTime.Text, out TimeSpan time) ? time : null);
+        }
+
+        private void UpdateAutoSyncAfterDueEdit()
+        {
+            var dueInput = GetDueInput();
+            if (dueInput == _previousDueInput) return;
+
+            _previousDueInput = dueInput;
+            TaskAutoSync.IsChecked = dueInput == _initialDueInput && _autoSyncChoice;
         }
 
         private static bool TryParseHm(string? text, out TimeSpan result)

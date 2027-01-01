@@ -97,60 +97,74 @@
 
             <StackPanel x:Name="SidebarNavPanel" Grid.Row="0" Margin="6,0">
               <StackPanel x:Name="SidebarHeaderRow" Margin="10,14,8,6">
-                <TextBlock x:Name="SidebarSectionLabel" Text="工作区" Style="{StaticResource Text.Caption}"/>
+                <TextBlock x:Name="SidebarSectionLabel" Text="日常工作区" Style="{StaticResource Text.Caption}"/>
               </StackPanel>
 
-              <RadioButton x:Name="NavOverview" GroupName="Nav" Tag="Overview" Style="{StaticResource Button.Nav}"
-                           ToolTip="总览 (Ctrl+1)" IsChecked="True">
-                <TextBlock x:Name="NavTextOverview" Text="总览" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavNand" GroupName="Nav" Tag="Nand" Style="{StaticResource Button.Nav}"
-                           ToolTip="NAND 计时 (Ctrl+2)">
-                <TextBlock x:Name="NavTextNand" Text="NAND 计时" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavBake" GroupName="Nav" Tag="Bake" Style="{StaticResource Button.Nav}"
-                           ToolTip="Bake 取样 (Ctrl+3)">
-                <TextBlock x:Name="NavTextBake" Text="Bake 取样" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavTodo" GroupName="Nav" Tag="Todo" Style="{StaticResource Button.Nav}"
-                           ToolTip="待办 (Ctrl+4)">
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBlock x:Name="NavTextTodo" Grid.Column="0" Text="待办" VerticalAlignment="Center"/>
-                  <Border x:Name="NavTodoBadge" Grid.Column="1" Style="{StaticResource Chip}"
-                          Background="{DynamicResource Brush.AccentSoft}" Padding="6,1" Margin="4,0,0,0"
-                          Visibility="Visible">
-                    <TextBlock x:Name="NavTodoBadgeText" Text="0" FontSize="10.5" FontWeight="Medium"
-                               Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center"/>
-                  </Border>
-                </Grid>
-              </RadioButton>
-              <RadioButton x:Name="NavDppm" GroupName="Nav" Tag="Dppm" Style="{StaticResource Button.Nav}"
-                           ToolTip="DPPM 计算 (Ctrl+5)">
-                <TextBlock x:Name="NavTextDppm" Text="DPPM 计算" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavUsage" GroupName="Nav" Tag="Usage" Style="{StaticResource Button.Nav}"
-                           ToolTip="AI 用量 (Ctrl+6)">
-                <TextBlock x:Name="NavTextUsage" Text="AI 用量" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavLinks" GroupName="Nav" Tag="Links" Style="{StaticResource Button.Nav}"
-                           ToolTip="常用网址 (Ctrl+7)">
-                <TextBlock x:Name="NavTextLinks" Text="常用网址" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavSettings" GroupName="Nav" Tag="Settings" Style="{StaticResource Button.Nav}"
-                           ToolTip="设置 (Ctrl+8)">
-                <TextBlock x:Name="NavTextSettings" Text="设置" VerticalAlignment="Center"/>
-              </RadioButton>
-              <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Tag="UsedBlocks" Style="{StaticResource Button.Nav}"
-                           ToolTip="已用块清单 (Ctrl+9)">
-                <TextBlock x:Name="NavTextUsedBlocks" Text="已用块清单" VerticalAlignment="Center"/>
-              </RadioButton>
+              <StackPanel x:Name="SidebarDailyGroup">
+                <RadioButton x:Name="NavOverview" GroupName="Nav" Tag="Overview" Style="{StaticResource Button.Nav}"
+                             ToolTip="总览 (Ctrl+1)" IsChecked="True">
+                  <TextBlock x:Name="NavTextOverview" Text="总览" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavTodo" GroupName="Nav" Tag="Todo" Style="{StaticResource Button.Nav}"
+                             ToolTip="待办 (Ctrl+2)">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="NavTextTodo" Grid.Column="0" Text="待办" VerticalAlignment="Center"/>
+                    <Border x:Name="NavTodoBadge" Grid.Column="1" Style="{StaticResource Chip}"
+                            Background="{DynamicResource Brush.AccentSoft}" Padding="6,1" Margin="4,0,0,0"
+                            Visibility="Visible">
+                      <TextBlock x:Name="NavTodoBadgeText" Text="0" FontSize="10.5" FontWeight="Medium"
+                                 Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center"/>
+                    </Border>
+                  </Grid>
+                </RadioButton>
+                <RadioButton x:Name="NavLinks" GroupName="Nav" Tag="Links" Style="{StaticResource Button.Nav}"
+                             ToolTip="常用网址 (Ctrl+3)">
+                  <TextBlock x:Name="NavTextLinks" Text="常用网址" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavUsage" GroupName="Nav" Tag="Usage" Style="{StaticResource Button.Nav}"
+                             ToolTip="AI 用量 (Ctrl+4)">
+                  <TextBlock x:Name="NavTextUsage" Text="AI 用量" VerticalAlignment="Center"/>
+                </RadioButton>
+              </StackPanel>
+
+              <Grid x:Name="SidebarToolsHeader" Margin="10,12,8,6">
+                <TextBlock x:Name="SidebarToolsLabel" Text="工程工具" Style="{StaticResource Text.Caption}"/>
+              </Grid>
+
+              <StackPanel x:Name="SidebarToolsGroup">
+                <RadioButton x:Name="NavNand" GroupName="Nav" Tag="Nand" Style="{StaticResource Button.Nav}"
+                             ToolTip="NAND 计时 (Ctrl+5)">
+                  <TextBlock x:Name="NavTextNand" Text="NAND 计时" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavBake" GroupName="Nav" Tag="Bake" Style="{StaticResource Button.Nav}"
+                             ToolTip="Bake 取样 (Ctrl+6)">
+                  <TextBlock x:Name="NavTextBake" Text="Bake 取样" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavUsedBlocks" GroupName="Nav" Tag="UsedBlocks" Style="{StaticResource Button.Nav}"
+                             ToolTip="Block 清单 (Ctrl+7)">
+                  <TextBlock x:Name="NavTextUsedBlocks" Text="Block 清单" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavSchedule" GroupName="Nav" Tag="Schedule" Style="{StaticResource Button.Nav}"
+                             ToolTip="项目排期 (Ctrl+8)">
+                  <TextBlock x:Name="NavTextSchedule" Text="项目排期" VerticalAlignment="Center"/>
+                </RadioButton>
+                <RadioButton x:Name="NavDppm" GroupName="Nav" Tag="Dppm" Style="{StaticResource Button.Nav}"
+                             ToolTip="DPPM 计算 (Ctrl+9)">
+                  <TextBlock x:Name="NavTextDppm" Text="DPPM 计算" VerticalAlignment="Center"/>
+                </RadioButton>
+              </StackPanel>
             </StackPanel>
 
-            <StackPanel x:Name="SidebarFooterPanel" Grid.Row="1" Margin="10,8,10,12">
+            <StackPanel x:Name="SidebarFooterPanel" Grid.Row="1" Margin="10,0,10,12">
+              <Border Height="1" Background="{DynamicResource Brush.Line}" Margin="4,0,4,8"/>
+              <RadioButton x:Name="NavSettings" GroupName="Nav" Tag="Settings" Style="{StaticResource Button.Nav}"
+                           Margin="0,0,0,6" ToolTip="设置 (Ctrl+,)">
+                <TextBlock x:Name="NavTextSettings" Text="设置" VerticalAlignment="Center"/>
+              </RadioButton>
               <Button x:Name="ThemeToggle" Content="深色主题" Style="{StaticResource Button.Subtle}"
                       Height="32" MinWidth="0" ToolTip="切换浅色 / 深色主题" AutomationProperties.Name="切换主题"/>
               <TextBlock x:Name="SidebarFooterCaption" Text="本地模式 · 自动保存" Style="{StaticResource Text.Caption}"
@@ -187,11 +201,115 @@
                   BorderBrush="{DynamicResource Brush.Line}" BorderThickness="0,1,0,0" Padding="12,0">
             <Grid>
               <TextBlock x:Name="StatusText" Text="就绪" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"/>
-              <TextBlock x:Name="StatusRightText" Text="Ctrl+1..9 切换页面 · Ctrl+B 导航栏 · F5 刷新"
+              <TextBlock x:Name="StatusRightText" Text="Ctrl+K 快速跳转 · Ctrl+1..9/Ctrl+, 切换页面 · Ctrl+B 导航栏 · F5 刷新"
                          Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
             </Grid>
           </Border>
         </Grid>
+      </Grid>
+
+      <Grid x:Name="QuickJumpOverlay" Grid.Row="1" Panel.ZIndex="90"
+            Visibility="Collapsed" Background="{DynamicResource Brush.Scrim}">
+        <Border x:Name="QuickJumpCard" Width="440" MaxHeight="492" Margin="0,44,0,0"
+                VerticalAlignment="Top" HorizontalAlignment="Center"
+                Background="{DynamicResource Brush.Surface}"
+                BorderBrush="{DynamicResource Brush.WindowBorder}"
+                BorderThickness="1" CornerRadius="10" SnapsToDevicePixels="True">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="1"/>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="1"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="12,10,12,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                         Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="2,0,8,0"/>
+              <Grid Grid.Column="1">
+                <TextBox x:Name="QuickJumpInput" BorderThickness="0" Background="Transparent"
+                         Foreground="{DynamicResource Brush.Text}" CaretBrush="{DynamicResource Brush.Accent}"
+                         FontSize="13.5" Padding="0,2" VerticalContentAlignment="Center"
+                         AutomationProperties.Name="快速跳转搜索"/>
+                <TextBlock x:Name="QuickJumpPlaceholder" Text="搜索页面（支持中文 / 英文 / 拼音首字母）..."
+                           Foreground="{DynamicResource Brush.TextMuted}" FontSize="13"
+                           VerticalAlignment="Center" IsHitTestVisible="False"/>
+              </Grid>
+              <Border Grid.Column="2" Background="{DynamicResource Brush.SurfaceSubtle}"
+                      BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1"
+                      CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="Esc" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
+              </Border>
+            </Grid>
+            <Border Grid.Row="1" Background="{DynamicResource Brush.Line}"/>
+            <Grid Grid.Row="2" MinHeight="48">
+              <ListBox x:Name="QuickJumpList" BorderThickness="0" Background="Transparent"
+                       Padding="6" MaxHeight="392" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                       AutomationProperties.Name="快速跳转结果">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="Padding" Value="10,6"/>
+                    <Setter Property="Margin" Value="0,1"/>
+                    <Setter Property="Cursor" Value="Hand"/>
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}"/>
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                          <Border x:Name="ItemBd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource Brush.SurfaceSubtle}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                              <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="13"
+                                 Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                      <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" FontWeight="Medium"
+                                 Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="2" Text="{Binding Group}" FontSize="11"
+                                 Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" Margin="8,0,10,0"/>
+                      <Border Grid.Column="3" Background="{DynamicResource Brush.SurfaceSubtle}"
+                              BorderBrush="{DynamicResource Brush.Line}" BorderThickness="1"
+                              CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Shortcut}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}"/>
+                      </Border>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock x:Name="QuickJumpEmpty" Text="未找到匹配页面" Style="{StaticResource Text.Caption}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </Grid>
+            <Border Grid.Row="3" Background="{DynamicResource Brush.Line}"/>
+            <DockPanel Grid.Row="4" Margin="12,6,12,7">
+              <TextBlock Text="↑↓ 选择  ·  Enter 跳转  ·  Esc 关闭" Style="{StaticResource Text.Caption}" FontSize="11"/>
+            </DockPanel>
+          </Grid>
+        </Border>
       </Grid>
     </Grid>
   </Border>

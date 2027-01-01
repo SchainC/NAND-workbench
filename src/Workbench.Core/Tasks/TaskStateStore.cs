@@ -24,6 +24,7 @@ namespace Workbench.Core.Tasks
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
+        private static readonly object PrimaryWrittenMarker = new object();
         private static readonly object ProcessLocksGuard = new object();
         private static readonly Dictionary<string, object> ProcessLocks =
             new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -91,6 +92,8 @@ namespace Workbench.Core.Tasks
             WorkbenchStateModel copy = state.Clone();
             ExecuteWithStoreLock(() => SaveCore(copy, preserveBackup));
         }
+
+        public static bool WasPrimaryWritten(Exception exception) => exception.Data.Contains(PrimaryWrittenMarker);
 
         internal static string NormalizeLogRootPath(string? value)
         {
@@ -518,7 +521,7 @@ namespace Workbench.Core.Tasks
             if (postBackupStatus == DiskReadStatus.IoError)
             {
                 EnterReadOnlyProtection("本次 state.json 已写入，但复核 state.backup.json 失败：" + postBackupErr);
-                throw new InvalidOperationException(LastLoadError);
+                throw CreatePostCommitException();
             }
 
             if (postBackupStatus == DiskReadStatus.Missing && (snapshot.BackupExisted || shouldPreserveBackup))
@@ -527,7 +530,7 @@ namespace Workbench.Core.Tasks
                 if (snapshot.BackupExisted)
                 {
                     EnterReadOnlyProtection("本次 state.json 已写入，但复核发现预期存在的 state.backup.json 已丢失，已进入只读保护。");
-                    throw new InvalidOperationException(LastLoadError);
+                    throw CreatePostCommitException();
                 }
             }
 
@@ -537,13 +540,13 @@ namespace Workbench.Core.Tasks
                 if (postCheck.IsFutureVersion)
                 {
                     EnterReadOnlyProtection(BuildFutureVersionMessage(Path.GetFileName(BackupPath), postCheck.RawVersionText, isBackup: true));
-                    throw new InvalidOperationException(LastLoadError);
+                    throw CreatePostCommitException();
                 }
 
                 if (!postCheck.IsValid && expectBackup)
                 {
                     EnterReadOnlyProtection("本次 state.json 已写入，但复核发现 state.backup.json 内容非法或已损坏：" + postCheck.ErrorMessage);
-                    throw new InvalidOperationException(LastLoadError);
+                    throw CreatePostCommitException();
                 }
             }
 
@@ -1522,6 +1525,13 @@ namespace Workbench.Core.Tasks
             RecoveryRequired = true;
             RecoveredFromBackup = false;
             LastLoadError = reason;
+        }
+
+        private InvalidOperationException CreatePostCommitException()
+        {
+            var error = new InvalidOperationException(LastLoadError);
+            error.Data[PrimaryWrittenMarker] = true;
+            return error;
         }
 
         private InvalidOperationException CreateProtectionException()
