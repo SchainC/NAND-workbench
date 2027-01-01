@@ -529,6 +529,17 @@ namespace Workbench.Desktop.Features.UsedBlocks
 
         private string BuildNotes(UsedBlockAnalysisResult plan, string scanSummary)
         {
+            if (plan.Notes != null)
+            {
+                var serviceSections = plan.Notes
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .ToList();
+                if (serviceSections.Count > 0)
+                {
+                    return string.Join("\r\n\r\n", serviceSections);
+                }
+            }
+
             var header = new StringBuilder();
             header.Append("校验通过\r\n\r\n");
             header.Append($"脚本：{plan.ScriptJobCount.ToString(Inv)}\r\n");
@@ -553,10 +564,6 @@ namespace Workbench.Desktop.Features.UsedBlocks
             {
                 UsedBlockJobRow job = Jobs[i];
                 sections.Add($"脚本 {i + 1}：{job.FileName}\r\n路径：{job.Path}\r\nDie：{(string.IsNullOrEmpty(job.Dies) ? "未设置" : job.Dies)}\r\n状态：{job.State}");
-            }
-            foreach (string note in plan.Notes)
-            {
-                if (!string.IsNullOrWhiteSpace(note)) sections.Add(note);
             }
             sections.Add(GetHelpText());
             return header.ToString() + string.Join("\r\n\r\n", sections);

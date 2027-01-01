@@ -62,6 +62,7 @@ namespace Workbench.Desktop.Features.Dppm
         public DppmSummaryResult? Summary { get; private set; }
         public string FileStatusText { get; private set; }
         public bool FillingExample { get; set; }
+        public event Action<bool>? DirtyChanged;
 
         public int SelectedCount
         {
@@ -86,6 +87,7 @@ namespace Workbench.Desktop.Features.Dppm
         {
             Dirty = dirty;
             FileStatusText = ComposeFileStatusText(Path, dirty);
+            DirtyChanged?.Invoke(dirty);
         }
 
         public void SetBoundPath(string path, bool dirty)

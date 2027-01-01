@@ -51,6 +51,7 @@ namespace Workbench.Desktop.Features.Dppm
             ViewModel = new DppmViewModel(_engine);
             DppmGrid.ItemsSource = ViewModel.Rows;
             ViewModel.Rows.CollectionChanged += OnRowsCollectionChanged;
+            ViewModel.DirtyChanged += OnViewModelDirtyChanged;
 
             DppmTotal.TextChanged += (_, _) => UpdateCalculator();
             DppmDefective.TextChanged += (_, _) => UpdateCalculator();
@@ -164,6 +165,7 @@ namespace Workbench.Desktop.Features.Dppm
             if (_disposed) return;
             _disposed = true;
             ViewModel.Rows.CollectionChanged -= OnRowsCollectionChanged;
+            ViewModel.DirtyChanged -= OnViewModelDirtyChanged;
             foreach (DppmBatchRow row in ViewModel.Rows)
             {
                 row.PropertyChanged -= OnRowPropertyChanged;
@@ -558,6 +560,12 @@ namespace Workbench.Desktop.Features.Dppm
                 _bulkUpdate = false;
             }
             UpdateSelectionState();
+        }
+
+        private void OnViewModelDirtyChanged(bool dirty)
+        {
+            if (_disposed || !dirty) return;
+            DppmFileMessage.Text = string.Empty;
         }
 
         private void OnRowsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
