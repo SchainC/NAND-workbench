@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using Workbench.Core.Contracts;
@@ -8,6 +10,7 @@ namespace Workbench.Desktop.Features.Notifications
 {
     public partial class ReminderPopupWindow : Window
     {
+        private ObservableCollection<ReminderNotificationItem>? _batchItems;
         private bool _closingInternal;
 
         public ReminderPopupWindow()
@@ -35,6 +38,10 @@ namespace Workbench.Desktop.Features.Notifications
             PopupLocate.Click += (_, _) => LocateTask();
             PopupDismiss.Click += (_, _) => Dismiss();
             Closed += (_, _) => { _closingInternal = true; };
+            SizeChanged += (_, _) =>
+            {
+                if (IsVisible) PositionBottomRight();
+            };
         }
 
         public ReminderNotificationItem Item { get; }
@@ -53,6 +60,24 @@ namespace Workbench.Desktop.Features.Notifications
         public Action<string?>? LocateCallback { get; set; }
         public Action? DismissCallback { get; set; }
 
+        internal void AppendDueReminders(IEnumerable<ReminderNotificationItem> items)
+        {
+            if (_batchItems == null)
+            {
+                _batchItems = new ObservableCollection<ReminderNotificationItem> { Item };
+                PopupBatchItems.ItemsSource = _batchItems;
+                PopupBatch.MaxHeight = Math.Max(80, SystemParameters.WorkArea.Height - 140);
+                PopupSingle.Visibility = Visibility.Collapsed;
+                PopupLocate.Visibility = Visibility.Collapsed;
+                PopupBatch.Visibility = Visibility.Visible;
+            }
+
+            foreach (ReminderNotificationItem item in items)
+            {
+                _batchItems.Add(item);
+            }
+        }
+
         public void ShowBottomRight()
         {
             if (IsVisible || _closingInternal) return;
@@ -64,8 +89,18 @@ namespace Workbench.Desktop.Features.Notifications
 
         public void LocateTask()
         {
+            LocateItem(Item);
+        }
+
+        private void OnBatchLocateClick(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button { DataContext: ReminderNotificationItem item }) LocateItem(item);
+        }
+
+        private void LocateItem(ReminderNotificationItem item)
+        {
             if (_closingInternal) return;
-            string? taskId = Item.TaskId;
+            string? taskId = item.TaskId;
             try
             {
                 LocateRequested?.Invoke(taskId);
@@ -73,7 +108,8 @@ namespace Workbench.Desktop.Features.Notifications
             }
             finally
             {
-                ClosePopup();
+                _batchItems?.Remove(item);
+                if (_batchItems == null || _batchItems.Count == 0) ClosePopup();
             }
         }
 

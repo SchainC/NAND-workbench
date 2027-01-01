@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Threading;
 using Workbench.Core.Contracts;
 
 namespace Workbench.Desktop.Features.Usage;
@@ -19,10 +18,10 @@ internal sealed class UsageTraeGuideController : IDisposable
     private readonly UsageView _view;
     private readonly UsageViewModel _model;
     private readonly ITraeCredentialStore _credentials;
-    private readonly ITraeSyncService _sync;
+    private readonly UsageTraeAutoCheck _autoCheck;
     private readonly IUsagePresentationEngine _presentation;
     private readonly UsageSettingsOverlayController _settings;
-    private DispatcherTimer? _autoCheckTimer;
+    private UsageTraeCheckOutcome? _lastAppliedCheck;
     private CancellationTokenSource? _run;
     private Task? _activeTask;
     private bool _disposed;
@@ -35,12 +34,13 @@ internal sealed class UsageTraeGuideController : IDisposable
     private TraeSyncResult? _result;
 
     internal UsageTraeGuideController(UsageView view, UsageViewModel model, ITraeCredentialStore credentials,
-        ITraeSyncService sync, IUsagePresentationEngine presentation, UsageSettingsOverlayController settings)
+        UsageTraeAutoCheck autoCheck, IUsagePresentationEngine presentation, UsageSettingsOverlayController settings)
     {
         _view = view;
         _model = model;
         _credentials = credentials;
-        _sync = sync;
+        _autoCheck = autoCheck;
+        _autoCheck.Checked += OnAutoCheckCompleted;
         _presentation = presentation;
         _settings = settings;
         view.TraeUrl.Text = OfficialUrl;
@@ -63,61 +63,66 @@ internal sealed class UsageTraeGuideController : IDisposable
     internal GuideMode Mode { get; private set; }
     internal bool IsOpen => _view.TraeOverlay.Visibility == Visibility.Visible;
 
-    internal Task StartApiAsync() => StartAsync(api: true, automatic: false, interactive: false);
+    internal Task StartApiAsync() => StartAsync(api: true, interactive: false);
 
-    internal void SetPageVisible(bool visible)
+    private void OnAutoCheckCompleted(UsageTraeCheckOutcome outcome)
     {
-        if (!visible)
-        {
-            _autoCheckTimer?.Stop();
-            return;
-        }
-        if (_model.IsAutomatedRun) return;
-        if (_autoCheckTimer == null)
-        {
-            _autoCheckTimer = new DispatcherTimer(DispatcherPriority.Background, _view.Dispatcher)
-                { Interval = TimeSpan.FromMinutes(30) };
-            _autoCheckTimer.Tick += (_, _) => _ = SyncAsync(automatic: true);
-        }
-        _autoCheckTimer.Start();
-        if (!_model.SettingsLoaded) return;
-        _ = SyncAsync(automatic: true);
+        ApplyLatestAutoCheck();
+        if (outcome.Result is { NeedsLogin: false }) _view.MarkTraeDataChanged();
     }
 
-    internal Task SyncAsync(bool automatic)
+    internal void ApplyLatestAutoCheck()
     {
-        if (_disposed || (automatic && (!_model.Settings.AutoTrae || _model.IsAutomatedRun ||
-            _model.Query.App == UsageAppNames.Claude || IsOpen)))
-            return Task.CompletedTask;
+        UsageTraeCheckOutcome? outcome = _autoCheck.LastCheck;
+        if (_disposed || outcome == null || ReferenceEquals(_lastAppliedCheck, outcome) ||
+            _run != null || IsOpen || _model.Query.App == UsageAppNames.Claude)
+            return;
+
+        _lastAppliedCheck = outcome;
+        _lastUsedApi = outcome.UsedApi;
+        _lastInteractive = false;
+        if (outcome.Error != null)
+        {
+            Fail(GetFailureAction(outcome.Error.Message), automatic: true);
+        }
+        else if (outcome.Result is { } result)
+        {
+            if (result.NeedsLogin) Fail(FailureAction.Login, automatic: true);
+            else SetCompletedState(result, outcome.At);
+        }
+    }
+
+    internal Task SyncAsync()
+    {
+        if (_disposed) return Task.CompletedTask;
         if (_run != null)
         {
-            if (!automatic) Open(GuideMode.Running);
+            Open(GuideMode.Running);
             return _activeTask ?? Task.CompletedTask;
         }
 
         bool useApi;
         try { useApi = _credentials.HasCredentials(_model.DbPath); }
         catch (Exception) { useApi = false; }
-        if (automatic && !useApi && !Directory.Exists(_model.BrowserProfilePath))
-            return Task.CompletedTask;
-        if (!automatic && Mode is GuideMode.Failed)
+        if (Mode is GuideMode.Failed)
         {
             Open(_failure == FailureAction.Login ? GuideMode.Intro : Mode);
             return Task.CompletedTask;
         }
-        if (!automatic && !useApi && !Directory.Exists(_model.BrowserProfilePath))
+        if (!useApi && !Directory.Exists(_model.BrowserProfilePath))
         {
             Open(GuideMode.Intro);
             return Task.CompletedTask;
         }
 
-        return StartAsync(useApi, automatic, interactive: false);
+        return StartAsync(useApi, interactive: false);
     }
 
     internal void Close()
     {
         _view.TraeGuidePassword.Clear();
         _view.SetOverlay(_view.TraeOverlay, false, _view.TraeHelp);
+        ApplyLatestAutoCheck();
     }
 
     internal void OpenOfficial()
@@ -151,7 +156,7 @@ internal sealed class UsageTraeGuideController : IDisposable
         switch (Mode)
         {
             case GuideMode.Intro:
-                await StartAsync(api: false, automatic: false, interactive: true);
+                await StartAsync(api: false, interactive: true);
                 break;
             case GuideMode.Running:
                 Close();
@@ -161,7 +166,7 @@ internal sealed class UsageTraeGuideController : IDisposable
                 {
                     case FailureAction.Login: Open(GuideMode.Intro); break;
                     case FailureAction.Official: Close(); OpenOfficial(); break;
-                    default: await StartAsync(_lastUsedApi, automatic: false, _lastInteractive); break;
+                    default: await StartAsync(_lastUsedApi, _lastInteractive); break;
                 }
                 break;
             case GuideMode.Done:
@@ -178,12 +183,12 @@ internal sealed class UsageTraeGuideController : IDisposable
             await StartApiAsync();
     }
 
-    private Task StartAsync(bool api, bool automatic, bool interactive)
+    private Task StartAsync(bool api, bool interactive)
     {
         if (_disposed) return Task.CompletedTask;
         if (_run != null)
         {
-            if (!automatic) Open(GuideMode.Running);
+            Open(GuideMode.Running);
             return _activeTask ?? Task.CompletedTask;
         }
 
@@ -196,12 +201,12 @@ internal sealed class UsageTraeGuideController : IDisposable
         _view.UpdateStatus();
         Mode = GuideMode.Running;
         _run = new CancellationTokenSource();
-        if (!automatic) Open(GuideMode.Running);
-        _activeTask = RunAsync(_run, api, automatic, interactive);
+        Open(GuideMode.Running);
+        _activeTask = RunAsync(_run, api, interactive);
         return _activeTask;
     }
 
-    private async Task RunAsync(CancellationTokenSource operation, bool api, bool automatic, bool interactive)
+    private async Task RunAsync(CancellationTokenSource operation, bool api, bool interactive)
     {
         // Callbacks can originate on any thread and can arrive after cancellation or a later run.
         IProgress<string> progress = new Progress<string>(step => _view.Dispatcher.InvokeAsync(() =>
@@ -218,19 +223,23 @@ internal sealed class UsageTraeGuideController : IDisposable
 
         try
         {
-            TraeSyncResult result = api
-                ? await _sync.SyncApiAsync(_model.DbPath, automatic: automatic, progress: progress, cancellationToken: operation.Token)
-                : await _sync.SyncBrowserAsync(_model.DbPath, automatic: automatic, interactive: interactive,
-                    progress: progress, cancellationToken: operation.Token);
+            TraeSyncResult result = await _autoCheck.RunManualAsync(api, interactive, progress, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
+            if (_disposed) return;
 
             if (result.NeedsLogin)
+            {
                 Fail(FailureAction.Login);
+            }
             else
-                Complete(result);
+            {
+                SetCompletedState(result, DateTimeOffset.Now);
+                _view.QueryPage();
+            }
         }
         catch (Exception) when (operation.IsCancellationRequested)
         {
+            if (_disposed) return;
             _model.TraeState = _previousState;
             _model.Status = "已取消 TRAE 同步。";
             Mode = GuideMode.Intro;
@@ -239,25 +248,26 @@ internal sealed class UsageTraeGuideController : IDisposable
         }
         catch (Exception error)
         {
-            Fail(GetFailureAction(error.Message), error.Message.Contains("登录窗口已关闭", StringComparison.Ordinal));
+            if (!_disposed)
+                Fail(GetFailureAction(error.Message), error.Message.Contains("登录窗口已关闭", StringComparison.Ordinal));
         }
         finally
         {
+            _lastAppliedCheck = _autoCheck.LastCheck;
             _run = null;
             operation.Dispose();
         }
     }
 
-    private void Complete(TraeSyncResult result)
+    private void SetCompletedState(TraeSyncResult result, DateTimeOffset at)
     {
         _result = result;
-        _model.SyncAt = DateTimeOffset.Now;
+        _model.SyncAt = at;
         _model.TraeState = "Connected";
         _model.Status = result.Downloaded ? "TRAE 用量已同步。" : "TRAE 用量已检查，数据无变化。";
         Mode = GuideMode.Done;
         if (IsOpen) Open(Mode);
         _view.UpdateStatus();
-        _view.QueryPage();
     }
 
     private static FailureAction GetFailureAction(string message)
@@ -275,7 +285,7 @@ internal sealed class UsageTraeGuideController : IDisposable
         return FailureAction.Retry;
     }
 
-    private void Fail(FailureAction action, bool browserClosed = false)
+    private void Fail(FailureAction action, bool browserClosed = false, bool automatic = false)
     {
         _failure = action;
         _failureText = action switch
@@ -283,7 +293,7 @@ internal sealed class UsageTraeGuideController : IDisposable
             FailureAction.Login when browserClosed => "专用登录窗口已关闭，请重新打开并保留官方用量页面。",
             FailureAction.Login => "TRAE 登录失败或已过期，请重新登录后同步。",
             FailureAction.Official => "请将 Chrome 或 Edge 设为默认浏览器，也可在官网查看用量后手工录入额度。",
-            _ when _step == "Save" => "无法保存 TRAE 用量，请检查本地数据目录后重试。",
+            _ when !automatic && _step == "Save" => "无法保存 TRAE 用量，请检查本地数据目录后重试。",
             _ => "无法完成 TRAE 同步，请检查网络后重试。"
         };
         _model.TraeState = action == FailureAction.Login ? "Login" : "Failed";
@@ -314,7 +324,7 @@ internal sealed class UsageTraeGuideController : IDisposable
         Task? running = _activeTask;
         _run.Cancel();
         if (running != null) await running;
-        await StartAsync(api: false, automatic: false, interactive: true);
+        await StartAsync(api: false, interactive: true);
     }
 
     private void SaveAutoCheck()
@@ -422,7 +432,7 @@ internal sealed class UsageTraeGuideController : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        _autoCheckTimer?.Stop();
+        _autoCheck.Checked -= OnAutoCheckCompleted;
         _run?.Cancel();
         _view.TraeGuidePassword.Clear();
     }

@@ -91,7 +91,6 @@ public partial class UsageView
                 if (settingsBecameReady && _settings.IsOpen) _settings.SyncFieldsFromSettings();
 
                 if (!_pageVisible) return;
-                if (settingsBecameReady) _trae.SetPageVisible(true);
                 if (_visibleEntryPending)
                 {
                     _visibleEntryPending = false;

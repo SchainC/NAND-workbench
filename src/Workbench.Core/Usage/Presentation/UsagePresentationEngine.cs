@@ -539,6 +539,7 @@ namespace Workbench.Core.Usage.Presentation
 
             double domainMin = 0.0;
             double domainMax = 1.0;
+            bool allZero = false;
             if (normalizedMetric == UsageMetricKeys.HitRate && !dataIsTrae && numeric.Count > 0)
             {
                 double minValue = double.MaxValue;
@@ -569,15 +570,36 @@ namespace Workbench.Core.Usage.Presentation
                         maxVal = numeric[i];
                     }
                 }
-                domainMax = maxVal <= 0.0 ? 1.0 : maxVal;
+                if (maxVal <= 0.0)
+                {
+                    domainMax = 1.0;
+                    allZero = true;
+                }
+                else
+                {
+                    domainMax = maxVal;
+                }
+            }
+            else
+            {
+                allZero = true;
             }
 
-            var yAxisLabels = new List<string>(3);
+            var tickTexts = new string[3];
             for (int tick = 0; tick <= 2; tick++)
             {
                 double tickValue = domainMin + (domainMax - domainMin) * (tick / 2.0);
-                yAxisLabels.Add(UsageFormatters.FormatMetricAxis(app, normalizedMetric, tickValue));
+                tickTexts[tick] = UsageFormatters.FormatMetricAxis(app, normalizedMetric, tickValue);
             }
+
+            var yAxisLabels = new List<string>(3)
+            {
+                tickTexts[0],
+                !allZero && tickTexts[1] != tickTexts[0] && tickTexts[1] != tickTexts[2]
+                    ? tickTexts[1]
+                    : string.Empty,
+                allZero ? string.Empty : tickTexts[2]
+            };
 
             bool spansMultipleYears = false;
             if (DateTime.TryParseExact(

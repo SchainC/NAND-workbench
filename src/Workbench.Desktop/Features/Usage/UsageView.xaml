@@ -242,6 +242,8 @@
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
                   <TextBox x:Name="UsageSearch" Width="145" Style="{StaticResource TextBox.Base}"
                            AutomationProperties.Name="搜索模型、ID 或原因" ToolTip="搜索模型、ID 或原因"/>
+                  <Button x:Name="UsageSearchClear" Content="×" Style="{StaticResource Button.Ghost}" MinWidth="24"
+                          Visibility="Collapsed" ToolTip="清空搜索" AutomationProperties.Name="清空搜索"/>
                   <Button x:Name="UsageColumnsButton" Content="显示列" Style="{StaticResource Usage.Action}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal">
@@ -331,17 +333,19 @@
           </DockPanel>
           <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel>
-              <TextBlock Text="Claude 会话目录" Style="{StaticResource Text.Section}"/>
-              <DockPanel Margin="0,5,0,6">
-                <Button x:Name="UsageSettingsBrowse" DockPanel.Dock="Right" Content="浏览" Style="{StaticResource Usage.Action}"/>
-                <TextBox x:Name="RootPath" Style="{StaticResource TextBox.Base}" AutomationProperties.Name="Claude 会话目录"/>
-              </DockPanel>
-              <CheckBox x:Name="RefreshOnVisible" Content="进入页面时同步 Claude 用量" Style="{StaticResource CheckBox.Base}"/>
-              <CheckBox x:Name="AutoTrae" Content="自动检查 TRAE 用量" Style="{StaticResource CheckBox.Base}"/>
-              <DockPanel Margin="0,6,0,12">
-                <Button x:Name="UsageSettingsSave" DockPanel.Dock="Right" Content="保存设置" Style="{StaticResource Usage.Action}"/>
-                <TextBlock x:Name="UsageSettingsSyncStatus" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-              </DockPanel>
+              <StackPanel x:Name="UsageSettingsPreferences">
+                <TextBlock Text="Claude 会话目录" Style="{StaticResource Text.Section}"/>
+                <DockPanel Margin="0,5,0,6">
+                  <Button x:Name="UsageSettingsBrowse" DockPanel.Dock="Right" Content="浏览" Style="{StaticResource Usage.Action}"/>
+                  <TextBox x:Name="RootPath" Style="{StaticResource TextBox.Base}" AutomationProperties.Name="Claude 会话目录"/>
+                </DockPanel>
+                <CheckBox x:Name="RefreshOnVisible" Content="进入页面时同步 Claude 用量" Style="{StaticResource CheckBox.Base}"/>
+                <CheckBox x:Name="AutoTrae" Content="自动检查 TRAE 用量" Style="{StaticResource CheckBox.Base}"/>
+                <DockPanel Margin="0,6,0,12">
+                  <Button x:Name="UsageSettingsSave" DockPanel.Dock="Right" Content="保存设置" Style="{StaticResource Usage.Action}"/>
+                  <TextBlock x:Name="UsageSettingsSyncStatus" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </DockPanel>
+              </StackPanel>
               <TextBlock Text="TRAE 企业版直连" Style="{StaticResource Text.Section}"/>
               <TextBlock x:Name="TraeSettingsCredStatus" Style="{StaticResource Text.Caption}" Margin="0,4"/>
               <TextBlock Text="登录邮箱" Style="{StaticResource Text.Caption}"/>

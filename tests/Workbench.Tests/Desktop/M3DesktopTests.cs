@@ -2147,6 +2147,44 @@ namespace Workbench.Tests.Desktop
         });
 
         [Fact]
+        public void Overview_DoubleClickBoundRow_OpensItsSession() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            var coord = CreateRecordingCoordinator();
+            var timing = MakeFinalTiming(@"C:\logs\session2.dat", externalWaitSeconds: 420);
+            coord.AddTask(NandViewModel.CreateTaskFromTiming(timing, "绑定任务", false, string.Empty));
+            var engine = new FakeNandTimingEngine
+            {
+                CalculateChainsFunc = (items, _, _) =>
+                    Task.FromResult(items.Select(w => ResultFor(w.ChainId, timing)).ToList())
+            };
+            using var services = BuildServices(coordinator: coord, nandTimingEngine: engine);
+            var win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+            try
+            {
+                var overview = Assert.IsType<OverviewView>(win.ActivePageView);
+                var grid = Find<DataGrid>(overview, "OverviewTestGrid");
+                grid.Measure(new Size(900, 400));
+                grid.Arrange(new Rect(0, 0, 900, 400));
+                grid.UpdateLayout();
+                var row = Assert.IsType<DataGridRow>(grid.ItemContainerGenerator.ContainerFromIndex(0));
+                grid.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = Control.MouseDoubleClickEvent,
+                    Source = row
+                });
+                var nand = Assert.IsType<NandView>(win.ActivePageView);
+                Assert.Equal(@"C:\logs\session2.dat", Assert.Single(nand.Segments).SessionPath);
+                Assert.Equal("7", nand.ExternalWaitText);
+            }
+            finally
+            {
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
         public void MainWindow_OpenTask_NandEta_NavigatesToNandAndOpensBinding() => StaRunner.Run(() =>
         {
             ResetToLight();
@@ -2417,6 +2455,36 @@ namespace Workbench.Tests.Desktop
                 Assert.Contains(overview.PrimaryRows, r => r.Id == boundTask.Id);
                 Assert.Contains(todo.Rows, r => r.Id == boundTask.Id);
                 Assert.Equal(badgeBefore + 1, int.Parse(win.NavTodoBadgeTextControl.Text, CultureInfo.InvariantCulture));
+            }
+            finally
+            {
+                SafeForceClose(win);
+                ResetToLight();
+            }
+        });
+
+        [Fact]
+        public void MainWindow_OpenTask_SaveFailureRollsBackAndRetryClearsWarning() => StaRunner.Run(() =>
+        {
+            ResetToLight();
+            var coord = CreateRecordingCoordinator();
+            var original = coord.CreateTask("原始标题");
+            var edited = original.Clone();
+            edited.Title = "新标题";
+            var dialogs = new FakeTaskDialogService { NextResult = edited };
+            using var services = BuildServices(coordinator: coord, taskDialogService: dialogs);
+            var win = new MainWindow(services) { NoTray = true, ConfirmCloseOnExit = false };
+            try
+            {
+                coord.ThrowOnSave = true;
+                win.OpenTask(original);
+                Assert.Equal("原始标题", Assert.Single(coord.State.Tasks).Title);
+                Assert.Contains("未保存", win.StatusTextBlock.Text);
+
+                coord.ThrowOnSave = false;
+                win.OpenTask(original);
+                Assert.Equal("新标题", Assert.Single(coord.State.Tasks).Title);
+                Assert.DoesNotContain("未保存", win.StatusTextBlock.Text);
             }
             finally
             {

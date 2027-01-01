@@ -481,6 +481,7 @@ namespace Workbench.Core.Contracts
         UsageViewData GetTraeView(string dbPath, UsageQueryRequest query, DateTimeOffset now);
         TraeReportPayload ReadTraeWorkbook(string xlsxPath);
         UsageSettingsData LoadSettings(string settingsPath);
+        bool IsTraeAutoCheckEnabled(string settingsPath) => LoadSettings(settingsPath).AutoTrae;
         void SaveSettings(string settingsPath, UsageSettingsData settings);
     }
 

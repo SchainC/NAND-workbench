@@ -8,6 +8,7 @@ namespace Workbench.Desktop.Features.Usage;
 
 internal sealed class UsageSettingsOverlayController
 {
+    private const string LoadingSettingsText = "正在读取用量设置…";
     private readonly UsageView _view;
     private readonly UsageViewModel _model;
     private readonly ITraeCredentialStore _credentials;
@@ -22,6 +23,16 @@ internal sealed class UsageSettingsOverlayController
         view.UsageSettingsScrim.MouseLeftButtonDown += (_, _) => Close();
         view.UsageSettingsBrowse.Click += (_, _) => Browse();
         view.UsageSettingsSave.Click += (_, _) => SaveSettings(includeRoot: true);
+        view.RootPath.LostFocus += (_, _) =>
+        {
+            if (IsOpen) SaveSettings(includeRoot: true);
+        };
+        view.RootPath.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            SaveSettings(includeRoot: true);
+        };
         view.RefreshOnVisible.Click += (_, _) => SaveSettings(includeRoot: false);
         view.AutoTrae.Click += (_, _) => SaveSettings(includeRoot: false);
         view.TraeSettingsClearCred.Click += (_, _) => ClearCredentials();
@@ -40,18 +51,28 @@ internal sealed class UsageSettingsOverlayController
 
     internal void Open()
     {
+        _view.UsageSettingsSyncStatus.Text = string.Empty;
         SyncFieldsFromSettings();
         if (!_model.SettingsLoaded) _view.EnsureInitialLoad();
-        _view.UsageSettingsSyncStatus.Text = string.Empty;
         _view.TraeSettingsCredError.Text = string.Empty;
         _view.TraeSettingsPassword.Clear();
         _view.UsageSettingsQuota.Text = _view.UsageQuotaSummary.Text;
         UpdateCredentialSummary(fillEmail: true);
-        _view.SetOverlay(_view.UsageSettingsOverlay, true, _view.RootPath);
+        IInputElement focus = _model.SettingsLoaded ? _view.RootPath : _view.UsageSettingsClose;
+        _view.SetOverlay(_view.UsageSettingsOverlay, true, focus);
     }
 
     internal void SyncFieldsFromSettings()
     {
+        _view.UsageSettingsPreferences.IsEnabled = _model.SettingsLoaded;
+        if (!_model.SettingsLoaded)
+        {
+            _view.UsageSettingsSyncStatus.Text = LoadingSettingsText;
+            return;
+        }
+
+        if (_view.UsageSettingsSyncStatus.Text == LoadingSettingsText)
+            _view.UsageSettingsSyncStatus.Text = string.Empty;
         _view.RootPath.Text = _model.Settings.Root;
         _view.RefreshOnVisible.IsChecked = _model.Settings.RefreshOnVisible;
         _view.AutoTrae.IsChecked = _model.Settings.AutoTrae;
@@ -59,6 +80,7 @@ internal sealed class UsageSettingsOverlayController
 
     internal void Close()
     {
+        if (IsOpen) SaveSettings(includeRoot: true);
         _view.TraeSettingsPassword.Clear();
         _view.SetOverlay(_view.UsageSettingsOverlay, false, _view.UsageSettings);
     }
@@ -109,21 +131,28 @@ internal sealed class UsageSettingsOverlayController
         if (System.IO.Directory.Exists(_view.RootPath.Text))
             dialog.InitialDirectory = _view.RootPath.Text;
         if (dialog.ShowDialog(Window.GetWindow(_view)) == true)
+        {
             _view.RootPath.Text = dialog.FolderName;
+            SaveSettings(includeRoot: true);
+        }
     }
 
     private void SaveSettings(bool includeRoot)
     {
+        if (!_model.SettingsLoaded) return;
+
         try
         {
-            string root = includeRoot ? _view.RootPath.Text.Trim() : _model.Settings.Root;
-            _model.SaveSettings(new UsageSettingsData
-            {
-                Root = root,
-                RefreshOnVisible = _view.RefreshOnVisible.IsChecked == true,
-                AutoTrae = _view.AutoTrae.IsChecked == true
-            });
+            UsageSettingsData current = _model.Settings;
+            string root = includeRoot ? _view.RootPath.Text.Trim() : current.Root;
+            bool rootChanged = !string.Equals(root, current.Root, StringComparison.Ordinal);
+            bool refreshOnVisible = _view.RefreshOnVisible.IsChecked == true;
+            bool autoTrae = _view.AutoTrae.IsChecked == true;
+            if (!rootChanged && refreshOnVisible == current.RefreshOnVisible && autoTrae == current.AutoTrae) return;
+
+            _model.SaveSettings(new UsageSettingsData { Root = root, RefreshOnVisible = refreshOnVisible, AutoTrae = autoTrae });
             _view.UsageSettingsSyncStatus.Text = "设置已保存";
+            if (rootChanged) _view.ScanChangedClaudeRoot();
         }
         catch (Exception)
         {

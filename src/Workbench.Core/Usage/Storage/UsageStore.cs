@@ -270,7 +270,7 @@ namespace Workbench.Core.Usage.Storage
                 ? Path.Combine(AppContext.BaseDirectory, "UsagePricing.json")
                 : pricingPath;
 
-            var result = new Dictionary<string, UsagePricingEntry>(StringComparer.Ordinal);
+            var result = new Dictionary<string, UsagePricingEntry>(StringComparer.OrdinalIgnoreCase);
             if (!File.Exists(path))
             {
                 return result;
@@ -1289,50 +1289,51 @@ namespace Workbench.Core.Usage.Storage
 
         public UsageSettingsData LoadSettings(string settingsPath)
         {
-            var defaults = new UsageSettingsData();
-            if (string.IsNullOrWhiteSpace(settingsPath) || !File.Exists(settingsPath))
+            try { return ReadSettings(settingsPath, strictAutoCheck: false); }
+            catch { return new UsageSettingsData(); }
+        }
+
+        public bool IsTraeAutoCheckEnabled(string settingsPath) =>
+            ReadSettings(settingsPath, strictAutoCheck: true).AutoTrae;
+
+        private static UsageSettingsData ReadSettings(string settingsPath, bool strictAutoCheck)
+        {
+            var settings = new UsageSettingsData();
+            if (string.IsNullOrWhiteSpace(settingsPath)) return settings;
+
+            string raw;
+            try { raw = File.ReadAllText(settingsPath, StrictUtf8); }
+            catch (FileNotFoundException) { return settings; }
+            catch (DirectoryNotFoundException) { return settings; }
+
+            using JsonDocument doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return defaults;
+                if (strictAutoCheck) throw new InvalidDataException("无法读取用量设置。");
+                return settings;
             }
 
-            try
+            if (TryGetPropertyIgnoreCase(doc.RootElement, "Root", out JsonElement rootEl) &&
+                rootEl.ValueKind == JsonValueKind.String)
             {
-                string raw = File.ReadAllText(settingsPath, StrictUtf8);
-                if (string.IsNullOrWhiteSpace(raw))
-                {
-                    return defaults;
-                }
-
-                using JsonDocument doc = JsonDocument.Parse(raw);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    return defaults;
-                }
-
-                if (TryGetPropertyIgnoreCase(doc.RootElement, "Root", out JsonElement rootEl) &&
-                    rootEl.ValueKind == JsonValueKind.String)
-                {
-                    defaults.Root = rootEl.GetString() ?? string.Empty;
-                }
-
-                if (TryGetPropertyIgnoreCase(doc.RootElement, "RefreshOnVisible", out JsonElement refreshEl) &&
-                    (refreshEl.ValueKind == JsonValueKind.True || refreshEl.ValueKind == JsonValueKind.False))
-                {
-                    defaults.RefreshOnVisible = refreshEl.GetBoolean();
-                }
-
-                if (TryGetPropertyIgnoreCase(doc.RootElement, "AutoTrae", out JsonElement autoEl) &&
-                    (autoEl.ValueKind == JsonValueKind.True || autoEl.ValueKind == JsonValueKind.False))
-                {
-                    defaults.AutoTrae = autoEl.GetBoolean();
-                }
-            }
-            catch
-            {
-                return new UsageSettingsData();
+                settings.Root = rootEl.GetString() ?? string.Empty;
             }
 
-            return defaults;
+            if (TryGetPropertyIgnoreCase(doc.RootElement, "RefreshOnVisible", out JsonElement refreshEl) &&
+                (refreshEl.ValueKind == JsonValueKind.True || refreshEl.ValueKind == JsonValueKind.False))
+            {
+                settings.RefreshOnVisible = refreshEl.GetBoolean();
+            }
+
+            if (TryGetPropertyIgnoreCase(doc.RootElement, "AutoTrae", out JsonElement autoEl))
+            {
+                if (autoEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    settings.AutoTrae = autoEl.GetBoolean();
+                else if (strictAutoCheck)
+                    throw new InvalidDataException("无法读取 TRAE 自动检查设置。");
+            }
+
+            return settings;
         }
 
         public void SaveSettings(string settingsPath, UsageSettingsData settings)
@@ -1411,7 +1412,7 @@ namespace Workbench.Core.Usage.Storage
             bool cacheBreakdownKnown,
             IReadOnlyDictionary<string, UsagePricingEntry> pricing)
         {
-            if (!cacheBreakdownKnown || !pricing.TryGetValue(model, out UsagePricingEntry? entry))
+            if (!cacheBreakdownKnown || !TryGetPricingEntry(pricing, model, out UsagePricingEntry? entry))
             {
                 return null;
             }
@@ -1445,6 +1446,29 @@ namespace Workbench.Core.Usage.Storage
             }
 
             return cost;
+        }
+
+        private static bool TryGetPricingEntry(
+            IReadOnlyDictionary<string, UsagePricingEntry> pricing,
+            string model,
+            out UsagePricingEntry? entry)
+        {
+            if (pricing.TryGetValue(model, out entry))
+            {
+                return true;
+            }
+
+            foreach (KeyValuePair<string, UsagePricingEntry> kv in pricing)
+            {
+                if (string.Equals(kv.Key, model, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry = kv.Value;
+                    return true;
+                }
+            }
+
+            entry = null;
+            return false;
         }
 
         internal static decimal? CalculateHitRate(long inputTokens, long writeTokens, long readTokens, bool known)

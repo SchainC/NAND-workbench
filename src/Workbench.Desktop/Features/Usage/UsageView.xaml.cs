@@ -20,15 +20,18 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
     private readonly UsageHeatmapRenderer _heatmap;
     private readonly UsageSettingsOverlayController _settings;
     private readonly UsageTraeGuideController _trae;
+    private readonly UsageTraeAutoCheck _autoCheck;
+    private readonly bool _ownsAutoCheck;
     private Window? _host;
     private CancellationTokenSource? _scan;
+    private bool _restartClaudeScan;
     private bool _disposed;
     private bool _pageVisible;
     private bool _rendering;
 
     public UsageView(IUsageStore store, IClaudeUsageScanner scanner, ITraeCredentialStore credentials,
         ITraeSyncService sync, IUsagePresentationEngine presentation, string stateDir,
-        IUsageDialogService? dialogService = null, bool isAutomatedRun = false)
+        IUsageDialogService? dialogService = null, bool isAutomatedRun = false, UsageTraeAutoCheck? traeAutoCheck = null)
     {
         InitializeComponent();
         ThemeResources.Attach(this);
@@ -37,7 +40,10 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
         _chart = new UsageChartRenderer(UsageChartAxis, UsageChartPlot, UsageChartLabels);
         _heatmap = new UsageHeatmapRenderer(this, SelectHeatmapDay);
         _settings = new UsageSettingsOverlayController(this, ViewModel, credentials);
-        _trae = new UsageTraeGuideController(this, ViewModel, credentials, sync, presentation, _settings);
+        _ownsAutoCheck = traeAutoCheck == null;
+        _autoCheck = traeAutoCheck ?? new UsageTraeAutoCheck(store, credentials, sync, stateDir, Dispatcher);
+        _trae = new UsageTraeGuideController(this, ViewModel, credentials, _autoCheck, presentation, _settings);
+        _trae.ApplyLatestAutoCheck();
         InitializeColumns();
         UsageGrid.ItemsSource = ViewModel.DetailRows;
         WireControls();
@@ -53,7 +59,7 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
     {
         if (_disposed) return;
         if (!ViewModel.IsTrae) _ = ScanClaudeAsync();
-        if (ViewModel.Query.App != UsageAppNames.Claude) _ = _trae.SyncAsync(automatic: false);
+        if (ViewModel.Query.App != UsageAppNames.Claude) _ = _trae.SyncAsync();
     }
 
     public void ApplyTheme(WorkbenchTheme theme) => ThemeResources.SwapThemeSlot(Resources, theme);
@@ -64,6 +70,7 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
         _pageVisible = visible;
         if (visible)
         {
+            if (_ownsAutoCheck && !ViewModel.IsAutomatedRun) _autoCheck.Start();
             if (_hasLoadedOnce && !_dataDirty)
             {
                 _visibleEntryPending = false;
@@ -76,7 +83,6 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
             }
         }
         else _visibleEntryPending = false;
-        _trae.SetPageVisible(visible);
     }
 
     internal static Visibility VisibleWhen(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
@@ -122,6 +128,7 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
             {
                 if (_rendering) return;
                 ViewModel.SetApp((string)app.Tag);
+                _trae.ApplyLatestAutoCheck();
                 QueryPage();
             };
         foreach (RadioButton metric in new[] { UsageKpiTokens, UsageKpiCost, UsageKpiRequests, UsageKpiCache })
@@ -148,8 +155,14 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
         UsageMetricMoreToggle.Checked += (_, _) => UsageMetricMore.Visibility = Visibility.Visible;
         UsageMetricMoreToggle.Unchecked += (_, _) => UsageMetricMore.Visibility = Visibility.Collapsed;
         UsageHeatmapClear.Click += (_, _) => { ViewModel.SetSelection(null, false); QueryPage(); };
+        UsageSearchClear.Click += (_, _) =>
+        {
+            UsageSearch.Clear();
+            UsageSearch.Focus();
+        };
         UsageSearch.TextChanged += (_, _) =>
         {
+            UsageSearchClear.Visibility = VisibleWhen(UsageSearch.Text.Length > 0);
             if (_rendering) return;
             ViewModel.Query.Search = UsageSearch.Text.Trim();
             ViewModel.ResetPages();
@@ -335,6 +348,25 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
         }
     }
 
+    internal void ScanChangedClaudeRoot()
+    {
+        if (_disposed) return;
+        if (_scan == null)
+        {
+            _ = ScanClaudeAsync();
+            return;
+        }
+        _restartClaudeScan = true;
+        _scan.Cancel();
+    }
+
+    internal void MarkTraeDataChanged()
+    {
+        if (_disposed) return;
+        _dataDirty = true;
+        if (_pageVisible && ViewModel.Query.App != UsageAppNames.Claude) QueryPage();
+    }
+
     private async Task ScanClaudeAsync()
     {
         if (_disposed || _scan != null) return;
@@ -353,7 +385,12 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
             if (!_disposed)
             {
                 ViewModel.Busy = false;
-                if (dataChanged) QueryPage();
+                if (_restartClaudeScan)
+                {
+                    _restartClaudeScan = false;
+                    _ = ScanClaudeAsync();
+                }
+                else if (dataChanged) QueryPage();
                 else UpdateStatus();
             }
         }
@@ -384,6 +421,7 @@ public partial class UsageView : UserControl, IShellRefreshable, IShellManualRef
         try { _queryCts?.Cancel(); } catch { }
         _scan?.Cancel();
         _trae.Dispose();
+        if (_ownsAutoCheck) _autoCheck.Dispose();
         TraeSettingsPassword.Clear();
     }
 }

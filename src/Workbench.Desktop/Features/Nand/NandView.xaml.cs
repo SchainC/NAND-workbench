@@ -18,7 +18,7 @@ using Workbench.Desktop.Shell;
 
 namespace Workbench.Desktop.Features.Nand
 {
-    public partial class NandView : UserControl, IShellRefreshable, IDisposable
+    public partial class NandView : UserControl, IShellRefreshable, IShellManualRefreshable, IDisposable
     {
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -96,7 +96,7 @@ namespace Workbench.Desktop.Features.Nand
             NandSessionGrid.Drop += OnNandSessionGridDrop;
 
             NandResume.Click += (_, _) => OpenResumeDialog();
-            NandRecalc.Click += (_, _) => { _ = StartRecalcAsync(); };
+            NandRecalc.Click += (_, _) => TriggerManualRefresh();
             NandBrowse.Click += (_, _) => BrowseJson();
             NandRemove.Click += (_, _) => RemoveSelectedSessions();
             NandClear.Click += (_, _) => ClearSessions();
@@ -166,6 +166,12 @@ namespace Workbench.Desktop.Features.Nand
             UpdateResultSummary();
             if (ViewModel.Timing != null) UpdateStageRows();
             else UpdateBindActions();
+        }
+
+        public void TriggerManualRefresh()
+        {
+            if (_recalcRunning) return;
+            _ = StartRecalcAsync();
         }
 
         public void Dispose()

@@ -60,6 +60,18 @@ namespace Workbench.Core.Tasks
             }
         }
 
+        public bool TrySaveTaskChange(Action change, out string message)
+        {
+            string[] completedIds = _sessionCompletedIds.ToArray();
+            DateTime? localDate = _lastLocalDate;
+            if (TaskChangeSave.TrySave(this, change, out message)) return true;
+
+            _sessionCompletedIds.Clear();
+            _sessionCompletedIds.UnionWith(completedIds);
+            _lastLocalDate = localDate;
+            return false;
+        }
+
         public TaskModel CreateTask(
             string title,
             DateTimeOffset? due = null,

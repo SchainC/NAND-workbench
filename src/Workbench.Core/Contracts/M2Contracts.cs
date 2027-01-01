@@ -203,6 +203,34 @@ namespace Workbench.Core.Contracts
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 
+        internal Action CaptureRollback()
+        {
+            // Task mutations replace collections and nested models rather than modifying them in place.
+            var before = (TaskModel)MemberwiseClone();
+            return () =>
+            {
+                Id = before.Id;
+                Title = before.Title;
+                Due = before.Due;
+                Kind = before.Kind;
+                Notes = before.Notes;
+                Done = before.Done;
+                CompletedAt = before.CompletedAt;
+                Archived = before.Archived;
+                ArchivedAt = before.ArchivedAt;
+                Created = before.Created;
+                Binding = before.Binding;
+                Bake = before.Bake;
+                AutoSync = before.AutoSync;
+                LastAutoUpdate = before.LastAutoUpdate;
+                Source = before.Source;
+                Status = before.Status;
+                Priority = before.Priority;
+                Tags = before.Tags;
+                ExtensionData = before.ExtensionData;
+            };
+        }
+
         public TaskModel Clone()
         {
             return new TaskModel
@@ -438,6 +466,10 @@ namespace Workbench.Core.Contracts
 
         StateLoadResult Load();
         void Save();
+
+        // Use coordinator task mutations in change. A true result with a message means the primary file was written.
+        bool TrySaveTaskChange(Action change, out string message) =>
+            Tasks.TaskChangeSave.TrySave(this, change, out message);
 
         TaskModel CreateTask(
             string title,

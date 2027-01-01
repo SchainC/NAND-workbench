@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,6 +11,10 @@ namespace Workbench.Desktop.Dialogs
 {
     public partial class DialogUsageCalibrationWindow : Window
     {
+        private static readonly Regex DateLikePrefixRegex = new Regex(
+            @"^\d{4}[-/.年]\d{1,2}|^\d{1,2}[-/]\d{1,2}",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
         public DialogUsageCalibrationWindow()
             : this(null)
         {
@@ -121,7 +126,7 @@ namespace Workbench.Desktop.Dialogs
             }
 
             string resetText = (ResetText.Text ?? string.Empty).Trim();
-            if (resetText.Length > 0 && char.IsDigit(resetText[0]) && !TryParseDate(resetText, out _))
+            if (!IsValidResetText(resetText))
             {
                 CalibrationError.Text = "重置日期格式无效，请填写可识别的日期或文字说明（如 月底重置）。";
                 return false;
@@ -172,6 +177,45 @@ namespace Workbench.Desktop.Dialogs
             }
             return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces, out value) ||
                    DateTimeOffset.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces, out value);
+        }
+
+        private static bool IsValidResetText(string resetText)
+        {
+            if (resetText.Length == 0 || TryParseDate(resetText, out _))
+            {
+                return true;
+            }
+
+            for (int i = 0; i < resetText.Length; i++)
+            {
+                if (!char.IsWhiteSpace(resetText[i])) continue;
+                string prefix = resetText.Substring(0, i);
+                if (prefix.Length > 0 && TryParseDate(prefix, out _)) return true;
+                break;
+            }
+
+            if (resetText.EndsWith("重置", StringComparison.Ordinal))
+            {
+                string head = resetText.Substring(0, resetText.Length - 2).Trim();
+                if (head.Length > 0 && TryParseDate(head, out _)) return true;
+            }
+
+            if (!char.IsDigit(resetText[0]))
+            {
+                return true;
+            }
+
+            if (DateLikePrefixRegex.IsMatch(resetText))
+            {
+                int end = 0;
+                while (end < resetText.Length && !char.IsWhiteSpace(resetText[end])) end++;
+                string token = resetText.Substring(0, end);
+                if (token.EndsWith("重置", StringComparison.Ordinal))
+                    token = token.Substring(0, token.Length - 2);
+                return TryParseDate(token, out _);
+            }
+
+            return true;
         }
 
         private void FinishDialog(bool value)

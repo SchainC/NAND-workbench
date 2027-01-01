@@ -16,6 +16,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Workbench.Core.Common;
 using Workbench.Core.Contracts;
+using Workbench.Core.Tasks;
 using Workbench.Desktop.Dialogs;
 using Workbench.Desktop.Features;
 using Workbench.Desktop.Features.Bake;
@@ -36,26 +37,27 @@ namespace Workbench.Desktop.Shell
     public partial class MainWindow : Window
     {
         private const double ExpandedSidebarWidth = 172.0;
+        private const string LogCheckInProgress = "正在检查日志…";
 
         private readonly App? _app;
         private readonly WorkbenchServices _services;
         private readonly TaskUndoController _sharedUndo;
         private readonly DispatcherTimer _uiTimer;
+        private readonly DispatcherTimer _dueReminderTimer;
         private readonly Dictionary<WorkbenchPageId, FrameworkElement> _pageCache = new Dictionary<WorkbenchPageId, FrameworkElement>();
         private readonly Dictionary<WorkbenchPageId, RadioButton> _navButtons;
         private readonly List<ReminderPopupWindow> _openPopups = new List<ReminderPopupWindow>();
+        private readonly List<string> _reminderStripEntries = new List<string>();
         private readonly ObservableCollection<QuickJumpItem> _quickJumpItems = new ObservableCollection<QuickJumpItem>();
         private IInputElement? _quickJumpPrevFocus;
 
-        private Forms.ToolStripMenuItem? _trayThemeItem;
-        private Forms.ToolStripMenuItem? _trayMuteItem;
         private bool _uiTickPaused;
         private bool _manualBadgeOverride;
         private int _uiTickRunning;
         private bool _windowClosed;
-        private Forms.NotifyIcon? _trayIcon;
-        private System.Drawing.Icon? _trayIconHandle;
-        private bool _ownsTrayIconHandle;
+        private DateTimeOffset _reminderRetryAt;
+        private string? _reminderSaveStatus;
+        private ReminderPopupWindow? _duePopup;
         private HwndSource? _hwndSource;
         private bool _closingForExit;
         private bool _closePromptActive;
@@ -63,7 +65,9 @@ namespace Workbench.Desktop.Shell
         private bool _contentRenderedHandled;
         private double _firstFrameMs;
         private double _totalStartupMs;
+        internal UsageTraeAutoCheck TraeAutoCheck { get; }
         private readonly DispatcherTimer _syncTimer;
+        private DispatcherTimer? _startupSyncTimer;
         private CancellationTokenSource? _syncCts;
         private Task? _syncTask;
         private bool _syncRunning;
@@ -151,10 +155,10 @@ namespace Workbench.Desktop.Shell
             _sharedUndo = new TaskUndoController(_services.TaskCoordinator);
             StripView.Click += (_, _) =>
             {
-                StripPanel.Visibility = Visibility.Collapsed;
+                ClearReminderStrip();
                 NavigateToTodo(TaskFilterBucket.Overdue);
             };
-            StripOk.Click += (_, _) => StripPanel.Visibility = Visibility.Collapsed;
+            StripOk.Click += (_, _) => ClearReminderStrip();
             IsVisibleChanged += (_, _) =>
             {
                 if (!IsVisible) PauseUiTimer();
@@ -164,8 +168,12 @@ namespace Workbench.Desktop.Shell
             _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
             _uiTimer.Tick += OnUiTimerTick;
             _uiTimer.Start();
+            _dueReminderTimer = new DispatcherTimer(DispatcherPriority.Background);
+            _dueReminderTimer.Tick += OnDueReminderTimerTick;
 
             SyncStateDir = ResolveDefaultSyncStateDir();
+            TraeAutoCheck = new UsageTraeAutoCheck(_services.UsageStore, _services.TraeCredentialStore,
+                _services.TraeSyncService, SyncStateDir, Dispatcher);
             _syncTimer = new DispatcherTimer { Interval = GetClampedSyncInterval() };
             _syncTimer.Tick += OnSyncTimerTick;
             _syncTimer.Start();
@@ -180,7 +188,6 @@ namespace Workbench.Desktop.Shell
         public WorkbenchPageId CurrentPageId { get; private set; } = WorkbenchPageId.Overview;
         public bool SidebarCollapsed { get; private set; }
         public WorkbenchTheme CurrentTheme { get; private set; }
-        public bool NoTray { get; set; }
         public uint WakeMessageId { get; set; }
         public bool ConfirmCloseOnExit { get; set; } = true;
         public bool CloseToTrayPreference { get; private set; } = true;
@@ -190,6 +197,8 @@ namespace Workbench.Desktop.Shell
         public DispatcherTimer SyncTimer => _syncTimer;
         public string SyncStateDir { get; set; }
         public bool IsSyncRunning => _syncRunning;
+        internal bool HasActiveBackgroundTimers => _syncTimer.IsEnabled || _startupSyncTimer?.IsEnabled == true ||
+            _dueReminderTimer.IsEnabled || TraeAutoCheck.IsEnabled;
         public long SyncGeneration => _syncGeneration;
         public bool UiTimerPaused => _uiTickPaused;
         public int UiTimerTickCount { get; private set; }
@@ -198,17 +207,6 @@ namespace Workbench.Desktop.Shell
         public IReadOnlyList<ReminderPopupWindow> OpenPopups => _openPopups;
         public Border StripPanelControl => StripPanel;
         public TextBlock StripTextControl => StripText;
-
-        public bool NotifyMuted
-        {
-            get => _services.TaskCoordinator.State.Settings.NotifyMuted;
-            set
-            {
-                _services.TaskCoordinator.State.Settings.NotifyMuted = value;
-                try { _services.TaskCoordinator.Save(); } catch { }
-                if (_trayMuteItem != null) _trayMuteItem.Checked = value;
-            }
-        }
 
         public Func<WorkbenchPageId, FrameworkElement>? PageFactory { get; set; }
         public Action<WorkbenchPageId>? PageRefreshedHook { get; set; }
@@ -345,7 +343,6 @@ namespace Workbench.Desktop.Shell
             ThemeResources.SwapThemeSlot(Resources, theme);
             ThemeToggle.Content = theme == WorkbenchTheme.Light ? "深色主题" : "浅色主题";
             ThemeToggle.ToolTip = theme == WorkbenchTheme.Light ? "切换到深色主题" : "切换到浅色主题";
-            if (_trayThemeItem != null) _trayThemeItem.Text = ThemeToggle.Content.ToString();
             if (_pageCache.TryGetValue(WorkbenchPageId.Schedule, out FrameworkElement? cachedSchedule) &&
                 cachedSchedule is ScheduleView scheduleView)
             {
@@ -559,7 +556,10 @@ namespace Workbench.Desktop.Shell
             }
         }
 
-        public bool TryHandleShortcut(Key key, ModifierKeys modifiers)
+        public bool TryHandleShortcut(Key key, ModifierKeys modifiers) =>
+            TryHandleShortcut(key, modifiers, isRepeat: false);
+
+        internal bool TryHandleShortcut(Key key, ModifierKeys modifiers, bool isRepeat)
         {
             ModifierKeys mods = modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift);
 
@@ -603,6 +603,12 @@ namespace Workbench.Desktop.Shell
 
             if (mods == ModifierKeys.Control)
             {
+                if (key == Key.N)
+                {
+                    if (!isRepeat) CreateTaskFromShortcut();
+                    return true;
+                }
+
                 WorkbenchPageId? targetPage = key switch
                 {
                     Key.D1 or Key.NumPad1 => WorkbenchPageId.Overview,
@@ -676,98 +682,20 @@ namespace Workbench.Desktop.Shell
             }
         }
 
-        public void InitializeTrayIcon()
-        {
-            if (NoTray || _trayIcon != null) return;
-
-            try
-            {
-                System.Drawing.Icon? icon = LoadTrayIcon();
-                var menu = BuildTrayMenu();
-
-                _trayIcon = new Forms.NotifyIcon
-                {
-                    Text = "个人工作台",
-                    Icon = icon ?? System.Drawing.SystemIcons.Application,
-                    ContextMenuStrip = menu,
-                    Visible = true
-                };
-                _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
-            }
-            catch
-            {
-                _trayIcon = null;
-            }
-        }
-
-        public Forms.ContextMenuStrip BuildTrayMenu()
-        {
-            var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("打开个人工作台", null, (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray)));
-            menu.Items.Add("立即检查", null, (_, _) => Dispatcher.BeginInvoke(new Action(RunImmediateCheck)));
-
-            _trayThemeItem = new Forms.ToolStripMenuItem(CurrentTheme == WorkbenchTheme.Light ? "深色主题" : "浅色主题");
-            _trayThemeItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(ToggleTheme));
-            menu.Items.Add(_trayThemeItem);
-
-            _trayMuteItem = new Forms.ToolStripMenuItem("静音提醒") { Checked = NotifyMuted, CheckOnClick = false };
-            _trayMuteItem.Click += (_, _) =>
-            {
-                if (Dispatcher.CheckAccess())
-                {
-                    NotifyMuted = !NotifyMuted;
-                }
-                else
-                {
-                    Dispatcher.BeginInvoke(new Action(() => NotifyMuted = !NotifyMuted));
-                }
-            };
-            menu.Items.Add(_trayMuteItem);
-
-            menu.Items.Add("彻底退出", null, (_, _) => Dispatcher.BeginInvoke(new Action(RequestExit)));
-            return menu;
-        }
-
-        public void DisposeTrayIcon()
-        {
-            if (_trayIcon != null)
-            {
-                try
-                {
-                    _trayIcon.Visible = false;
-                    _trayIcon.ContextMenuStrip?.Dispose();
-                    _trayIcon.Dispose();
-                }
-                catch
-                {
-                }
-                _trayIcon = null;
-            }
-
-            if (_trayIconHandle != null)
-            {
-                if (_ownsTrayIconHandle)
-                {
-                    try { _trayIconHandle.Dispose(); } catch { }
-                }
-                _trayIconHandle = null;
-                _ownsTrayIconHandle = false;
-            }
-        }
-
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
             _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
             _hwndSource?.AddHook(WndProcHook);
             if (!NoTray) InitializeTrayIcon();
+            WakeDueReminderTimer();
         }
 
         protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
             base.OnPreviewKeyDown(e);
             Key actualKey = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
-            if (!e.Handled && TryHandleShortcut(actualKey, Keyboard.Modifiers))
+            if (!e.Handled && TryHandleShortcut(actualKey, Keyboard.Modifiers, e.IsRepeat))
             {
                 e.Handled = true;
             }
@@ -784,7 +712,7 @@ namespace Workbench.Desktop.Shell
             }
 
             if (WindowState == WindowState.Minimized) PauseUiTimer();
-            else if (_uiTickPaused) ResumeFromPause();
+            else if (IsVisible && _uiTickPaused) ResumeFromPause();
         }
 
         protected override void OnClosing(CancelEventArgs e)
@@ -799,7 +727,7 @@ namespace Workbench.Desktop.Shell
 
             if (!ConfirmCloseOnExit)
             {
-                if (CloseToTrayPreference && !NoTray)
+                if (CloseToTrayPreference && IsTrayIconCreated)
                 {
                     e.Cancel = true;
                     HideToTray();
@@ -812,7 +740,7 @@ namespace Workbench.Desktop.Shell
             _closePromptActive = true;
             try
             {
-                var dlg = new DialogCloseConfirmWindow { TrayAvailable = !NoTray };
+                var dlg = new DialogCloseConfirmWindow { TrayAvailable = IsTrayIconCreated };
                 DialogCloseChoice choice;
                 if (CloseConfirmChooser != null)
                 {
@@ -831,20 +759,14 @@ namespace Workbench.Desktop.Shell
                     : (dlg.Tag is DialogCloseConfirmWindow.DialogCloseDecision decision
                         ? decision.RememberChoice
                         : dlg.RememberChoice);
-                bool effectiveTray = choice == DialogCloseChoice.MinimizeToTray && !NoTray;
+                bool effectiveTray = choice == DialogCloseChoice.MinimizeToTray && IsTrayIconCreated;
                 if (remember)
                 {
-                    ConfirmCloseOnExit = false;
-                    CloseToTrayPreference = effectiveTray;
-                    try
+                    SaveTraySettings(settings =>
                     {
-                        _services.TaskCoordinator.State.Settings.ConfirmClose = false;
-                        _services.TaskCoordinator.State.Settings.CloseToTray = effectiveTray;
-                        _services.TaskCoordinator.Save();
-                    }
-                    catch
-                    {
-                    }
+                        settings.ConfirmClose = false;
+                        settings.CloseToTray = effectiveTray;
+                    });
                 }
 
                 if (effectiveTray)
@@ -867,7 +789,9 @@ namespace Workbench.Desktop.Shell
         protected override void OnClosed(EventArgs e)
         {
             _windowClosed = true;
+            TraeAutoCheck.Dispose();
             _quickJumpPrevFocus = null;
+            StopStartupLogCheck();
             _syncTimer.Stop();
             _syncTimer.Tick -= OnSyncTimerTick;
             _syncGeneration++;
@@ -875,6 +799,8 @@ namespace Workbench.Desktop.Shell
             try { _syncCts?.Cancel(); } catch { }
             _uiTimer.Stop();
             _uiTimer.Tick -= OnUiTimerTick;
+            _dueReminderTimer.Stop();
+            _dueReminderTimer.Tick -= OnDueReminderTimerTick;
             foreach (ReminderPopupWindow popup in _openPopups.ToList())
             {
                 try { popup.ClosePopup(); } catch { }
@@ -906,7 +832,7 @@ namespace Workbench.Desktop.Shell
 
         private async void OnMainWindowContentRendered(object? sender, EventArgs e)
         {
-            if (_contentRenderedHandled || _app == null) return;
+            if (_windowClosed || _contentRenderedHandled || _app == null) return;
             _contentRenderedHandled = true;
 
             double totalMs = _app.StartupWatch.Elapsed.TotalMilliseconds;
@@ -930,6 +856,15 @@ namespace Workbench.Desktop.Shell
                 _app.Shutdown(0);
                 return;
             }
+
+            if (GetCurrentLogRoots().Count > 0)
+            {
+                _startupSyncTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5.5) };
+                _startupSyncTimer.Tick += OnStartupLogCheckTick;
+                _startupSyncTimer.Start();
+            }
+
+            TraeAutoCheck.Start(initialDelay: TimeSpan.FromSeconds(7));
 
             if (_app.Options.AutoCloseMs > 0)
             {
@@ -1187,10 +1122,11 @@ namespace Workbench.Desktop.Shell
                         NavigateToTodoCallback = NavigateToTodo,
                         NavigatePageCallback = NavigateTo,
                         OpenBakeTaskCallback = OpenBakeInBakePage,
+                        OpenNandTaskCallback = OpenTask,
                         CheckNowCallback = RunImmediateCheck,
                         TaskDialogService = _services.TaskDialogService
                     };
-                    overview.TasksChanged += (_, _) => { if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal(); };
+                    overview.TasksChanged += OnTasksChanged;
                     return overview;
                 }
                 case WorkbenchPageId.Todo:
@@ -1198,11 +1134,11 @@ namespace Workbench.Desktop.Shell
                     var todo = new TodoView(_services, _sharedUndo)
                     {
                         OpenBakePageCallback = () => NavigateTo(WorkbenchPageId.Bake),
-                        NavigatePageCallback = NavigateTo,
                         OpenBakeTaskCallback = OpenBakeInBakePage,
+                        OpenNandTaskCallback = OpenTask,
                         TaskDialogService = _services.TaskDialogService
                     };
-                    todo.TasksChanged += (_, _) => { if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal(); };
+                    todo.TasksChanged += OnTasksChanged;
                     return todo;
                 }
                 case WorkbenchPageId.Bake:
@@ -1222,11 +1158,11 @@ namespace Workbench.Desktop.Shell
                         _services.FolderLauncher,
                         dataDir: _app?.Options.StateDir,
                         settingsChanged: UpdateSyncTimerInterval,
-                        syncNowCallback: RunImmediateCheck,
+                        syncNowCallback: CheckRemindersAndRefreshPage,
                         testNotifyCallback: ShowTestReminder,
                         closeBehaviorChangedCallback: SyncCloseBehaviorFromSettings,
                         remoteSourceService: _services.RemoteSourceService);
-                    settings.RequestSyncCheck = manual => { _ = TriggerSyncAsync(manual); };
+                    settings.RequestSyncCheck = RequestLogCheck;
                     settings.SettingsSaved += (_, _) => UpdateSyncTimerInterval();
                     return settings;
                 }
@@ -1258,7 +1194,7 @@ namespace Workbench.Desktop.Shell
                             overviewRefresh.RefreshPage();
                         if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
                             todoRefresh.RefreshPage();
-                        if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+                        OnTasksChanged(null, EventArgs.Empty);
                     };
                     return nand;
                 }
@@ -1273,7 +1209,8 @@ namespace Workbench.Desktop.Shell
                         _services.UsagePresentationEngine,
                         SyncStateDir,
                         _services.UsageDialogs,
-                        isAutomatedRun: _app == null || _app.Options.SmokeMode || !string.IsNullOrWhiteSpace(_app.Options.BenchOutPath));
+                        isAutomatedRun: _app == null || _app.Options.SmokeMode || !string.IsNullOrWhiteSpace(_app.Options.BenchOutPath),
+                        traeAutoCheck: TraeAutoCheck);
                 case WorkbenchPageId.Schedule:
                 {
                     var schedule = new ScheduleView(_services.ScheduleStore);
@@ -1312,22 +1249,20 @@ namespace Workbench.Desktop.Shell
             ITaskDialogService service = _services.TaskDialogService ?? new DefaultTaskDialogService();
             TaskModel? result = service.ShowEdit(this, task.Clone(), _services.TaskCoordinator.GetAllTags(true));
             if (result == null) return;
-            try
+            var coordinator = _services.TaskCoordinator;
+            bool saved = coordinator.TrySaveTaskChange(() =>
             {
-                bool exists = _services.TaskCoordinator.State.Tasks.Any(t => string.Equals(t.Id, result.Id, StringComparison.Ordinal));
-                if (exists) _services.TaskCoordinator.UpdateTask(result);
-                else _services.TaskCoordinator.AddTask(result);
-                _services.TaskCoordinator.Save();
-            }
-            catch
-            {
-            }
+                if (coordinator.State.Tasks.Any(t => t.Id == result.Id)) coordinator.UpdateTask(result);
+                else coordinator.AddTask(result);
+            }, out string message);
+            StatusText.Text = string.IsNullOrEmpty(message) ? "待办已保存" : message;
+            if (!saved) return;
 
             if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ov) && ov is IShellRefreshable overviewRefresh)
                 overviewRefresh.RefreshPage();
             if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
                 todoRefresh.RefreshPage();
-            if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+            OnTasksChanged(this, EventArgs.Empty);
         }
 
         private string ResolveDefaultSyncStateDir()
@@ -1359,8 +1294,37 @@ namespace Workbench.Desktop.Shell
 
         private void OnSyncTimerTick(object? sender, EventArgs e)
         {
-            if (_windowClosed || GetCurrentLogRoots().Count == 0) return;
-            _ = TriggerSyncAsync(false);
+            RequestLogCheck(manual: false);
+        }
+
+        private void OnStartupLogCheckTick(object? sender, EventArgs e)
+        {
+            StopStartupLogCheck();
+            RequestLogCheck(manual: false);
+        }
+
+        private void StopStartupLogCheck()
+        {
+            if (_startupSyncTimer == null) return;
+
+            _startupSyncTimer.Stop();
+            _startupSyncTimer.Tick -= OnStartupLogCheckTick;
+            _startupSyncTimer = null;
+        }
+
+        private void RequestLogCheck(bool manual)
+        {
+            if (_windowClosed) return;
+            if (GetCurrentLogRoots().Count == 0)
+            {
+                if (manual) ReportLogCheckFailure("请先在设置中添加至少一个日志目录。");
+                return;
+            }
+
+            if (manual && _reminderSaveStatus == null)
+                StatusText.Text = LogCheckInProgress;
+
+            _ = TriggerSyncAsync(manual);
         }
 
         public Task TriggerSyncAsync(bool manual)
@@ -1412,7 +1376,7 @@ namespace Workbench.Desktop.Shell
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _syncTask = completion.Task;
             _ = RunSyncCoreAsync(completion, roots, stateDir, stateSnapshot, cacheSnapshot, sourceFingerprint, gen, cts);
-            return _syncTask;
+            return completion.Task;
         }
 
         private List<string> GetCurrentLogRoots()
@@ -1458,7 +1422,10 @@ namespace Workbench.Desktop.Shell
                 {
                     if (!_windowClosed)
                     {
-                        InvokeOnUi(() => { if (!_windowClosed) StatusText.Text = "同步失败：" + ex.Message; });
+                        InvokeOnUi(() =>
+                        {
+                            if (!_windowClosed) ReportLogCheckFailure("同步失败：" + ex.Message);
+                        });
                     }
                     round = null;
                 }
@@ -1517,11 +1484,17 @@ namespace Workbench.Desktop.Shell
             }
             catch (Exception ex)
             {
-                StatusText.Text = "同步应用失败：" + ex.Message;
+                ReportLogCheckFailure("同步应用失败：" + ex.Message);
                 return;
             }
 
-            if (apply == null || _windowClosed || apply.IgnoredStale) return;
+            if (apply == null || _windowClosed) return;
+            if (apply.IgnoredStale)
+            {
+                if (StatusText.Text == LogCheckInProgress)
+                    StatusText.Text = "同步设置或待办已变更，请重新检查日志。";
+                return;
+            }
 
             SettingsView? cachedSettings = _pageCache.TryGetValue(WorkbenchPageId.Settings, out FrameworkElement? cachedSettingsElement)
                 ? cachedSettingsElement as SettingsView
@@ -1534,8 +1507,14 @@ namespace Workbench.Desktop.Shell
                 return;
             }
 
+            if (!round.Ok)
+                StatusText.Text = round.Message ?? round.Error ?? "日志检查失败";
+            else if (StatusText.Text == LogCheckInProgress)
+                StatusText.Text = $"已检查日志，更新 {apply.UpdatedTaskCount} 项待办。";
+
             if (apply.TaskStateChanged)
             {
+                WakeDueReminderTimer();
                 if (_pageCache.TryGetValue(WorkbenchPageId.Overview, out FrameworkElement? ov) && ov is IShellRefreshable overviewRefresh)
                     overviewRefresh.RefreshPage();
                 if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? td) && td is IShellRefreshable todoRefresh)
@@ -1550,8 +1529,7 @@ namespace Workbench.Desktop.Shell
                 foreach (ReminderNotificationItem item in apply.CompletionNotifications)
                 {
                     if (_windowClosed) break;
-                    if (!NotifyMuted && _services.TaskCoordinator.State.Settings.NotifyPopup)
-                        ShowReminderPopup(item);
+                    DispatchReminder(item);
                 }
             }
         }
@@ -1564,49 +1542,118 @@ namespace Workbench.Desktop.Shell
 
         private void RunImmediateCheck()
         {
-            if (_windowClosed) return;
-            DateTimeOffset now = DateTimeOffset.Now;
-            try
-            {
-                TaskTickResult tick = _services.TaskCoordinator.EvaluateTimeTick(now);
-                if (tick != null && tick.DueReminders.Count > 0) HandleDueReminders(tick.DueReminders, now);
-            }
-            catch
-            {
-            }
-
-            if (ActivePageView is IShellRefreshable refreshable) refreshable.RefreshPage();
-            if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
-            StatusText.Text = "已检查：" + DateTime.Now.ToString("HH:mm:ss");
+            CheckRemindersAndRefreshPage();
+            RequestLogCheck(manual: true);
         }
 
-        private void ShowTestReminder(string? taskId)
+        private void CheckRemindersAndRefreshPage()
         {
-            ShowReminderPopup(new ReminderNotificationItem
+            if (_windowClosed) return;
+            CheckDueReminders(DateTimeOffset.Now);
+
+            if (_uiTickPaused) return;
+            if (ActivePageView is IShellRefreshable refreshable) refreshable.RefreshPage();
+            if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+        }
+
+        private void ReportLogCheckFailure(string message)
+        {
+            StatusText.Text = _reminderSaveStatus ?? message;
+            if (_pageCache.TryGetValue(WorkbenchPageId.Settings, out FrameworkElement? page) && page is SettingsView settings)
             {
-                TaskId = taskId ?? string.Empty,
-                Title = "测试提醒",
-                TaskTitle = "测试提醒",
-                Status = "测试",
-                Detail = "这是一条来自设置页的通知预览卡片。"
-            });
+                settings.AppendMessage(message);
+            }
         }
 
         public void ShowReminderPopup(ReminderNotificationItem item)
         {
             if (_windowClosed || item == null) return;
-            var popup = new ReminderPopupWindow(item);
+            ShowReminderWindow(new ReminderPopupWindow(item));
+        }
+
+        private void ShowReminderWindow(ReminderPopupWindow popup)
+        {
             popup.LocateCallback = taskId =>
             {
                 if (!string.IsNullOrEmpty(taskId))
                 {
+                    RestoreFromTray();
                     NavigateToTodo(TaskFilterBucket.All);
-                    if (_pageCache[WorkbenchPageId.Todo] is TodoView todo) todo.FocusTaskById(taskId);
+                    if (_pageCache.TryGetValue(WorkbenchPageId.Todo, out FrameworkElement? view) && view is TodoView todo)
+                        todo.FocusTaskById(taskId);
                 }
             };
-            popup.Closed += (_, _) => _openPopups.Remove(popup);
-            _openPopups.Add(popup);
+            popup.Closed += (_, _) =>
+            {
+                _openPopups.Remove(popup);
+                if (_duePopup == popup) _duePopup = null;
+            };
             popup.ShowBottomRight();
+            _openPopups.Add(popup);
+        }
+
+        private void WakeDueReminderTimer()
+        {
+            if (_windowClosed || _hwndSource == null) return;
+            _dueReminderTimer.Interval = TimeSpan.FromMilliseconds(20);
+            _dueReminderTimer.Start();
+        }
+
+        private void OnTasksChanged(object? sender, EventArgs e)
+        {
+            if (!_manualBadgeOverride) UpdateBadgeFromCoordinatorInternal();
+            WakeDueReminderTimer();
+        }
+
+        private void OnDueReminderTimerTick(object? sender, EventArgs e)
+        {
+            if (_windowClosed) return;
+
+            DateTimeOffset now = DateTimeOffset.Now;
+            CheckDueReminders(now);
+
+            // Recheck periodically for clock changes and tasks added while the timer was waiting.
+            DateTimeOffset nextCheck = now.AddSeconds(5);
+            if (_reminderRetryAt > now)
+            {
+                nextCheck = _reminderRetryAt;
+            }
+            else
+            {
+                foreach (TaskModel task in _services.TaskCoordinator.State.Tasks)
+                {
+                    if (task == null || task.Done) continue;
+                    DateTimeOffset? due = ParseDueOrNull(task.Due);
+                    if (due.HasValue && due.Value > now && due.Value < nextCheck)
+                        nextCheck = due.Value;
+                }
+            }
+            _dueReminderTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(20, (nextCheck - DateTimeOffset.Now).TotalMilliseconds));
+        }
+
+        private void CheckDueReminders(DateTimeOffset now)
+        {
+            if (now < _reminderRetryAt) return;
+            List<TaskModel> dueReminders = _services.TaskCoordinator.GetDueReminders(now);
+            if (_signalledPendingReminders.Count > 0)
+                _signalledPendingReminders.IntersectWith(dueReminders.Select(task => (task.Id, task.Due)));
+            HandleDueReminders(dueReminders, now);
+        }
+
+        private bool CanShowDuePopup() => !NotifyMuted && _services.TaskCoordinator.State.Settings.NotifyPopup;
+
+        private void ClearReminderStrip()
+        {
+            _reminderStripEntries.Clear();
+            StripPanel.Visibility = Visibility.Collapsed;
+        }
+
+        private void ShowReminderStrip()
+        {
+            if (_uiTickPaused || _reminderStripEntries.Count == 0) return;
+            StripText.Text = "到期提醒（" + _reminderStripEntries.Count + "）：" + string.Join("、", _reminderStripEntries);
+            StripText.ToolTip = StripText.Text;
+            StripPanel.Visibility = Visibility.Visible;
         }
 
         private void OnUiTimerTick(object? sender, EventArgs e)
@@ -1619,6 +1666,7 @@ namespace Workbench.Desktop.Shell
         {
             _uiTickPaused = true;
             _uiTimer.Stop();
+            WakeDueReminderTimer();
         }
 
         private void ResumeFromPause()
@@ -1626,12 +1674,14 @@ namespace Workbench.Desktop.Shell
             if (_windowClosed) return;
             _uiTickPaused = false;
             RunUiTimerTick(DateTimeOffset.Now);
+            ShowReminderStrip();
+            if (_reminderSaveStatus != null) StatusText.Text = _reminderSaveStatus;
             if (!_uiTimer.IsEnabled) _uiTimer.Start();
         }
 
         public void RunUiTimerTick(DateTimeOffset now)
         {
-            if (_windowClosed || _uiTickRunning != 0) return;
+            if (_windowClosed || _uiTickPaused || _uiTickRunning != 0) return;
             _uiTickRunning++;
             try
             {
@@ -1673,30 +1723,87 @@ namespace Workbench.Desktop.Shell
 
         private void HandleDueReminders(IReadOnlyList<TaskModel> dueReminders, DateTimeOffset now)
         {
-            var names = new List<string>();
-            foreach (TaskModel t in dueReminders)
+            bool showPopup = CanShowDuePopup();
+            if (dueReminders.Count == 0 || now < _reminderRetryAt) return;
+            if (_uiTickPaused && !showPopup)
             {
-                DateTimeOffset? due = ParseDueOrNull(t.Due);
-                string stamp = due?.LocalDateTime.ToString("MM-dd HH:mm") ?? now.LocalDateTime.ToString("MM-dd HH:mm");
-                names.Add(t.Title + "（" + stamp + "）");
+                SignalPendingDueReminders(dueReminders);
+                return;
             }
-            StripText.Text = "到期提醒（" + dueReminders.Count + "）：" + string.Join("、", names);
-            StripPanel.Visibility = Visibility.Visible;
-            try { _services.TaskCoordinator.RegisterShownReminders(dueReminders, now); } catch { }
 
-            if (!NotifyMuted && _services.TaskCoordinator.State.Settings.NotifyPopup)
+            ITaskStateCoordinator coordinator = _services.TaskCoordinator;
+            Dictionary<string, string> shown = coordinator.State.Shown;
+            var previous = new Dictionary<string, string>(shown, shown.Comparer);
+            string? saveStatus = null;
+            try
             {
-                TaskModel first = dueReminders[0];
-                string detail = "到期时间：" + (ParseDueOrNull(first.Due)?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? string.Empty);
-                ShowReminderPopup(new ReminderNotificationItem
-                {
-                    TaskId = first.Id,
-                    Title = first.Title,
-                    TaskTitle = first.Title,
-                    Status = "到期",
-                    Detail = detail
-                });
+                coordinator.RegisterShownReminders(dueReminders, now);
+                coordinator.Save();
             }
+            catch (Exception ex)
+            {
+                if (!TaskStateStore.WasPrimaryWritten(ex))
+                {
+                    // Registration also prunes old entries, so restore the entire dictionary on failure.
+                    shown.Clear();
+                    foreach (KeyValuePair<string, string> entry in previous) shown.Add(entry.Key, entry.Value);
+                    _reminderRetryAt = now.AddSeconds(2);
+                    SetReminderSaveStatus("到期提醒保存失败，将自动重试：" + ex.Message);
+                    return;
+                }
+                saveStatus = ex.Message;
+            }
+
+            _reminderRetryAt = DateTimeOffset.MinValue;
+            SetReminderSaveStatus(saveStatus);
+
+            var popupItems = new List<ReminderNotificationItem>();
+            foreach (TaskModel task in dueReminders)
+            {
+                DateTime displayDue = (ParseDueOrNull(task.Due) ?? now).LocalDateTime;
+                _reminderStripEntries.Add(task.Title + "（" + displayDue.ToString("MM-dd HH:mm") + "）");
+                if (showPopup)
+                {
+                    popupItems.Add(new ReminderNotificationItem
+                    {
+                        TaskId = task.Id,
+                        Title = task.Title,
+                        TaskTitle = task.Title,
+                        Status = "到期",
+                        Detail = "到期时间：" + displayDue.ToString("yyyy-MM-dd HH:mm")
+                    });
+                }
+            }
+            ShowReminderStrip();
+            if (popupItems.Count > 0) ShowDuePopup(popupItems);
+
+            TaskModel[] unsignalled = dueReminders.Where(task => !_signalledPendingReminders.Remove((task.Id, task.Due))).ToArray();
+            if (unsignalled.Length > 0) SignalDueReminderBatch(unsignalled);
+        }
+
+        private void ShowDuePopup(IReadOnlyList<ReminderNotificationItem> popupItems)
+        {
+            if (_duePopup != null)
+            {
+                _duePopup.AppendDueReminders(popupItems);
+                return;
+            }
+
+            var popup = new ReminderPopupWindow(popupItems[0]);
+            if (popupItems.Count > 1) popup.AppendDueReminders(popupItems.Skip(1));
+            ShowReminderWindow(popup);
+            _duePopup = popup;
+        }
+
+        private void SetReminderSaveStatus(string? status)
+        {
+            if (!_uiTickPaused)
+            {
+                if (status != null) StatusText.Text = status;
+                else if (_reminderSaveStatus != null && StatusText.Text == _reminderSaveStatus)
+                    StatusText.Text = "到期提醒已保存";
+            }
+            _reminderSaveStatus = status;
         }
 
         private void UpdateBadgeFromCoordinatorInternal()

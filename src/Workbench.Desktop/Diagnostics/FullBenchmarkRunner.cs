@@ -1405,9 +1405,8 @@ namespace Workbench.Desktop.Diagnostics
                 usedBlocks.ViewModel.ExcelPath == priorExcel &&
                 usedBlocks.ViewModel.StatusText == priorUsedBlocksStatus;
             var trae = GetPrivateField<UsageTraeGuideController>(usage, "_trae")!;
-            bool timersStopped = !window.UiTimer.IsEnabled && !window.SyncTimer.IsEnabled && !window.IsSyncRunning &&
+            bool timersStopped = !window.UiTimer.IsEnabled && !window.HasActiveBackgroundTimers && !window.IsSyncRunning &&
                 !links.ViewModel.SearchDebounceTimer.IsEnabled && !links.ViewModel.LaunchTimer.IsEnabled &&
-                GetPrivateField<DispatcherTimer>(trae, "_autoCheckTimer")?.IsEnabled != true &&
                 GetPrivateField<Task>(trae, "_activeTask") == null;
             return (cancelled, stateIntact, timersStopped);
         }

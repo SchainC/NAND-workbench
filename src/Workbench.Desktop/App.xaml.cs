@@ -114,6 +114,9 @@ namespace Workbench.Desktop
         private readonly Stopwatch _startupWatch = Stopwatch.StartNew();
         private CrossSessionLockCoordinator? _lockCoordinator;
         private uint _wakeMessageId;
+        private string[] _launchArguments = Array.Empty<string>();
+        private string _launchWorkingDirectory = string.Empty;
+        private ProcessStartInfo? _restartStartInfo;
 
         public PrototypeLaunchOptions Options { get; private set; } = new PrototypeLaunchOptions();
         public WorkbenchTheme CurrentTheme { get; private set; } = WorkbenchTheme.Light;
@@ -122,6 +125,8 @@ namespace Workbench.Desktop
         public double AppInitMs { get; private set; }
         public double MainWindowBamlMs { get; private set; }
         public Stopwatch StartupWatch => _startupWatch;
+        internal bool CanRestart => !Options.SmokeMode && Options.AutoCloseMs == 0 &&
+            string.IsNullOrWhiteSpace(Options.BenchOutPath);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint RegisterWindowMessage(string lpString);
@@ -133,6 +138,8 @@ namespace Workbench.Desktop
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            _launchArguments = (string[])e.Args.Clone();
+            _launchWorkingDirectory = Environment.CurrentDirectory;
             AtomicJsonWriter.EnsureGbkCodePageRegistered();
             string? envStateDir = Environment.GetEnvironmentVariable(StartupPathGuard.StateDirEnvironmentVariable);
             StartupPathCheckResult check;
@@ -200,6 +207,33 @@ namespace Workbench.Desktop
             ApplyTheme(theme == PrototypeTheme.Dark ? WorkbenchTheme.Dark : WorkbenchTheme.Light);
         }
 
+        internal void QueueRestart()
+        {
+            string? processPath = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(processPath) || !File.Exists(processPath))
+                throw new InvalidOperationException("无法找到当前工作台的启动程序。");
+
+            _restartStartInfo = CreateRestartStartInfo(processPath, typeof(App).Assembly.Location, _launchArguments,
+                _launchWorkingDirectory, Options.StateDir);
+        }
+
+        internal static ProcessStartInfo CreateRestartStartInfo(string processPath, string assemblyPath,
+            string[] arguments, string workingDirectory, string stateDir)
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = processPath,
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                info.ArgumentList.Add(assemblyPath);
+            foreach (string argument in arguments) info.ArgumentList.Add(argument);
+            info.Environment[StartupPathGuard.StateDirEnvironmentVariable] = stateDir;
+            return info;
+        }
+
         protected override void OnExit(ExitEventArgs e)
         {
             try { Services?.Dispose(); } catch { }
@@ -207,6 +241,19 @@ namespace Workbench.Desktop
             _lockCoordinator = null;
 
             base.OnExit(e);
+
+            if (_restartStartInfo != null)
+            {
+                try
+                {
+                    using Process? restarted = Process.Start(_restartStartInfo);
+                    if (restarted == null) throw new InvalidOperationException("未能启动工作台。");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("重新启动失败：" + ex.Message, "个人工作台", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
         }
     }
 }

@@ -27,10 +27,10 @@ public sealed class UsageViewModel
         _scanner = scanner;
         _presentation = presentation;
         IsAutomatedRun = automated;
-        string directory = Path.Combine(stateDir, "usage");
-        DbPath = Path.Combine(directory, "usage.db");
-        SettingsPath = Path.Combine(directory, "settings.json");
-        BrowserProfilePath = Path.Combine(directory, "trae-browser-profile");
+        var paths = new UsagePaths(stateDir);
+        DbPath = paths.DbPath;
+        SettingsPath = paths.SettingsPath;
+        BrowserProfilePath = paths.BrowserProfilePath;
         Settings = new UsageSettingsData();
     }
 
@@ -96,10 +96,19 @@ public sealed class UsageViewModel
     internal void SetSelection(DateTime? date, bool extend)
     {
         date = date?.Date;
-        if (!extend || !_anchor.HasValue || !date.HasValue)
-            _anchor = date;
-        Query.SelectionStart = _anchor < date ? _anchor : date;
-        Query.SelectionEnd = _anchor > date ? _anchor : date;
+        if (!date.HasValue || (!extend && Query.SelectionStart == date && Query.SelectionEnd == date))
+        {
+            _anchor = null;
+            Query.SelectionStart = null;
+            Query.SelectionEnd = null;
+        }
+        else
+        {
+            if (!extend || !_anchor.HasValue)
+                _anchor = date;
+            Query.SelectionStart = _anchor < date ? _anchor : date;
+            Query.SelectionEnd = _anchor > date ? _anchor : date;
+        }
         ResetPages();
     }
 
@@ -182,7 +191,8 @@ public sealed class UsageViewModel
 
             cancellationToken.ThrowIfCancellationRequested();
             string? errorStatus = queryError ?? initError;
-            string effectiveStatus = errorStatus ?? status;
+            string normalStatus = IsPageQueryErrorStatus(status) ? string.Empty : status;
+            string effectiveStatus = errorStatus ?? normalStatus;
             UsagePresentationSnapshot snapshot = _presentation.BuildPresentation(
                 data, quota, query, metricKey, syncAt, effectiveStatus, busy, traeState, now);
             int effectivePage = Math.Clamp(snapshot.Page, 1, Math.Max(1, snapshot.TotalPages));
@@ -216,8 +226,13 @@ public sealed class UsageViewModel
 
         _data = result.Data;
         Quota = result.Quota;
-        if (result.ErrorStatus != null && string.Equals(Status, result.CapturedStatus, StringComparison.Ordinal))
-            Status = result.ErrorStatus;
+        if (string.Equals(Status, result.CapturedStatus, StringComparison.Ordinal))
+        {
+            if (result.ErrorStatus != null)
+                Status = result.ErrorStatus;
+            else if (IsPageQueryErrorStatus(Status))
+                Status = string.Empty;
+        }
 
         Query.Page = result.Page;
         if (!string.Equals(MetricKey, result.MetricKey, StringComparison.Ordinal) ||
@@ -371,6 +386,10 @@ public sealed class UsageViewModel
         Status = outcome.Warnings.Count > 0 ? "Claude 用量已同步，部分日志未能读取。" : "Claude 用量已同步。";
         return outcome.Rows.Count > 0;
     }
+
+    private static bool IsPageQueryErrorStatus(string? status) =>
+        string.Equals(status, "无法读取本地用量数据。", StringComparison.Ordinal) ||
+        string.Equals(status, "无法打开本地用量数据。", StringComparison.Ordinal);
 
     private void EnsureDbInitializedCore()
     {

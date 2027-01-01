@@ -19,8 +19,31 @@
           <TextBlock x:Name="PopupStatus" Text="到期" FontSize="11" Foreground="{DynamicResource Brush.Accent}"/>
         </Border>
       </Grid>
-      <TextBlock x:Name="PopupTitle" Text="" Style="{StaticResource Text.H2}" TextWrapping="Wrap" Margin="0,8,0,6"/>
-      <TextBlock x:Name="PopupDetail" Text="" Style="{StaticResource Text.Wrap}" TextWrapping="Wrap"/>
+      <StackPanel x:Name="PopupSingle">
+        <TextBlock x:Name="PopupTitle" Text="" Style="{StaticResource Text.H2}" TextWrapping="Wrap" Margin="0,8,0,6"/>
+        <TextBlock x:Name="PopupDetail" Text="" Style="{StaticResource Text.Wrap}" TextWrapping="Wrap"/>
+      </StackPanel>
+      <ScrollViewer x:Name="PopupBatch" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+        <ItemsControl x:Name="PopupBatchItems">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Grid Margin="0,4">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,8,0">
+                  <TextBlock Text="{Binding TaskTitle}" Style="{StaticResource Text.Body}" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="BatchLocate" Grid.Column="1" Content="定位任务" Style="{StaticResource Button.Primary}"
+                        AutomationProperties.Name="{Binding TaskTitle, StringFormat='定位任务：{0}'}"
+                        Click="OnBatchLocateClick"/>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
         <Button x:Name="PopupDismiss" Content="知道了" Style="{StaticResource Button.Base}" MinWidth="76" Margin="0,0,8,0"/>
         <Button x:Name="PopupLocate" Content="定位任务" Style="{StaticResource Button.Primary}" MinWidth="86"/>

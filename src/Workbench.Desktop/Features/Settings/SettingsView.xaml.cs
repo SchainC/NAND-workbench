@@ -26,7 +26,7 @@ namespace Workbench.Desktop.Features.Settings
         private readonly string _dataDir;
         private readonly Action? _settingsChanged;
         private readonly Action? _syncNowCallback;
-        private readonly Action<string?>? _testNotifyCallback;
+        private readonly Func<string?, string>? _testNotifyCallback;
         private readonly Action? _closeBehaviorChangedCallback;
         private readonly List<string> _messages = new List<string>();
         private bool _initializing;
@@ -73,7 +73,7 @@ namespace Workbench.Desktop.Features.Settings
             string? dataDir = null,
             Action? settingsChanged = null,
             Action? syncNowCallback = null,
-            Action<string?>? testNotifyCallback = null,
+            Func<string?, string>? testNotifyCallback = null,
             Action? closeBehaviorChangedCallback = null,
             IRemoteSourceService? remoteSourceService = null)
         {
@@ -109,10 +109,7 @@ namespace Workbench.Desktop.Features.Settings
                 SettingsPlanRoot.Text = s.PlanRoot ?? string.Empty;
                 SettingsSyncMinutes.Text = s.SyncMinutes.ToString(CultureInfo.InvariantCulture);
                 SettingsAutoArchiveOnDone.IsChecked = s.AutoArchiveOnDone;
-                SettingsCloseBehavior.SelectedIndex = s.ConfirmClose ? 0 : (s.CloseToTray ? 1 : 2);
-                SettingsNotifyPopup.IsChecked = s.NotifyPopup;
-                SettingsNotifyFlash.IsChecked = s.NotifyFlash;
-                SettingsNotifyBalloon.IsChecked = s.NotifyBalloon;
+                UpdateShellSettingsInPlace();
                 SettingsDataPath.Text = "数据位置：" + _dataDir;
                 UpdateRecoveryBanner();
                 UpdateLastSyncText();
@@ -212,58 +209,31 @@ namespace Workbench.Desktop.Features.Settings
             {
                 if (_initializing || _disposed) return;
                 string tag = (SettingsCloseBehavior.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Ask";
-                WorkbenchSettingsModel s = _coordinator.State.Settings;
-                if (tag == "Tray")
+                SaveShellSetting(settings =>
                 {
-                    s.ConfirmClose = false;
-                    s.CloseToTray = true;
-                }
-                else if (tag == "Exit")
-                {
-                    s.ConfirmClose = false;
-                    s.CloseToTray = false;
-                }
-                else
-                {
-                    s.ConfirmClose = true;
-                    s.CloseToTray = true;
-                }
-                TrySaveSettings();
+                    settings.ConfirmClose = tag == "Ask";
+                    settings.CloseToTray = tag != "Exit";
+                });
                 _closeBehaviorChangedCallback?.Invoke();
                 CloseBehaviorChanged?.Invoke(this, EventArgs.Empty);
-                _settingsChanged?.Invoke();
             };
 
             SettingsNotifyPopup.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyPopup = SettingsNotifyPopup.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyPopup = SettingsNotifyPopup.IsChecked == true);
             };
             SettingsNotifyFlash.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyFlash = SettingsNotifyFlash.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyFlash = SettingsNotifyFlash.IsChecked == true);
             };
             SettingsNotifyBalloon.Click += (_, _) =>
             {
-                _coordinator.State.Settings.NotifyBalloon = SettingsNotifyBalloon.IsChecked == true;
-                TrySaveSettings();
-                _settingsChanged?.Invoke();
+                SaveShellSetting(settings => settings.NotifyBalloon = SettingsNotifyBalloon.IsChecked == true);
             };
 
             SettingsTestNotify.Click += (_, _) =>
             {
-                if (_testNotifyCallback != null)
-                {
-                    _testNotifyCallback(null);
-                    AppendMessage("已发送测试提醒。");
-                }
-                else
-                {
-                    AppendMessage("已触发测试提醒（未配置提醒回调）。");
-                }
+                AppendMessage(_testNotifyCallback?.Invoke(null) ?? "未配置测试提醒。");
             };
 
             SettingsOpenData.Click += (_, _) =>
@@ -729,6 +699,33 @@ namespace Workbench.Desktop.Features.Settings
             while (_messages.Count > 200) _messages.RemoveAt(0);
             SettingsMessages.Text = string.Join(Environment.NewLine, _messages);
             SettingsMessages.ScrollToEnd();
+        }
+
+        internal void UpdateShellSettingsInPlace()
+        {
+            bool wasInitializing = _initializing;
+            _initializing = true;
+            try
+            {
+                WorkbenchSettingsModel settings = _coordinator.State.Settings;
+                SettingsCloseBehavior.SelectedIndex = settings.ConfirmClose ? 0 : (settings.CloseToTray ? 1 : 2);
+                SettingsNotifyPopup.IsChecked = settings.NotifyPopup;
+                SettingsNotifyFlash.IsChecked = settings.NotifyFlash;
+                SettingsNotifyBalloon.IsChecked = settings.NotifyBalloon;
+            }
+            finally
+            {
+                _initializing = wasInitializing;
+            }
+        }
+
+        private void SaveShellSetting(Action<WorkbenchSettingsModel> change)
+        {
+            if (_initializing || _disposed) return;
+            string? message = ShellSettingsSave.TrySave(_coordinator, change);
+            UpdateShellSettingsInPlace();
+            if (message != null) AppendMessage(message);
+            _settingsChanged?.Invoke();
         }
 
         private bool TrySaveSettings()

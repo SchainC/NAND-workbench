@@ -13,15 +13,29 @@ internal sealed class UsageChartRenderer(Grid axis, UniformGrid plot, UniformGri
         axis.Children.Clear();
         plot.Children.Clear();
         labels.Children.Clear();
+        string bottomText = data.ChartYAxisLabels.Count > 0 ? data.ChartYAxisLabels[0] : "—";
+        string topText = data.ChartYAxisLabels.Count > 2 ? data.ChartYAxisLabels[2] : "—";
         for (int index = 0; index < 3; index++)
         {
-            var label = MakeLabel(index < data.ChartYAxisLabels.Count ? data.ChartYAxisLabels[index] : "—");
+            string text = index < data.ChartYAxisLabels.Count ? data.ChartYAxisLabels[index] : "—";
+            bool show = index switch
+            {
+                0 => true,
+                1 => !string.IsNullOrEmpty(text) &&
+                     !string.Equals(text, bottomText, StringComparison.Ordinal) &&
+                     !string.Equals(text, topText, StringComparison.Ordinal),
+                _ => !string.IsNullOrEmpty(text) &&
+                     !string.Equals(text, bottomText, StringComparison.Ordinal)
+            };
+            var label = MakeLabel(show ? text : string.Empty);
             label.VerticalAlignment = index switch
             {
-                0 => VerticalAlignment.Top,
+                0 => VerticalAlignment.Bottom,
                 1 => VerticalAlignment.Center,
-                _ => VerticalAlignment.Bottom
+                _ => VerticalAlignment.Top
             };
+            if (!show)
+                label.Visibility = Visibility.Collapsed;
             axis.Children.Add(label);
         }
 
