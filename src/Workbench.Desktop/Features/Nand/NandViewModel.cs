@@ -172,7 +172,7 @@ namespace Workbench.Desktop.Features.Nand
                     if (seg.Relation == "NewSegment") firstActive = seg;
                 }
                 string k = $"{data.Die ?? string.Empty}|{data.PlanHash ?? string.Empty}|{firstActive.SessionPath}";
-                if (!string.Equals(k, key, StringComparison.Ordinal)) continue;
+                if (!string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) continue;
                 if (t.Archived != true && !t.Done) return t;
                 if (match == null || (match.Archived == true && t.Archived != true)) match = t;
             }

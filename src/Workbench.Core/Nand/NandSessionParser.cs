@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Workbench.Core.Contracts;
 
 namespace Workbench.Core.Nand
@@ -212,8 +213,9 @@ namespace Workbench.Core.Nand
             }
         }
 
-        internal static SessionParseIndex Parse(string? text, IReadOnlyList<NandPlanStep> steps)
+        internal static SessionParseIndex Parse(string? text, IReadOnlyList<NandPlanStep> steps, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var aliases = new Dictionary<string, List<StepAlias>>(StringComparer.OrdinalIgnoreCase);
             var folderOwners = new Dictionary<string, List<(NandPlanStep Step, int Position)>>(StringComparer.OrdinalIgnoreCase);
 
@@ -275,6 +277,7 @@ namespace Workbench.Core.Nand
 
             while (match.Success)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string name = match.Groups[3].Value;
                 if (aliases.TryGetValue(name, out List<StepAlias>? candidates))
                 {
@@ -520,10 +523,12 @@ namespace Workbench.Core.Nand
         internal static SessionParseIndex GetSessionRecords(
             NandSessionData session,
             NandPlanModel plan,
-            Dictionary<string, NandAddressRanges>? blockMaps = null)
+            Dictionary<string, NandAddressRanges>? blockMaps = null,
+            CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             blockMaps ??= new Dictionary<string, NandAddressRanges>(StringComparer.OrdinalIgnoreCase);
-            SessionParseIndex index = Parse(session.Text, plan.Steps);
+            SessionParseIndex index = Parse(session.Text, plan.Steps, cancellationToken);
             string scriptLeaf = string.IsNullOrEmpty(session.Script) ? string.Empty : SafeGetFileName(session.Script);
             if (!index.Trusted || string.IsNullOrEmpty(scriptLeaf) || !string.Equals(scriptLeaf, plan.Name, StringComparison.OrdinalIgnoreCase))
             {
@@ -543,6 +548,7 @@ namespace Workbench.Core.Nand
             var candidates = new Dictionary<string, BlockMapCandidate>(StringComparer.OrdinalIgnoreCase);
             foreach (NandPlanStep step in plan.Steps)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!step.MapAnchor || !string.IsNullOrEmpty(step.WorkIssue))
                 {
                     continue;
@@ -606,6 +612,7 @@ namespace Workbench.Core.Nand
             var effectiveSteps = new List<NandPlanStep>(plan.Steps.Count);
             foreach (NandPlanStep step in plan.Steps)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!string.IsNullOrEmpty(step.Layout) && blockMaps.TryGetValue(step.Layout, out NandAddressRanges? mapped))
                 {
                     effectiveSteps.Add(step.WithBlockRanges(mapped));
@@ -616,7 +623,7 @@ namespace Workbench.Core.Nand
                 }
             }
 
-            index = Parse(session.Text, effectiveSteps);
+            index = Parse(session.Text, effectiveSteps, cancellationToken);
             index.Remapped = true;
             return index;
         }
@@ -625,8 +632,10 @@ namespace Workbench.Core.Nand
             string? text,
             string name,
             CycleProgressData cycleProgress,
-            int targetIndex)
+            int targetIndex,
+            CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var states = new Dictionary<string, (HashSet<long> Seen, int Count)>(StringComparer.OrdinalIgnoreCase);
             var found = new Dictionary<string, CycleCheckpointPoint>(StringComparer.OrdinalIgnoreCase);
             foreach (string block in cycleProgress.Order)
@@ -637,6 +646,7 @@ namespace Workbench.Core.Nand
             Match m = EventRegex.Match(text ?? string.Empty);
             while (m.Success)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (string.Equals(m.Groups[3].Value, name, StringComparison.OrdinalIgnoreCase))
                 {
                     string payload = m.Groups[4].Value;
@@ -735,8 +745,11 @@ namespace Workbench.Core.Nand
             GbkEncoding = Encoding.GetEncoding(936);
         }
 
-        public NandSessionHeader ReadHeader(string path)
+        public NandSessionHeader ReadHeader(string path) => ReadHeader(path, CancellationToken.None);
+
+        public NandSessionHeader ReadHeader(string path, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))
             {
                 throw new ArgumentException("session 路径不能为空。", nameof(path));
@@ -754,12 +767,15 @@ namespace Workbench.Core.Nand
                 FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
             byte[] head = new byte[PrefixBufferSize];
-            int count = ReadPrefix(fs, head);
+            int count = ReadPrefix(fs, head, cancellationToken);
             return ParseHeader(fullPath, head, count, count < fs.Length);
         }
 
-        public NandSessionData ReadSession(string path)
+        public NandSessionData ReadSession(string path) => ReadSession(path, CancellationToken.None);
+
+        public NandSessionData ReadSession(string path, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))
             {
                 throw new ArgumentException("session 路径不能为空。", nameof(path));
@@ -783,17 +799,27 @@ namespace Workbench.Core.Nand
             {
                 length = fs.Length;
                 byte[] head = new byte[PrefixBufferSize];
-                int count = ReadPrefix(fs, head);
+                int count = ReadPrefix(fs, head, cancellationToken);
                 metadata = ParseHeader(fullPath, head, count, count < fs.Length);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // Replay the already-read header bytes in front of the live stream so body UTF-8/BOM handling is preserved.
                 using var sr = new StreamReader(
                     new SessionPrefixStream(fs, head, count),
                     Encoding.UTF8,
                     detectEncodingFromByteOrderMarks: true);
-                text = sr.ReadToEnd();
+                var builder = new StringBuilder();
+                var chars = new char[8192];
+                int readChars;
+                while ((readChars = sr.Read(chars, 0, chars.Length)) > 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    builder.Append(chars, 0, readChars);
+                }
+                text = builder.ToString();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             DateTime writeTime = File.GetLastWriteTime(fullPath);
 
             // Trailing record without newline: if residual tokens remain after stripping complete tags, ignore it.
@@ -817,6 +843,7 @@ namespace Workbench.Core.Nand
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             DateTime? firstTime = null;
             DateTime? lastTime = null;
             Match first = FirstEventRegex.Match(scan);
@@ -825,6 +852,7 @@ namespace Workbench.Core.Nand
                 firstTime = parsedFirst;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (scan.Length > 0)
             {
                 Match last = LastEventRegex.Match(scan);
@@ -945,11 +973,12 @@ namespace Workbench.Core.Nand
             return null;
         }
 
-        private static int ReadPrefix(Stream stream, byte[] buffer)
+        private static int ReadPrefix(Stream stream, byte[] buffer, CancellationToken cancellationToken = default)
         {
             int totalRead = 0;
             while (totalRead < buffer.Length)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int read = stream.Read(buffer, totalRead, buffer.Length - totalRead);
                 if (read <= 0)
                 {

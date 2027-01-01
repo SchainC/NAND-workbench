@@ -243,7 +243,18 @@ namespace Workbench.Core.Nand
             IReadOnlyDictionary<string, double>? estimates = null,
             string? flowCode = null,
             double externalWaitMinutes = 0.0,
-            string externalWaitLabel = "计划等待")
+            string externalWaitLabel = "计划等待") =>
+            CalculateTiming(plan, segments, now, estimates, flowCode, externalWaitMinutes, externalWaitLabel, CancellationToken.None);
+
+        public NandTimingResult CalculateTiming(
+            NandPlanModel plan,
+            IReadOnlyList<NandSegmentInput> segments,
+            DateTime now,
+            IReadOnlyDictionary<string, double>? estimates,
+            string? flowCode,
+            double externalWaitMinutes,
+            string externalWaitLabel,
+            CancellationToken cancellationToken)
         {
             if (plan == null) throw new ArgumentNullException(nameof(plan));
             if (segments == null || segments.Count == 0)
@@ -251,8 +262,11 @@ namespace Workbench.Core.Nand
                 throw new InvalidOperationException("没有 session");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             foreach (NandSegmentInput seg in segments)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!string.IsNullOrEmpty(seg.PlanError))
                 {
                     throw new InvalidOperationException(seg.PlanError);
@@ -291,6 +305,7 @@ namespace Workbench.Core.Nand
             NandPlanModel activePlan = chain[0].Plan ?? plan;
             foreach (NandSegmentInput seg in chain)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (seg.Plan != null && !string.Equals(seg.Plan.Sha256, activePlan.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     diagnostics.Add($"续跑段 {seg.Session.Name} 使用的 JSON 与前段不同，请确认是否应为「新脚本段」");
@@ -302,6 +317,7 @@ namespace Workbench.Core.Nand
             bool hasMissingDie = false;
             foreach (NandSegmentInput seg in segments)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string? d = seg.Session.Die;
                 if (string.IsNullOrEmpty(d))
                 {
@@ -329,7 +345,15 @@ namespace Workbench.Core.Nand
                 NandPlanModel? oldPlan = previous[0].Plan ?? previous[0].BasePlan;
                 if (oldPlan != null)
                 {
-                    NandTimingResult oldTiming = CalculateTiming(oldPlan, previous, now);
+                    NandTimingResult oldTiming = CalculateTiming(
+                        oldPlan,
+                        previous,
+                        now,
+                        estimates: null,
+                        flowCode: null,
+                        externalWaitMinutes: 0.0,
+                        externalWaitLabel: "计划等待",
+                        cancellationToken: cancellationToken);
                     history = oldTiming.Stages;
                     if (!oldTiming.ParseTrusted)
                     {
@@ -357,7 +381,8 @@ namespace Workbench.Core.Nand
             var blockMaps = new Dictionary<string, NandAddressRanges>(StringComparer.OrdinalIgnoreCase);
             foreach (NandSegmentInput seg in chain)
             {
-                SessionParseIndex index = NandSessionRecordParser.GetSessionRecords(seg.Session, activePlan, blockMaps);
+                cancellationToken.ThrowIfCancellationRequested();
+                SessionParseIndex index = NandSessionRecordParser.GetSessionRecords(seg.Session, activePlan, blockMaps, cancellationToken);
                 if (index.Remapped)
                 {
                     diagnostics.Add($"{seg.Session.Name} 使用了不同的 Block 地址，已按多个 MP 步骤一致的实际地址和计划组宽核对");
@@ -382,6 +407,7 @@ namespace Workbench.Core.Nand
 
             foreach (NandPlanStep step in activePlan.Steps)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 double delayS = step.DelayMs / 1000.0;
                 var infos = new List<StageRecordInfo>();
 
@@ -452,7 +478,7 @@ namespace Workbench.Core.Nand
 
                                 if (needDeepScan)
                                 {
-                                    checkpoints = NandSessionRecordParser.GetCycleCheckpoint(seg.Session.Text, record.Name, cp, k);
+                                    checkpoints = NandSessionRecordParser.GetCycleCheckpoint(seg.Session.Text, record.Name, cp, k, cancellationToken);
                                 }
 
                                 if (checkpoints != null)
@@ -566,6 +592,7 @@ namespace Workbench.Core.Nand
 
             for (int i = 0; i < stageList.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (i > 0)
                 {
                     MutableStage prev = stageList[i - 1];
@@ -1138,10 +1165,12 @@ namespace Workbench.Core.Nand
             var planCache = new Dictionary<string, NandPlanModel>(StringComparer.OrdinalIgnoreCase);
             NandPlanModel LoadPlan(string path)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string key = Path.GetFullPath(path);
                 if (!planCache.TryGetValue(key, out NandPlanModel? cached))
                 {
                     cached = _planParser.ParsePlan(path);
+                    cancellationToken.ThrowIfCancellationRequested();
                     planCache[key] = cached;
                 }
                 return cached;
@@ -1150,61 +1179,138 @@ namespace Workbench.Core.Nand
             NandPlanModel? selectedPlan = null;
             if (!string.IsNullOrWhiteSpace(item.SelectedJsonPath) && File.Exists(item.SelectedJsonPath))
             {
-                selectedPlan = LoadPlan(item.SelectedJsonPath);
+                try
+                {
+                    selectedPlan = LoadPlan(item.SelectedJsonPath);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    selectedPlan = null;
+                }
             }
 
             var segmentInputs = new List<NandSegmentInput>(item.Segments.Count);
+            NandPlanModel? prevBasePlan = null;
             foreach (NandChainSegmentSpec spec in item.Segments)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                NandSessionData session = _sessionParser.ReadSession(spec.SessionPath);
-                NandPlanModel? segPlan = null;
-                NandPlanModel? basePlan = null;
-                string? planError = null;
+                string relation = string.IsNullOrEmpty(spec.Relation) ? "Continue" : spec.Relation;
+                NandSessionData? session = null;
+                try
+                {
+                    session = _sessionParser is NandSessionParser concreteParser
+                        ? concreteParser.ReadSession(spec.SessionPath, cancellationToken)
+                        : _sessionParser.ReadSession(spec.SessionPath);
 
-                if (!string.IsNullOrWhiteSpace(spec.JsonPath))
-                {
-                    try
+                    NandPlanModel? resolved = null;
+                    string? planError = null;
+
+                    if (!string.IsNullOrWhiteSpace(spec.JsonPath) && File.Exists(spec.JsonPath))
                     {
-                        segPlan = LoadPlan(spec.JsonPath);
+                        resolved = LoadPlan(spec.JsonPath);
                     }
-                    catch (Exception ex)
+                    if (resolved == null && item.ManualJson && selectedPlan != null)
                     {
-                        planError = ex.Message;
+                        resolved = selectedPlan;
                     }
+                    if (resolved == null)
+                    {
+                        string? foundPath = _sessionParser.FindSessionPlanPath(session.ToHeader(), selectedPlan?.Path, item.PlanRoot);
+                        if (!string.IsNullOrEmpty(foundPath))
+                        {
+                            resolved = LoadPlan(foundPath);
+                        }
+                    }
+                    if (resolved == null && !string.IsNullOrEmpty(session.Script))
+                    {
+                        string scriptName = Path.GetFileName(session.Script) ?? string.Empty;
+                        if (selectedPlan != null && string.Equals(scriptName, selectedPlan.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolved = selectedPlan;
+                        }
+                        else
+                        {
+                            planError = $"{session.Name} 缺少对应脚本 JSON：{scriptName}";
+                        }
+                    }
+                    if (resolved == null && string.IsNullOrEmpty(planError) && selectedPlan != null)
+                    {
+                        resolved = selectedPlan;
+                    }
+                    if (string.Equals(relation, "NewSegment", StringComparison.Ordinal) && resolved == null)
+                    {
+                        planError = $"{session.Name} 缺少本段 JSON，请指定后重新计算。";
+                    }
+                    if (resolved == null)
+                    {
+                        throw new InvalidOperationException(
+                            !string.IsNullOrEmpty(planError) ? planError : $"{session.Name} 未找到对应测试 JSON。");
+                    }
+
+                    if (prevBasePlan != null &&
+                        !string.Equals(resolved.Sha256, prevBasePlan.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(relation, "Continue", StringComparison.Ordinal))
+                    {
+                        relation = "NewSegment";
+                    }
+
+                    segmentInputs.Add(new NandSegmentInput
+                    {
+                        Session = session,
+                        Relation = relation,
+                        Plan = string.Equals(relation, "NewSegment", StringComparison.Ordinal) ? resolved : null,
+                        BasePlan = resolved,
+                        PlanError = null
+                    });
+                    prevBasePlan = resolved;
                 }
-                else if (item.ManualJson && selectedPlan != null)
+                catch (OperationCanceledException)
                 {
-                    segPlan = selectedPlan;
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    NandSessionData fallbackSession = session ?? new NandSessionData
+                    {
+                        Path = spec.SessionPath ?? string.Empty,
+                        Name = Path.GetFileName(spec.SessionPath ?? string.Empty) ?? string.Empty
+                    };
+                    segmentInputs.Add(new NandSegmentInput
+                    {
+                        Session = fallbackSession,
+                        Relation = relation,
+                        Plan = null,
+                        BasePlan = null,
+                        PlanError = ex.Message
+                    });
+                }
+            }
+
+            var failed = segmentInputs.Where(s => s.BasePlan == null || !string.IsNullOrEmpty(s.PlanError)).ToList();
+            if (failed.Count > 0)
+            {
+                string details = string.Join("；", failed.Select(s => s.PlanError).Where(m => !string.IsNullOrEmpty(m)));
+                bool anyPlanResolved = selectedPlan != null || segmentInputs.Any(s => s.BasePlan != null);
+                string message;
+                if (!string.IsNullOrEmpty(details))
+                {
+                    message = anyPlanResolved ? details : "未找到对应的测试 JSON；" + details;
                 }
                 else
                 {
-                    string? foundPath = _sessionParser.FindSessionPlanPath(session.ToHeader(), item.SelectedJsonPath, item.PlanRoot);
-                    if (!string.IsNullOrEmpty(foundPath))
-                    {
-                        try
-                        {
-                            segPlan = LoadPlan(foundPath);
-                        }
-                        catch (Exception ex)
-                        {
-                            planError = ex.Message;
-                        }
-                    }
-                    else
-                    {
-                        basePlan = selectedPlan;
-                    }
+                    message = "未找到对应的测试 JSON";
                 }
 
-                segmentInputs.Add(new NandSegmentInput
+                return new NandChainResult
                 {
-                    Session = session,
-                    Relation = string.IsNullOrEmpty(spec.Relation) ? "Continue" : spec.Relation,
-                    Plan = segPlan,
-                    BasePlan = basePlan ?? selectedPlan,
-                    PlanError = planError
-                });
+                    ChainId = item.ChainId,
+                    Error = message,
+                    MainPlan = selectedPlan?.ToSnapshot()
+                };
             }
 
             int boundary = 0;
@@ -1216,35 +1322,46 @@ namespace Workbench.Core.Nand
                 }
             }
 
-            NandPlanModel? mainPlan = segmentInputs[boundary].Plan ?? selectedPlan ?? segmentInputs.FirstOrDefault(s => s.Plan != null)?.Plan;
-            if (mainPlan == null)
-            {
-                return new NandChainResult
-                {
-                    ChainId = item.ChainId,
-                    Error = "未找到对应的测试 JSON"
-                };
-            }
-
+            NandPlanModel mainPlan = segmentInputs[boundary].BasePlan!;
             IReadOnlyDictionary<string, double>? estimates = null;
-            if (item.Estimates != null && string.Equals(item.Estimates.PlanHash, mainPlan.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (item.Estimates != null &&
+                string.Equals(item.Estimates.PlanHash, segmentInputs[segmentInputs.Count - 1].BasePlan!.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 estimates = item.Estimates.Minutes;
             }
 
-            NandTimingResult timing = CalculateTiming(
-                mainPlan,
-                segmentInputs,
-                now,
-                estimates: estimates,
-                externalWaitMinutes: item.ExternalWaitMinutes);
-
-            return new NandChainResult
+            try
             {
-                ChainId = item.ChainId,
-                Timing = timing,
-                MainPlan = mainPlan.ToSnapshot()
-            };
+                NandTimingResult timing = CalculateTiming(
+                    mainPlan,
+                    segmentInputs,
+                    now,
+                    estimates: estimates,
+                    flowCode: null,
+                    externalWaitMinutes: item.ExternalWaitMinutes,
+                    externalWaitLabel: "计划等待",
+                    cancellationToken: cancellationToken);
+
+                return new NandChainResult
+                {
+                    ChainId = item.ChainId,
+                    Timing = timing,
+                    MainPlan = mainPlan.ToSnapshot()
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return new NandChainResult
+                {
+                    ChainId = item.ChainId,
+                    Error = ex.Message,
+                    MainPlan = mainPlan.ToSnapshot()
+                };
+            }
         }
 
         private static bool IsCycleStepAllowed(string kind, string prefix) =>
