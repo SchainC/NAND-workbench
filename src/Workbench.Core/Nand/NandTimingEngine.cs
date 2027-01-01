@@ -1199,12 +1199,13 @@ namespace Workbench.Core.Nand
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string relation = string.IsNullOrEmpty(spec.Relation) ? "Continue" : spec.Relation;
+                string sessionPath = spec.SessionPath ?? string.Empty;
                 NandSessionData? session = null;
                 try
                 {
                     session = _sessionParser is NandSessionParser concreteParser
-                        ? concreteParser.ReadSession(spec.SessionPath, cancellationToken)
-                        : _sessionParser.ReadSession(spec.SessionPath);
+                        ? concreteParser.ReadSession(sessionPath, cancellationToken)
+                        : _sessionParser.ReadSession(sessionPath);
 
                     NandPlanModel? resolved = null;
                     string? planError = null;
@@ -1276,8 +1277,8 @@ namespace Workbench.Core.Nand
                 {
                     NandSessionData fallbackSession = session ?? new NandSessionData
                     {
-                        Path = spec.SessionPath ?? string.Empty,
-                        Name = Path.GetFileName(spec.SessionPath ?? string.Empty) ?? string.Empty
+                        Path = sessionPath,
+                        Name = Path.GetFileName(sessionPath)
                     };
                     segmentInputs.Add(new NandSegmentInput
                     {

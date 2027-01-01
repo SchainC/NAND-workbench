@@ -1412,7 +1412,9 @@ namespace Workbench.Core.Usage.Storage
             bool cacheBreakdownKnown,
             IReadOnlyDictionary<string, UsagePricingEntry> pricing)
         {
-            if (!cacheBreakdownKnown || !TryGetPricingEntry(pricing, model, out UsagePricingEntry? entry))
+            if (!cacheBreakdownKnown ||
+                !TryGetPricingEntry(pricing, model, out UsagePricingEntry? entry) ||
+                entry is null)
             {
                 return null;
             }

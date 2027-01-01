@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Workbench.Core.Contracts;
@@ -45,6 +46,22 @@ namespace Workbench.Tests.Core.M3
             {
                 // Ignore temp cleanup races.
             }
+        }
+
+        [Fact]
+        public async Task NullSessionPath_ReportsSegmentErrorWithoutStartingTiming()
+        {
+            var segment = Assert.IsType<NandChainSegmentSpec>(
+                JsonSerializer.Deserialize<NandChainSegmentSpec>("""{"SessionPath":null}"""));
+
+            NandChainResult result = await RunChainAsync(new NandChainWorkItem
+            {
+                ChainId = "null-session",
+                Segments = { segment }
+            });
+
+            Assert.Contains("session 路径不能为空", result.Error);
+            Assert.Null(result.Timing);
         }
 
         [Fact]

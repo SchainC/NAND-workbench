@@ -109,7 +109,7 @@ namespace Workbench.Tests.Core.M4
                 """, Utf8NoBom);
 
             Dictionary<string, UsagePricingEntry> loaded = _store.LoadPricing(customPath);
-            Assert.Equal(1, loaded.Count);
+            Assert.Single(loaded);
             Assert.True(loaded.ContainsKey("claude-review-sonnet"));
             Assert.True(loaded.ContainsKey("CLAUDE-REVIEW-SONNET"));
             Assert.Equal(3m, loaded["CLAUDE-REVIEW-SONNET"].Input);
@@ -126,6 +126,17 @@ namespace Workbench.Tests.Core.M4
             decimal? costFromCaseSensitive = UsageStore.CalculateCost(
                 "CLAUDE-REVIEW-SONNET", 1_000_000, 1_000_000, 0, 0, null, true, caseSensitive);
             Assert.Equal(18m, costFromCaseSensitive);
+        }
+
+        [Theory]
+        [InlineData("Model-A")]
+        [InlineData("model-a")]
+        public void CalculateCost_NullPricingEntry_ReturnsUnknownCost(string model)
+        {
+            var pricing = Assert.IsType<Dictionary<string, UsagePricingEntry>>(
+                JsonSerializer.Deserialize<Dictionary<string, UsagePricingEntry>>("""{"Model-A":null}"""));
+
+            Assert.Null(UsageStore.CalculateCost(model, 100, 50, 0, 0, null, true, pricing));
         }
 
         [Fact]
