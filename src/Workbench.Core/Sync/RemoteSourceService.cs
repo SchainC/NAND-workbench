@@ -190,7 +190,8 @@ namespace Workbench.Core.Sync
             try
             {
                 // Enumerate directly to preserve raw Win32 error codes (53/67/5 etc.).
-                _ = Directory.EnumerateFiles(root, "session*.dat", SearchOption.TopDirectoryOnly);
+                using IEnumerator<string> enumerator = Directory.EnumerateFiles(root, "session*.dat", SearchOption.TopDirectoryOnly).GetEnumerator();
+                _ = enumerator.MoveNext();
                 return new RemoteProbeResult
                 {
                     Ok = true,

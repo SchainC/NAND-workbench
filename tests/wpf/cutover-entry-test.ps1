@@ -196,6 +196,38 @@ try {
         }
     }
 
+    Run-Case 'publish-includes-usage-pricing-and-manifest-requires-it' {
+        $pricingPath = Join-Path $pubDir 'UsagePricing.json'
+        Assert-True ([IO.File]::Exists($pricingPath)) '发布产物缺少 UsagePricing.json'
+        $pricingBytes = [IO.File]::ReadAllBytes($pricingPath)
+        Assert-True (-not (Test-HasUtf8Bom $pricingBytes)) 'UsagePricing.json 不应含 UTF-8 BOM'
+        $pricingDoc = $strictUtf8.GetString($pricingBytes) | ConvertFrom-Json
+        Assert-True ($null -ne $pricingDoc -and ($pricingDoc.PSObject.Properties.Name -contains 'models')) 'UsagePricing.json 缺少 models 字段'
+
+        $manifest = $strictUtf8.GetString([IO.File]::ReadAllBytes($manifestPath)) | ConvertFrom-Json
+        Assert-True (@($manifest.files | Where-Object { $_.path -ceq 'UsagePricing.json' }).Count -eq 1) '发布清单未包含 UsagePricing.json'
+
+        . $publishScript
+        $withoutPricing = @($manifest.files | Where-Object { $_.path -cne 'UsagePricing.json' })
+        $tampered = [pscustomobject]@{
+            schema        = $manifest.schema
+            project       = $manifest.project
+            publishDir    = $manifest.publishDir
+            publicationId = $manifest.publicationId
+            mode          = $manifest.mode
+            configuration = $manifest.configuration
+            generatedUtc  = $manifest.generatedUtc
+            fileCount     = $withoutPricing.Count
+            totalBytes    = ($manifest.totalBytes - [long](@($manifest.files | Where-Object { $_.path -ceq 'UsagePricing.json' })[0].size))
+            files         = $withoutPricing
+        }
+        $rejected = $false
+        try { Assert-WorkbenchPublishManifest $tampered $pubDir } catch {
+            $rejected = ($_.Exception.Message -match 'UsagePricing\.json')
+        }
+        Assert-True $rejected '清单缺少 UsagePricing.json 时未被拒绝'
+    }
+
     Run-Case 'publish-promotion-restores-prior-package-on-manifest-failure' {
         $previous = [IO.File]::ReadAllBytes($manifestPath)
         $publishArgs = @('-Configuration', 'Release', '-OutputDir', $pubDir, '-ManifestPath', $manifestPath)
@@ -306,6 +338,54 @@ try {
             $fs2.Dispose()
             Remove-Item -LiteralPath $syncLock -Force -ErrorAction SilentlyContinue
         }
+    }
+
+    Run-Case 'publish-mutex-contention-returns-exit-2' {
+        $root = New-FakeRepo 'repo-publish-mutex'
+        $backup = Join-Path $tempRoot 'backup-publish-mutex'
+        $launcher = Join-Path $root '启动个人工作台.bat'
+        . $publishScript
+        $heldPublishMutex = Enter-WorkbenchMutex 'Publish' $pubDir
+        Assert-True ($null -ne $heldPublishMutex) '测试进程未能获取 Publish 互斥量'
+        try {
+            foreach ($mode in @('Status', 'Preview', 'SwitchToCSharp')) {
+                $res = Invoke-PsScript $switchScript @('-Mode', $mode, '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+                Assert-True ($res.ExitCode -eq 2) "$mode 在 Publish 互斥量占用时应返回 2，实际 $($res.ExitCode)：$($res.Output)"
+                Assert-True ($res.Output -match '发布目录正在使用') "$mode 缺少发布锁占用拒绝信息：$($res.Output)"
+            }
+        } finally {
+            Exit-WorkbenchMutex $heldPublishMutex
+        }
+
+        $statusRes = Invoke-PsScript $switchScript @('-Mode', 'Status', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        Assert-True ($statusRes.ExitCode -eq 0 -and $statusRes.Output -match 'ENTRY_TARGET=PowerShell') "释放 Publish 互斥量后 Status 应恢复为 0：$($statusRes.Output)"
+        Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes($launcher))) 'Publish 锁拒绝不得修改入口'
+        Assert-True (-not [IO.Directory]::Exists($backup)) 'Publish 锁拒绝不得创建备份目录'
+    }
+
+    Run-Case 'switch-replace-failure-cleans-backup-and-retry-succeeds' {
+        $root = New-FakeRepo 'repo-backup-cleanup'
+        $backup = Join-Path $tempRoot 'backup-cleanup-on-fail'
+        $launcher = Join-Path $root '启动个人工作台.bat'
+        # 以仅共享读的句柄占用入口：备份读取可成功，但 File.Replace 需要删除共享而必然失败。
+        $held = [IO.File]::Open($launcher, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            $res = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+            Assert-True ($res.ExitCode -eq 1) "入口替换被文件锁阻断时应返回 1，实际 $($res.ExitCode)：$($res.Output)"
+            Assert-True ($res.Output -match '已清理本次未生效的切换备份') "失败后应自动清理本次未生效备份：$($res.Output)"
+            Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes($launcher))) '替换失败后入口必须保持原 PowerShell 字节不变'
+        } finally {
+            $held.Dispose()
+        }
+
+        Assert-True (-not [IO.Directory]::Exists($backup)) '失败后不得残留本次非空备份目录导致重试卡死'
+        Assert-True (@([IO.Directory]::GetFiles($root, '.wb-launcher-*.tmp')).Count -eq 0) '失败后不得残留 .wb-launcher-*.tmp'
+        $backupParent = Split-Path -Parent $backup
+        Assert-True (@([IO.Directory]::GetDirectories($backupParent, '.wb-cutover-*.stage')).Count -eq 0) '失败后不得残留 .wb-cutover-*.stage'
+
+        $retry = Invoke-PsScript $switchScript @('-Mode', 'SwitchToCSharp', '-RepoRoot', $root, '-PublishDir', $pubDir, '-BackupDir', $backup)
+        Assert-True ($retry.ExitCode -eq 0 -and $retry.Output -match 'SWITCH_OK Target=CSharp') "释放占用后用同一 -BackupDir 重试应成功：$($retry.Output)"
+        Assert-True (Test-ByteArrayEqual $fixtureBat ([IO.File]::ReadAllBytes((Join-Path $backup '启动个人工作台.bat.bak')))) '重试后原入口备份内容必须正确'
     }
 
     # 5. SwitchToCSharp

@@ -11,5 +11,9 @@
   <ItemGroup>
     <EmbeddedResource Include="Bake\BakePresets.json" />
     <EmbeddedResource Include="Usage\Sync\TraeExport.js" />
+    <Content Include="UsagePricing.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 </Project>

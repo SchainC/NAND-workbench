@@ -413,7 +413,10 @@ try {
     }
     if ($Mode -ne 'RollbackToPs') {
         $publishMutex = Enter-WorkbenchMutex 'Publish' $PublishDir
-        if (-not $publishMutex) { throw "发布目录正在使用：$PublishDir" }
+        if (-not $publishMutex) {
+            Write-Host "拒绝执行：发布目录正在使用（发布互斥锁被占用）：$PublishDir"
+            exit 2
+        }
     }
 
     if ($Mode -eq 'Status') {
@@ -490,7 +493,33 @@ try {
             publishManifestSha256 = $publishSha
         }
         Save-CutoverBackup $original $baselineBytes $meta
-        Write-BytesAtomically $batPath $newBat $meta.originalBatSha256
+        try {
+            Write-BytesAtomically $batPath $newBat $meta.originalBatSha256
+        } catch {
+            $switchWriteError = $_
+            # 仅清理本次提交且入口尚未替换的备份；若入口已变更则保留备份供回退。
+            try {
+                $afterBytes = Read-CurrentLauncher
+                if ($null -ne $afterBytes -and
+                    (Get-WorkbenchSha256 -Bytes $afterBytes) -ceq $meta.originalBatSha256 -and
+                    (Get-EntryTarget $afterBytes) -eq 'PowerShell' -and
+                    [IO.Directory]::Exists($BackupDir)) {
+                    Assert-WorkbenchPathType $BackupDir $true -Required
+                    Assert-WorkbenchPathType $backupMetaPath $false -Required
+                    $savedMeta = Read-WorkbenchJson $backupMetaPath
+                    if ($null -ne $savedMeta -and
+                        $savedMeta.cutoverId -is [string] -and
+                        $savedMeta.cutoverId -ceq $cutoverId) {
+                        $null = @(Get-WorkbenchTree $BackupDir)
+                        [IO.Directory]::Delete($BackupDir, $true)
+                        Write-Host "已清理本次未生效的切换备份：$BackupDir（入口保持原 PowerShell 脚本，可直接用同一 -BackupDir 重试）"
+                    }
+                }
+            } catch {
+                Write-Warning "清理未生效的切换备份失败，请人工核对入口脚本与 $BackupDir 后处理。$($_.Exception.Message)"
+            }
+            throw $switchWriteError
+        }
 
         $sensitive = @($baseline.skipped | Where-Object { $_.reason -eq 'sensitive-excluded' })
         Write-Host "SWITCH_OK Target=CSharp BackupDir=$BackupDir CutoverId=$cutoverId OriginalSha256=$($meta.originalBatSha256) DataFiles=$($baseline.fileCount) SkippedSensitive=$($sensitive.Count)"

@@ -185,6 +185,7 @@ function Get-RequiredWorkbenchPublishFiles {
     'Workbench.Desktop.runtimeconfig.json'
     'Workbench.Desktop.deps.json'
     'Assets\Fonts\LICENSE.txt'
+    'UsagePricing.json'
     '.workbench-publish-owner.json'
 }
 

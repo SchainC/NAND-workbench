@@ -774,6 +774,10 @@ namespace Workbench.Core.Usage.Sync
             {
                 throw new InvalidOperationException("无法连接 TRAE 接口：" + ex.Message, ex);
             }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException("无法连接 TRAE 接口：" + ex.Message, ex);
+            }
 
             using (response)
             {
@@ -782,7 +786,23 @@ namespace Workbench.Core.Usage.Sync
                     ImportSetCookieHeaders(setCookies, uri, cookies);
                 }
 
-                string text = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                string text;
+                try
+                {
+                    text = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException("无法连接 TRAE 接口：请求超时。");
+                }
+                catch (HttpRequestException ex)
+                {
+                    throw new InvalidOperationException("无法连接 TRAE 接口：" + ex.Message, ex);
+                }
+                catch (IOException ex)
+                {
+                    throw new InvalidOperationException("无法连接 TRAE 接口：" + ex.Message, ex);
+                }
                 if (!response.IsSuccessStatusCode)
                 {
                     int statusCode = (int)response.StatusCode;

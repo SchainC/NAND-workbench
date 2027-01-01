@@ -199,10 +199,12 @@ namespace Workbench.Core.Usage.Storage
             var rowsById = new Dictionary<string, UsageEventRecord>(StringComparer.Ordinal);
             var warnings = new List<string>();
 
-            using ScanRoot? scanRoot = TryOpenScanRoot(root);
+            using ScanRoot? scanRoot = TryOpenScanRoot(root, out bool reparsePointRejected);
             if (scanRoot == null)
             {
-                warnings.Add("Claude projects directory is missing or unavailable.");
+                warnings.Add(reparsePointRejected
+                    ? "Claude projects directory was rejected for safety: a reparse point (symbolic link or directory junction) was detected in its path or ancestor directories. 检测到路径或祖先目录包含重解析点（符号链接/目录联接），已出于安全原因拒绝扫描。"
+                    : "Claude projects directory is missing or unavailable.");
                 return new UsageClaudeScanResult
                 {
                     Rows = new List<UsageEventRecord>(),
@@ -563,8 +565,9 @@ namespace Workbench.Core.Usage.Storage
             public void Dispose() => ancestors.Dispose();
         }
 
-        private static ScanRoot? TryOpenScanRoot(string root)
+        private static ScanRoot? TryOpenScanRoot(string root, out bool reparsePointRejected)
         {
+            reparsePointRejected = false;
             if (string.IsNullOrWhiteSpace(root))
             {
                 return null;
@@ -590,6 +593,11 @@ namespace Workbench.Core.Usage.Storage
                 var result = new ScanRoot(fullPath, GetPhysicalPath(handle), ancestors);
                 ancestors = null; // Ownership transferred to the scan root.
                 return result;
+            }
+            catch (ReparsePointRejectedException)
+            {
+                reparsePointRejected = true;
+                return null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
@@ -651,11 +659,18 @@ namespace Workbench.Core.Usage.Storage
 
         private static void EnsureOrdinaryAttributes(FileAttributes attributes, bool directory)
         {
-            if ((attributes & FileAttributes.ReparsePoint) != 0 || attributes.HasFlag(FileAttributes.Directory) != directory)
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
-                throw new IOException("Claude JSONL path contains a reparse point or unexpected file type.");
+                throw new ReparsePointRejectedException("Claude JSONL path contains a reparse point.");
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory) != directory)
+            {
+                throw new IOException("Claude JSONL path contains an unexpected file type.");
             }
         }
+
+        private sealed class ReparsePointRejectedException(string message) : IOException(message);
 
         internal static void ValidateJsonlHandle(SafeFileHandle handle, string physicalRoot)
         {
